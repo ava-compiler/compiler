@@ -20,6 +20,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Option, Result, and errors](#option-result-and-errors)
 - [Patterns and switch](#patterns-and-switch)
 - [Function types and lambdas](#function-types-and-lambdas)
+- [Unsafe code](#unsafe-code)
 - [Panics](#panics)
 - [Not available yet](#not-available-yet)
 
@@ -77,19 +78,20 @@ There is no input or output yet, so the exit code and that error message are a p
 | `T[]` | reference | [Array](#arrays-and-slices) |
 | `class` and `interface` types | reference | [Classes](#classes) and [interfaces](#interfaces) |
 | `(A, B) -> R` | reference | [Function](#function-types-and-lambdas) |
+| `T*`, `void*` | value | [Raw pointer](#unsafe-code), only for unsafe code |
 | `T?` | reference | A reference that may be [null](#null-safety) |
 
 Assigning a value type copies it. Assigning a reference type copies the reference.
 
 ### Zero values
 
-Numbers, `bool`, and nullable references have a zero value: `0`, `false`, and `null`. The zero value of an `Option` is `None`, and that of a `Slice` is empty. `Result` has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
+Numbers, `bool`, nullable references, and pointers have a zero value: `0`, `false`, and `null`. The zero value of an `Option` is `None`, and that of a `Slice` is empty. `Result` has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
 
 ### Equality and hashing
 
 `==`, `!=`, and `value.GetHashCode()` compare or hash:
 
-- numbers, `bool`, and strings by value;
+- numbers, `bool`, strings, and pointers by value;
 - structs and tuples field by field;
 - classes, interfaces, and arrays by identity.
 
@@ -152,8 +154,8 @@ From the tightest binding to the loosest:
 
 | Operators | Meaning |
 |---|---|
-| `x.M`, `f(x)`, `a[i]`, `a[i..j]`, `x?` | Member, call, element, slice, propagation |
-| `-x`, `!x`, `(T)x` | Negation, logical not, cast |
+| `x.M`, `p->M`, `f(x)`, `a[i]`, `a[i..j]`, `x?` | Member, [member through a pointer](#unsafe-code), call, element, slice, propagation |
+| `-x`, `!x`, `(T)x`, `*p` | Negation, logical not, cast, [dereference](#unsafe-code) |
 | `x switch { ... }` | [Switch](#patterns-and-switch) |
 | `*`, `/`, `%` | Multiplication, division, remainder |
 | `+`, `-` | Addition, subtraction |
@@ -165,7 +167,7 @@ From the tightest binding to the loosest:
 
 Arithmetic on types smaller than `int` gives an `int`. Mixed operands use the type that fits both: `int` with `long` gives `long`, and `int` with `uint` gives `long`. `ulong` does not mix with signed types, except for literals.
 
-Arithmetic never wraps around:
+Arithmetic never wraps around, except in [`unchecked`](#unsafe-code):
 
 - A result that does not fit its type panics.
 - `x / 0` is `0`.
@@ -605,6 +607,104 @@ class Program
 - The name of a function is not a value. Write `x => F(x)`.
 - Function types are invariant, and functions cannot be compared.
 
+## Unsafe code
+
+Unsafe code can use raw pointers and memory that the garbage collector does not manage. The compiler does not check that it uses them correctly: a wrong pointer can crash the program or silently corrupt it.
+
+```csharp
+struct Particle
+{
+    public int X;
+    public Particle* Next;
+}
+
+class Program
+{
+    static unsafe int Sum(int* values, int count)
+    {
+        var sum = 0;
+        var end = values + count;
+        while (values < end)
+        {
+            sum = sum + *values;
+            values = values + 1;
+        }
+        return sum;
+    }
+
+    static int Main()
+    {
+        var numbers = new int[] { 10, 11, 12 };
+        unsafe
+        {
+            var particle = (Particle*)Memory.Allocate(sizeof(Particle));
+            particle->X = 9;
+            var result = particle->X;
+            Memory.Free(particle);
+
+            fixed (int* p = numbers)
+            {
+                return result + Sum(p, numbers.Length);
+            }
+        }
+    }
+}
+```
+
+Unsafe code is what is in an `unsafe { ... }` block, or in a function, constructor, or property marked `unsafe`. Lambdas in unsafe code are unsafe code too. Everything in this section needs unsafe code, and so does calling something marked `unsafe`. Fields, parameters, and return types can have pointer types anywhere, but safe code cannot use their values. An `unsafe` method cannot implement an interface or override a method that is not `unsafe`.
+
+### Pointers
+
+`T*` points to a value of type `T`, which must not be or contain a reference. A type parameter is not allowed either, because it could stand for one. A `void*` can point to anything and must be cast before use.
+
+| Form | Meaning |
+|---|---|
+| `*p`, `p->M`, `p[i]` | What `p` points to, a member of it, the element `i` places further. None is checked. |
+| `p + i`, `i + p`, `p - i` | A pointer that many elements further or back |
+| `p - q` | The distance in elements, as a `long` |
+| `==`, `!=`, `<`, `<=`, `>`, `>=` | Comparison of addresses |
+| `null` | The pointer to nothing |
+| `(U*)p`, `(long)p`, `(ulong)p`, `(T*)n` | Conversion to other pointer types, and to and from integers |
+| `sizeof(T)` | The size of `T` in bytes, as an `int` |
+
+Every pointer converts implicitly to `void*`. The collector ignores pointers: they neither keep an object alive nor follow it when it moves.
+
+### Fixed arrays
+
+`fixed (T* p = target) { ... }` points `p` to the first element of an array or slice, and keeps the array from moving until the block is left in any way. After that the pointer must not be used. `p` cannot be assigned or used in a lambda.
+
+### Unchecked arithmetic
+
+```csharp
+unsafe
+{
+    var max = 2147483647;
+    var wrapped = unchecked(max + 1);
+    var low = unchecked((byte)511);
+}
+```
+
+In `unchecked(...)`, `+`, `-`, and `*` wrap around and casts between integers keep the low bits. It does not affect `/` and `%`, or the bodies of called functions and lambdas.
+
+### Memory and arenas
+
+`Memory.Allocate(size)` returns a `void*` to that many zeroed bytes, and `Memory.Free(pointer)` gives them back.
+
+An `Arena` frees everything allocated from it at once:
+
+```csharp
+unsafe
+{
+    var arena = new Arena();
+    var squares = (long*)arena.Allocate(100 * sizeof(long));
+    squares[9] = 81L;
+    arena.Reset();
+    arena.Dispose();
+}
+```
+
+`Allocate` returns zeroed memory, aligned to 16 bytes. `Reset` frees all of it for reuse, and `Dispose` returns it to the system. An arena that is never disposed keeps its memory until the program ends. `Dispose` can be called more than once, and also by safe code.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -614,7 +714,8 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - remainder by zero;
 - an index or range out of bounds;
 - a negative array length;
-- running out of heap memory.
+- running out of heap memory;
+- in unsafe code, a negative allocation size or a disposed arena.
 
 Running out of stack, for example through endless recursion, also ends the program, but as a segmentation fault without a message.
 
@@ -628,6 +729,7 @@ Running out of stack, for example through endless recursion, also ends the progr
 - Hexadecimal literals and digit separators
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
-- `using`, `unsafe`, calling C, and attributes
+- `using`, calling C, and attributes
+- Pointers to variables (`&x`)
 - Threads and `async`
 - Programs of more than one file, namespaces, and packages
