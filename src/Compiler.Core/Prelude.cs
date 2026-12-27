@@ -32,5 +32,5 @@ internal static class Prelude
         return new FunctionSymbol(new TypeDefinition(syntax, []), syntax.Functions[0], [], AvaType.Unit, []);
     }
 
-    public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } = Parser.Parse(Lexer.Tokenize(Source)).Types;
+    public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } = Parser.Parse(Lexer.Tokenize(Source), isLibrary: true).Types;
 }

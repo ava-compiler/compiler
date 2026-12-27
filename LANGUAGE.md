@@ -20,6 +20,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Option, Result, and errors](#option-result-and-errors)
 - [Patterns and switch](#patterns-and-switch)
 - [Function types and lambdas](#function-types-and-lambdas)
+- [Sendable and readonly types](#sendable-and-readonly-types)
 - [Panics](#panics)
 - [Not available yet](#not-available-yet)
 
@@ -77,6 +78,7 @@ There is no input or output yet, so the exit code and that error message are a p
 | `T[]` | reference | [Array](#arrays-and-slices) |
 | `class` and `interface` types | reference | [Classes](#classes) and [interfaces](#interfaces) |
 | `(A, B) -> R` | reference | [Function](#function-types-and-lambdas) |
+| `sendable (A, B) -> R` | reference | [Function that threads can share](#sendable-functions) |
 | `T?` | reference | A reference that may be [null](#null-safety) |
 
 Assigning a value type copies it. Assigning a reference type copies the reference.
@@ -227,8 +229,8 @@ class Account(string owner)
 - **Overloads:** an exact match of the argument types wins, then the narrower parameter type. A call that is still ambiguous is an error.
 - **Default constructor:** a class without constructors gets a public one without parameters. Declared constructors are private unless marked otherwise.
 - **Initialization:** a constructor must assign every field that has no zero value and no initializer. Until then it cannot use `this` other than to access fields.
-- **`readonly` fields** can be assigned only during construction. What they refer to can still change.
-- **Static fields** must be `readonly`, have an initializer, and have a type that is [`sendable`](#constraints). They are initialized before `Main`, in the order that their dependencies require. A cycle is an error.
+- **`readonly` fields** can be assigned only during construction. What they refer to can still change, unless its type is [readonly](#readonly-types).
+- **Static fields** must be `readonly`, have an initializer, and have a [sendable](#sendable-and-readonly-types) type. They are initialized before `Main`, in the order that their dependencies require. A cycle is an error.
 
 ## Structs
 
@@ -467,7 +469,7 @@ Generic types are invariant: `Box<Dog>` is not a `Box<Animal>`.
 | `equatable` | `==`, `!=`, and `GetHashCode()` |
 | `sendable` | Use where a `sendable` type is needed, such as in static fields |
 
-Numbers, `bool`, strings, and `()` are `sendable`, as are tuples, structs, `Option`, and `Result` made of them.
+[Sendable and readonly types](#sendable-and-readonly-types) lists the types that are `sendable`.
 
 ## Option, Result, and errors
 
@@ -604,6 +606,89 @@ class Program
 - Lambdas in methods can use `this`. In a struct method they capture a copy; in a struct constructor they cannot use it.
 - The name of a function is not a value. Write `x => F(x)`.
 - Function types are invariant, and functions cannot be compared.
+
+## Sendable and readonly types
+
+A type is **sendable** if several threads can hold the same value without a data race. There are no threads yet, but the compiler already checks this for `where T : sendable` and for static fields.
+
+| Type | Sendable |
+|---|---|
+| Numbers, `bool`, `()`, and strings | Yes |
+| Tuples, structs, `Option`, `Result`, and `T?` | If everything in them is |
+| Classes and interfaces | If declared `readonly` |
+| `sendable (A) -> R` | Yes |
+| `(A) -> R` | No, because it may have captured something that can change |
+| Arrays and slices | No, because their elements can change |
+| Type parameters | With `where T : sendable` |
+
+An error names what is in the way: `'Account' is not sendable, which 'T' requires: its field 'balance' can change.`
+
+### Readonly types
+
+```csharp
+readonly class Node<T>(T value, Node<T>? next) where T : sendable
+{
+    public readonly T Value = value;
+    public Node<T>? Next { get; } = next;
+}
+
+readonly struct Range
+{
+    public readonly int Start;
+    public readonly int End;
+
+    public Range(int start, int end)
+    {
+        Start = start;
+        End = end;
+    }
+}
+
+class Program
+{
+    static readonly Node<string> Names = new Node<string>("a", new Node<string>("b", null));
+
+    static T Share<T>(T value) where T : sendable => value;
+
+    static int Main()
+    {
+        var range = Share(new Range(2, 44));
+        if (Share(Names).Next == null)
+        {
+            return 0;
+        }
+        return range.End - range.Start;
+    }
+}
+```
+
+Nothing that can be reached from an object of a `readonly class` ever changes. The compiler checks that:
+
+- Every field is `readonly` and has a sendable type, and no property that stores its value has a setter. A `readonly struct` has the same rule.
+- The base class is readonly too, and so is every derived class. Otherwise, an object that can change could pass for one that cannot.
+- Constructors use `this` only to access the fields and automatic properties of their own class. Passing it on or calling a method would show the object before it is complete.
+
+A `readonly interface` can only be implemented by readonly classes and structs, and extended by readonly interfaces. A readonly type can implement any interface, but values of an interface that is not readonly are not sendable.
+
+### Sendable functions
+
+```csharp
+class Program
+{
+    static sendable (int) -> int Adder(int amount) => x => x + amount;
+
+    static int Apply((int) -> int change, int value) => change(value);
+
+    static int Main()
+    {
+        return Apply(Adder(2), 40);
+    }
+}
+```
+
+A lambda can become a `sendable` function if every variable it captures has a sendable type and is never assigned after its declaration. If one is assigned again, copy it to a new variable and capture that. Using a member of the object around the lambda captures `this`, whose type must then be sendable.
+
+A sendable function converts to the plain function type, but not the other way around. Its parameters and result can have any type.
 
 ## Panics
 

@@ -75,6 +75,8 @@ benchmarks/run.sh
 - Classes and structs with fields, field initializers, instance methods, and static functions, called across types as `Type.F()`. A struct's methods receive a copy of it and cannot change it.
 - Constructors: overloads, primary constructors, and `: this(...)` chaining, on classes and structs.
 - `readonly` fields, assignable only during construction.
+- `readonly class`, `readonly struct`, and `readonly interface`, whose values are verified to be deeply immutable.
+- `sendable (A) -> R` function types, whose captured variables are verified to be sendable and never to change.
 - Constructors must assign every field that has no zero value, and cannot use `this` before then.
 - Non-nullable references by default. `T?` allows null for any reference type, and must be checked before use. Checks narrow locals and `readonly` fields through `if`, `while`, `&&`, `||`, `!`, and early exits.
 - A unique static `Main()` that returns `int`, `void`, or `Result<(), E>`. An error is printed to stderr as `Error: ` and its message, with exit code 1. `E` must implement `IError`, a built-in interface with the method `string Message()`.
@@ -103,7 +105,7 @@ benchmarks/run.sh
 - Function types such as `(int, int) -> bool` and lambdas such as `(x, y) => x < y`. The context must give a lambda its type. Captured variables are shared, and each run of a declaration makes a new variable.
 - `new T[n](i => e)` calls the lambda with each index.
 - Generic classes, structs, interfaces, and functions. Type arguments of functions are inferred from the arguments or written out, as in `F<int>(x)`.
-- Constraints: `where T : IShape, equatable, sendable`. `equatable` allows `==` and `GetHashCode()`. `sendable` accepts numbers, `bool`, strings, `()`, and tuples, structs, `Option`, and `Result` made of them.
+- Constraints: `where T : IShape, equatable, sendable`. `equatable` allows `==` and `GetHashCode()`. `sendable` accepts numbers, `bool`, strings, `()`, `readonly` classes and interfaces, `sendable` functions, and tuples, structs, `Option`, and `Result` made of them.
 - `Option<T>` with `Some(x)` and `None`, and `Result<T, E>` with `Ok(x)` and `Err(e)`. `value?` unwraps either, or returns the `None` or `Err` from the function, which must return the same kind with the same error type.
 - `is` tests: `x is Square`, `x is Square s`, `x is Some(var y)`, and nested forms such as `x is Some((var a, int b))`. Variables are assigned where the test is known to have succeeded.
 - Constant, `null`, `not null`, and relational patterns, and member patterns such as `{ Side: > 2 }`, which can follow a type.

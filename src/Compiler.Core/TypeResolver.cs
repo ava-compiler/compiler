@@ -54,8 +54,10 @@ internal sealed class TypeResolver
             ResolveFields(definition);
         var finiteTypes = new HashSet<AvaType>();
         foreach (var definition in Definitions)
-        {
             CheckFinite(definition.Instantiate(definition.Parameters), new HashSet<AvaType>(), finiteTypes, definition.Syntax);
+        foreach (var definition in Definitions)
+        {
+            Sendability.CheckDeclaration(definition);
             foreach (var (syntax, field) in definition.Syntax.Fields.Where(field => field.IsStatic).Zip(definition.StaticFields))
             {
                 if (!syntax.IsReadonly)
@@ -63,7 +65,7 @@ internal sealed class TypeResolver
                 if (!field.Type.IsSendable)
                 {
                     throw new CompilationException(
-                        $"Static field '{field.Description}' has type '{field.Type}', which threads cannot safely share.", syntax.Position);
+                        $"Static field '{field.Description}' has type '{field.Type}', which threads cannot safely share: {Sendability.Explain(field.Type)}.", syntax.Position);
                 }
             }
         }
@@ -126,7 +128,9 @@ internal sealed class TypeResolver
         ArrayTypeSyntax array => new ArrayType(Resolve(array.Element, scope)),
         NullableTypeSyntax nullable => ResolveNullable(nullable, scope),
         FunctionTypeSyntax function => new FunctionType(
-            function.Parameters.Select(parameter => Resolve(parameter, scope)).ToArray(), Resolve(function.ReturnType, scope)),
+            function.Parameters.Select(parameter => Resolve(parameter, scope)).ToArray(),
+            Resolve(function.ReturnType, scope),
+            function.IsSendable),
         TupleTypeSyntax tuple => new TupleType(tuple.Elements.Select(element => Resolve(element, scope)).ToArray()),
         _ => throw new InvalidOperationException($"Type syntax {syntax.GetType().Name} has no concrete type."),
     };
@@ -150,7 +154,10 @@ internal sealed class TypeResolver
             if (parameter.RequiresEquatable && !argument.IsEquatable)
                 throw new CompilationException($"Type '{argument}' has no equality, which '{parameter}' requires.", position);
             if (parameter.RequiresSendable && !argument.IsSendable)
-                throw new CompilationException($"Type '{argument}' is not sendable, which '{parameter}' requires.", position);
+            {
+                throw new CompilationException(
+                    $"'{argument}' is not sendable, which '{parameter}' requires: {Sendability.Explain(argument)}.", position);
+            }
         }
     }
 

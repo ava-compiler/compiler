@@ -135,8 +135,8 @@ internal abstract class AvaType : IEquatable<AvaType>
     public abstract bool IsEquatable { get; }
 
     /// <summary>
-    /// Whether values may be copied to another thread without sharing mutable state (D68). No class
-    /// is until step 9 verifies deep immutability.
+    /// Whether values may be copied to another thread without sharing mutable state (D68). Every type
+    /// for which this holds without being checked field by field is verified by its declaration.
     /// </summary>
     public virtual bool IsSendable => false;
 
@@ -307,6 +307,12 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
     public List<InterfaceType> Interfaces { get; } = new();
     public ClassType? BaseClass { get; set; }
 
+    /// <summary>
+    /// Whether every object of this class or interface is sendable: because it is deeply immutable, which
+    /// <see cref="Sendability.CheckDeclaration"/> verifies, or because its author vouches for it.
+    /// </summary>
+    public bool HasSendableObjects => syntax.IsReadonly || syntax.IsSynchronized;
+
     /// <summary>Whether any class in the program derives from this one.</summary>
     public bool HasDerived { get; set; }
 
@@ -458,6 +464,7 @@ internal sealed class InterfaceType(TypeDefinition definition, IReadOnlyList<Ava
     public override bool HasZeroValue => false;
     public override bool IsEquatable => true;
     public override bool IsReference => true;
+    public override bool IsSendable => definition.HasSendableObjects;
 
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
         arguments.Count == 0 ? this : new InterfaceType(definition, RewriteAll(arguments, replace));
@@ -621,6 +628,7 @@ internal sealed class ClassType(TypeDefinition definition, IReadOnlyList<AvaType
 
     public TypeDefinition Definition => definition;
     public IReadOnlyList<AvaType> Arguments => arguments;
+    public override bool IsSendable => definition.HasSendableObjects;
 
     /// <summary>The class this one derives from, or null.</summary>
     public ClassType? BaseType => definition.BaseClass is null
@@ -652,8 +660,12 @@ internal sealed class BoxType(AvaType valueType) : ObjectType
 }
 
 /// <summary>A reference to a function together with the variables that it captured (D32).</summary>
-internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType returnType) : AvaType
+/// <param name="isSendable">Whether everything it captured is known to be sendable and never to change.</param>
+internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType returnType, bool isSendable = false) : AvaType
 {
+    /// <summary>The type without 'sendable', by which functions are called.</summary>
+    public FunctionType Plain => isSendable ? new FunctionType(parameters, returnType) : this;
+
     public IReadOnlyList<AvaType> Parameters => parameters;
     public AvaType ReturnType => returnType;
     public override int Size => 8;
@@ -661,16 +673,18 @@ internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType re
     public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
     public override bool HasZeroValue => false;
     public override bool IsEquatable => false;
+    public override bool IsSendable => isSendable;
     public override bool IsReference => true;
 
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
-        new FunctionType(RewriteAll(parameters, replace), returnType.Rewrite(replace));
+        new FunctionType(RewriteAll(parameters, replace), returnType.Rewrite(replace), isSendable);
 
     public override bool Equals(AvaType? other) =>
-        other is FunctionType function && function.ReturnType == returnType && function.Parameters.SequenceEqual(parameters);
+        other is FunctionType function && function.IsSendable == isSendable && function.ReturnType == returnType &&
+        function.Parameters.SequenceEqual(parameters);
 
     public override int GetHashCode() => parameters.Aggregate(HashCode.Combine(9, returnType), HashCode.Combine);
-    public override string ToString() => $"({string.Join(", ", parameters)}) -> {returnType}";
+    public override string ToString() => $"{(isSendable ? "sendable " : "")}({string.Join(", ", parameters)}) -> {returnType}";
 }
 
 /// <summary>The type of a lambda before its context decides which function type it has.</summary>

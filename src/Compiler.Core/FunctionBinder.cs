@@ -1042,7 +1042,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         var arguments = ConvertArguments(
             argumentSyntax.Select(argument => BindArgument(argument, flow)).ToArray(), function.Parameters, argumentSyntax);
-        return new HirDispatchedCall(function, Prelude.Invoke, [target, .. arguments], [function, .. function.Parameters], function.ReturnType);
+        var plain = function.Plain;
+        return new HirDispatchedCall(
+            plain, Prelude.Invoke, [ConvertTo(target, plain, position), .. arguments], [plain, .. function.Parameters], function.ReturnType);
     }
 
     /// <summary>Binds the body of a lambda for certain parameter types.</summary>
@@ -1817,11 +1819,29 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         {
             var function = targetType as FunctionType ?? (FunctionType)((NullableType)targetType).Element;
             var bound = BindLambda(lambda, function.Parameters, function.ReturnType).Lambda!;
-            return targetType is FunctionType ? bound : new HirConversion(bound, targetType);
+            if (function.IsSendable)
+                RequireSendableCaptures(bound, lambda.Syntax.Position);
+            return targetType == bound.Type ? bound : new HirConversion(bound, targetType);
         }
         if (expression is HirSwitch choice)
             return ConvertSwitch(choice, targetType, position);
         return new HirConversion(expression, targetType);
+    }
+
+    /// <summary>
+    /// Requires that everything a lambda captured is sendable. A variable that is assigned again is shared
+    /// with the code around the lambda, whatever its type (D39).
+    /// </summary>
+    private void RequireSendableCaptures(HirLambda lambda, int position)
+    {
+        foreach (var variable in lambda.Captures)
+        {
+            var problem = known.Reassigned.Contains(variable.Position) ? "which is assigned after its declaration"
+                : !variable.Type.IsSendable ? $"whose type '{variable.Type}' is not sendable: {Sendability.Explain(variable.Type)}"
+                : null;
+            if (problem is not null)
+                throw new CompilationException($"This lambda is not sendable, because it captures '{variable.Name}', {problem}.", position);
+        }
     }
 
     /// <summary>Whether an implicit conversion exists. Literals convert to any type that can hold them.</summary>
@@ -1869,6 +1889,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         if (target is ClassType)
             return source.SelfAndBases().Contains(target);
+        if (target is FunctionType)
+            return source is FunctionType { IsSendable: true } function && function.Plain == target;
 
         // Converting a struct to an interface allocates, so that takes a cast.
         if (target is InterfaceType)
@@ -2042,6 +2064,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (isConstructor && value is HirVariable self && self.Variable == thisSymbol)
         {
             UsesWholeThis = true;
+            if (IsClass && owner.Definition.Syntax.IsReadonly)
+            {
+                throw new CompilationException(
+                    $"The constructor of readonly class '{owner.Type}' can use 'this' only to access its own fields, because the object can still change.",
+                    syntax.Position);
+            }
             if (FindUnassignedField(flow) is { } unassigned)
             {
                 throw new CompilationException(
