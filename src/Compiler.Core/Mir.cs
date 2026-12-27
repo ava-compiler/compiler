@@ -194,6 +194,7 @@ internal static class MirBuilder
 
         // Each scalar of each local has its own slot, numbered consecutively from the local's first.
         private readonly Dictionary<int, int> firstSlots = new();
+        private readonly List<VariableSymbol> hoistedPatternVariables = [];
         private readonly List<ScalarType> slotTypes = new();
         private readonly Dictionary<(int Slot, int BlockId), int> definitions = new();
         private readonly Stack<LoopBlocks> loops = new();
@@ -1066,7 +1067,9 @@ internal static class MirBuilder
             }
 
             // A class that nothing derives from, or a boxed struct, has one index. Anything else needs a table.
-            var objectType = target is ClassType { Definition.HasDerived: false } ? target : target.IsReference ? null : new BoxType(target);
+            // An abstract class has no objects, so it must not count as allocated.
+            var objectType = target is ClassType { Definition: { HasDerived: false, Syntax.IsAbstract: false } } ? target
+                : target.IsReference ? null : new BoxType(target);
             var typeIndex = LoadTypeIndex(reference);
             var isMatch = objectType is null
                 ? Emit(new MirLoad(
@@ -1125,10 +1128,15 @@ internal static class MirBuilder
                     WriteSlot(slot, blocks[0], zero.Destination);
                     WriteSlot(slot, current!, zero.Destination);
                 }
-                if (variable.IsHoisted)
-                    WriteSlots(firstSlots[variable.Id], [AllocateObject((CellType)type)]);
+                if (!variable.IsHoisted)
+                    return;
+                hoistedPatternVariables.Add(variable);
+                CreateCell(variable);
             }
         }
+
+        private void CreateCell(VariableSymbol variable) =>
+            WriteSlots(firstSlots[variable.Id], [AllocateObject(new CellType(variable.Type))]);
 
         private int BuildNewArray(HirNewArray creation)
         {
@@ -1301,13 +1309,20 @@ internal static class MirBuilder
             SealBlock(rightBlock);
             SealBlock(shortBlock);
 
+            current = rightBlock;
+            var declaredBefore = hoistedPatternVariables.Count;
+            var rightValue = BuildScalar(logical.Right);
+            var rightPredecessor = current;
+
+            // The code after this may assign variables of patterns on the right, so skipping them must create them too.
             current = shortBlock;
+            foreach (var variable in hoistedPatternVariables.Skip(declaredBefore).ToArray())
+                CreateCell(variable);
             var shortValue = EmitConstant(isAnd ? 0UL : 1UL, ScalarType.Bool);
             EmitGoto(current, mergeBlock);
             var shortPredecessor = current;
 
-            current = rightBlock;
-            var rightValue = BuildScalar(logical.Right);
+            current = rightPredecessor;
             var sources = new Dictionary<int, int> { [shortPredecessor.Id] = shortValue };
             if (current.Terminator is not MirUnreachable)
             {
@@ -1337,10 +1352,8 @@ internal static class MirBuilder
                 firstSlots.Add(variable.Id, AddSlots(variable.Type));
                 return;
             }
-            var cell = new CellType(variable.Type);
-            var slot = AddSlots(cell);
-            firstSlots.Add(variable.Id, slot);
-            WriteSlots(slot, [AllocateObject(cell)]);
+            firstSlots.Add(variable.Id, AddSlots(new CellType(variable.Type)));
+            CreateCell(variable);
         }
 
         private int AddSlots(AvaType type)

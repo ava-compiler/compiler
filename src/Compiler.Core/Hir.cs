@@ -208,7 +208,11 @@ internal sealed record HirIs(HirExpression Operand, HirPattern Pattern) : HirExp
 
 /// <summary>Has the value of the first arm whose pattern and guard match. Some arm always does.</summary>
 /// <param name="ResultType">An <see cref="UnresolvedSwitchType"/> until it is known.</param>
-internal sealed record HirSwitch(HirExpression Operand, IReadOnlyList<HirSwitchArm> Arms, AvaType ResultType) : HirExpression(ResultType);
+internal sealed record HirSwitch(HirExpression Operand, IReadOnlyList<HirSwitchArm> Arms, AvaType ResultType) : HirExpression(ResultType)
+{
+    /// <summary>The cases before their values were converted to the result type, for converting them to another.</summary>
+    public IReadOnlyList<HirSwitchArm> OriginalArms { get; init; } = Arms;
+}
 
 internal sealed record HirSwitchArm(HirPattern Pattern, HirExpression? Guard, HirExpression Value);
 
@@ -219,7 +223,12 @@ internal sealed record HirLambda(MethodReference Method, IReadOnlyList<VariableS
 /// <summary>A lambda whose types are not known yet. Converting it to a function type binds its body.</summary>
 /// <param name="ParameterTypes">The types that the parameters are declared with, if any.</param>
 /// <param name="Flow">What is known where the lambda is.</param>
-internal sealed record HirUnboundLambda(LambdaExpression Syntax, IReadOnlyList<AvaType?> ParameterTypes, FlowState Flow)
+/// <param name="Scopes">The variables that are visible where the lambda is.</param>
+internal sealed record HirUnboundLambda(
+    LambdaExpression Syntax,
+    IReadOnlyList<AvaType?> ParameterTypes,
+    FlowState Flow,
+    IReadOnlyList<Dictionary<string, VariableSymbol>> Scopes)
     : HirExpression(new UnresolvedLambdaType());
 
 internal abstract record HirPattern;

@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace Ava.Compiler;
 
 internal static class Binder
@@ -38,17 +40,32 @@ internal static class Binder
 
     /// <summary>
     /// How a variable is stored, and whether null checks on it hold, depends on what lambdas further down
-    /// do with it. A function with lambdas is therefore bound once to find out, and then again.
+    /// do with it. A function with lambdas is therefore bound again until that shows nothing new. Errors
+    /// count only then, because they may come from what was not known yet.
     /// </summary>
     private static (FunctionBinder Binder, HirFunction Function) Bind(
         ProgramSymbols symbols, TypeMembers type, CallableSymbol callable, Func<FunctionBinder, HirFunction> bind)
     {
-        var binder = new FunctionBinder(symbols, type, callable, new VariableUses());
-        var function = bind(binder);
-        if (binder.Uses.Captured.Count == 0)
-            return (binder, function);
-        binder = new FunctionBinder(symbols, type, callable, binder.Uses);
-        return (binder, bind(binder));
+        var known = new VariableUses();
+        while (true)
+        {
+            var binder = new FunctionBinder(symbols, type, callable, known);
+            HirFunction? function = null;
+            CompilationException? error = null;
+            try
+            {
+                function = bind(binder);
+            }
+            catch (CompilationException exception)
+            {
+                error = exception;
+            }
+            if (binder.Uses.Captured.Count != 0 && known.Add(binder.Uses))
+                continue;
+            if ((binder.Error ?? error) is { } first)
+                ExceptionDispatchInfo.Throw(first);
+            return (binder, function!);
+        }
     }
 
     private static FunctionSymbol FindMain(ProgramSymbols symbols)

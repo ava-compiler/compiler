@@ -376,6 +376,8 @@ The compiler follows such checks through `if`, `while`, `&&`, `||`, `!`, `is`, a
 - mutable fields and properties, which may change in between, so copy them to a local first, like `next` above;
 - variables that a lambda assigns.
 
+Inside a lambda, check fields again, even `readonly` ones: the lambda may run while the constructor of the object is still assigning them.
+
 Only reference types can be nullable. Use `Option<T>` for a value that may be missing.
 
 ## Arrays and slices

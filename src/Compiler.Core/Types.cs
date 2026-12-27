@@ -547,6 +547,7 @@ internal sealed class VariantType : AggregateType
 /// </summary>
 internal sealed class UnresolvedVariantType(VariantCase variantCase, AvaType? payload) : AvaType
 {
+    public AvaType? Payload => payload;
     public override int Size => 1;
     public override int Alignment => 1;
     public override IReadOnlyList<Leaf> Leaves => [];

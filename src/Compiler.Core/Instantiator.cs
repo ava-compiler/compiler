@@ -27,6 +27,7 @@ internal sealed class Instantiator
     private sealed record ActualUses(
         IReadOnlyList<MethodReference> Methods,
         IReadOnlyList<DispatchEntity> Dispatches,
+        IReadOnlyList<AvaType> Types,
         IReadOnlyList<StaticEntity> StaticReads);
 
     /// <summary>How the program uses an interface, a class with virtual methods, or a function type.</summary>
@@ -154,6 +155,7 @@ internal sealed class Instantiator
         uses.Add(method, new ActualUses(
             actualMethods,
             entities.OfType<DispatchEntity>().ToArray(),
+            entities.OfType<TypeIndexEntity>().Select(entity => entity.Type).ToArray(),
             code.StaticReads.Select(entity => (StaticEntity)entity.Rewrite(Actual)).ToArray()));
         if (NeedsDictionary(method))
             tables.DefineDictionary(method, code.DictionarySlots.Select(entity => entity.Rewrite(Actual)).ToArray());
@@ -301,19 +303,28 @@ internal sealed class Instantiator
         }
     }
 
-    /// <summary>The static fields that running a method might read.</summary>
+    /// <summary>
+    /// The static fields that running a method might read. No other code has run yet, so it can only
+    /// come across objects that it creates itself, or that the initializers of those fields create.
+    /// </summary>
     private List<StaticEntity> FindReads(MethodReference start)
     {
         var reads = new List<StaticEntity>();
         var visited = new HashSet<MethodReference> { start };
         var remaining = new Stack<MethodReference>([start]);
+        var types = new HashSet<AvaType>();
+        var dispatches = new HashSet<DispatchEntity>();
         while (remaining.TryPop(out var method))
         {
             var used = uses[method];
             reads.AddRange(used.StaticReads);
-            var implementations = used.Dispatches.SelectMany(dispatch => UsesOf(dispatch.Owner).Types
-                .Select(type => FindImplementation(type, dispatch.Method)));
-            foreach (var next in used.Methods.Concat(implementations).Where(visited.Add))
+            var newTypes = used.Types.Where(types.Add).ToArray();
+            var newDispatches = used.Dispatches.Where(dispatches.Add).ToArray();
+            var implementations = dispatches
+                .SelectMany(dispatch => (newDispatches.Contains(dispatch) ? types : newTypes.AsEnumerable())
+                    .Where(UsesOf(dispatch.Owner).Types.Contains)
+                    .Select(type => FindImplementation(type, dispatch.Method)));
+            foreach (var next in used.Methods.Concat(implementations).Concat(used.StaticReads.Select(InitializerOf)).Where(visited.Add))
                 remaining.Push(next);
         }
         return reads;

@@ -49,6 +49,9 @@ internal sealed class FlowState
     /// <summary>Drops null facts about a local, and everything reached from it, when it is reassigned.</summary>
     public void ForgetNullState(int variableId) => nonNull.RemoveWhere(path => path.VariableId == variableId);
 
+    /// <summary>Drops null facts about fields, but keeps those about locals.</summary>
+    public void ForgetFields() => nonNull.RemoveWhere(path => path.Fields.Length != 0);
+
     /// <summary>Continues from whichever of the given states are reachable, keeping what holds in all of them.</summary>
     public void ReplaceWithMerged(IEnumerable<FlowState> states)
     {

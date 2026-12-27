@@ -10,6 +10,16 @@ internal sealed class VariableUses
 
     /// <summary>Variables that a lambda assigns although they are not its own.</summary>
     public HashSet<int> ReassignedByLambda { get; } = new();
+
+    /// <summary>Adds what another binding has found, and returns whether any of it is new.</summary>
+    public bool Add(VariableUses other)
+    {
+        var count = Captured.Count + Reassigned.Count + ReassignedByLambda.Count;
+        Captured.UnionWith(other.Captured);
+        Reassigned.UnionWith(other.Reassigned);
+        ReassignedByLambda.UnionWith(other.ReassignedByLambda);
+        return Captured.Count + Reassigned.Count + ReassignedByLambda.Count != count;
+    }
 }
 
 /// <summary>Type-checks one function or constructor body and lowers it to HIR.</summary>
@@ -31,6 +41,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private List<HirExpression>? inferredReturns;
 
     public VariableUses Uses { get; } = new();
+
+    /// <summary>The first error in a statement. Binding goes on after it, to find out more about the variables.</summary>
+    public CompilationException? Error { get; private set; }
 
     private enum ThisAccess
     {
@@ -59,7 +72,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     private readonly IReadOnlyDictionary<string, TypeParameterType> typeScope =
         TypeResolver.CreateScope(callable.OwnParameters, owner.Scope);
-    private readonly List<Dictionary<string, VariableSymbol>> scopes = new();
+    private List<Dictionary<string, VariableSymbol>> scopes = new();
     private Stack<LoopState> loops = new();
     private readonly List<VariableSymbol> parameters = new();
     private AvaType returnType = AvaType.Unit;
@@ -98,7 +111,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     /// <summary>Whether a name alone refers to a field or property of this type.</summary>
     private bool HasField(string name) =>
-        FindProperty(owner.Type, name, 0) is not (null, null) || HasOwnField(name);
+        HasOwnField(name) || (FindProperty(owner.Type, name, 0) is var (getter, setter) && (IsAccessible(getter) || IsAccessible(setter)));
+
+    private bool IsAccessible((FunctionSymbol Method, AvaType Owner)? accessor) =>
+        accessor is var (method, _) && CanAccess(method.Owner, method.Syntax.Access, null);
 
     private bool HasOwnField(string name) =>
         (FindField(owner.Type, name) is { } field && CanAccess(field.Declaration.Owner, field.Declaration.Access, null)) ||
@@ -368,7 +384,20 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         {
             if (!flow.CanContinue)
                 break;
-            BindStatement(statement, flow, result);
+            var saved = (scopes, scopes.Count, lambdas.Count, loops, loops.Count, returnType, isConstructor, inferredReturns);
+            try
+            {
+                BindStatement(statement, flow, result);
+            }
+            catch (CompilationException exception)
+            {
+                Error ??= exception;
+                (scopes, var scopeCount, var lambdaCount, loops, var loopCount, returnType, isConstructor, inferredReturns) = saved;
+                scopes.RemoveRange(scopeCount, scopes.Count - scopeCount);
+                lambdas.RemoveRange(lambdaCount, lambdas.Count - lambdaCount);
+                while (loops.Count > loopCount)
+                    loops.Pop();
+            }
         }
         return result;
     }
@@ -744,7 +773,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 return new HirUnboundLambda(
                     lambda,
                     lambda.Parameters.Select(parameter => parameter.Type is null ? null : ResolveType(parameter.Type)).ToArray(),
-                    flow.Clone());
+                    flow.Clone(),
+                    scopes.ToArray());
             case InvokeExpression invoke:
                 return BindInvoke(BindExpression(invoke.Target, flow), invoke.Target, invoke.Arguments, invoke.Position, flow);
             case SwitchExpression choice:
@@ -951,6 +981,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var operand = BindValue(test.Operand, flow);
         if (operand.Type == AvaType.Never)
             return operand;
+        RequireComputable(operand.Type, test.Operand.Position);
 
         // Testing a narrowed value again is allowed, and binds it as what it was declared to be.
         // As with 'var' declarations, the flow state remembers that it is not null.
@@ -1051,20 +1082,23 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         HirUnboundLambda lambda, IReadOnlyList<AvaType> parameterTypes, AvaType? wantedReturn)
     {
         var syntax = lambda.Syntax;
-        var (savedReturnType, savedIsConstructor, savedLoops, savedReturns) = (returnType, isConstructor, loops, inferredReturns);
+        var (savedReturnType, savedIsConstructor, savedLoops, savedReturns, savedScopes) = (returnType, isConstructor, loops, inferredReturns, scopes);
         returnType = wantedReturn ?? AvaType.Unit;
         isConstructor = false;
         loops = new Stack<LoopState>();
         inferredReturns = wantedReturn is null ? [] : null;
         var scope = new LambdaScope();
         lambdas.Add(scope);
-        scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+        scopes = [.. lambda.Scopes, new Dictionary<string, VariableSymbol>(StringComparer.Ordinal)];
 
         // By the time it runs, the variables around it may have changed.
         var flow = lambda.Flow.Clone();
         flow.CanContinue = true;
         foreach (var variable in variables.Values.Where(variable => known.Reassigned.Contains(variable.Position)))
             flow.ForgetNullState(variable.Id);
+
+        // Even a readonly field may, if the constructor of its object is still running.
+        flow.ForgetFields();
 
         var ownParameters = new List<VariableSymbol>();
         foreach (var (parameter, type) in syntax.Parameters.Zip(parameterTypes))
@@ -1086,9 +1120,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var canFinish = flow.CanContinue;
         var returns = inferredReturns;
 
-        scopes.RemoveAt(scopes.Count - 1);
         lambdas.RemoveAt(lambdas.Count - 1);
-        (returnType, isConstructor, loops, inferredReturns) = (savedReturnType, savedIsConstructor, savedLoops, savedReturns);
+        (returnType, isConstructor, loops, inferredReturns, scopes) = (savedReturnType, savedIsConstructor, savedLoops, savedReturns, savedScopes);
 
         if (wantedReturn is null)
         {
@@ -1118,8 +1151,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         ? choice
         : new HirSwitch(
             choice.Operand,
-            choice.Arms.Select(arm => arm with { Value = ConvertTo(arm.Value, type, position) }).ToArray(),
-            type);
+            choice.OriginalArms.Select(arm => arm with { Value = ConvertTo(arm.Value, type, position) }).ToArray(),
+            type) { OriginalArms = choice.OriginalArms };
 
     private static HirPattern BindComparePattern(ComparePatternSyntax syntax, AvaType valueType)
     {
@@ -1846,7 +1879,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 function.Parameters.Zip(lambda.ParameterTypes).All(pair => pair.Second is null || pair.Second == pair.First);
         }
         if (expression is HirSwitch choice)
-            return choice.Arms.All(arm => CanConvert(arm.Value, targetType));
+            return choice.OriginalArms.All(arm => CanConvert(arm.Value, targetType));
         return CanConvert(expression.Type, targetType) ||
             (expression is HirLiteral { Scalar: ScalarType.Int } literal && targetType.IsNumeric &&
                 literal.Value <= targetType.Primitive!.Value.IntegerRange().Maximum);
@@ -2226,6 +2259,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             case PlaceTarget place:
                 return place.Place.Type;
             case DiscardTarget discard:
+                if (discard.Type is null)
+                    RequireComputable(valueType, position);
                 return discard.Type ?? valueType;
             default:
             {
@@ -2315,6 +2350,19 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             HirDispatchedCall call => call.Method.ReturnType == AvaType.Unit,
             _ => false,
         };
+
+    /// <summary>
+    /// Rejects a value that cannot be computed without knowing its type, even if nothing uses it. Unlike
+    /// 'null' and 'None', that is so for lambdas and for switches whose cases have no type in common.
+    /// </summary>
+    private static void RequireComputable(AvaType type, int position)
+    {
+        if (NeedsType(type))
+            throw new CompilationException($"Cannot tell the type of '{type}' here.", position);
+
+        static bool NeedsType(AvaType type) => type.Contains(part => part is UnresolvedSwitchType or UnresolvedLambdaType ||
+            (part is UnresolvedVariantType { Payload: { } payload } && NeedsType(payload)));
+    }
 
     /// <summary>Whether part of the type is that of 'null', 'None', or the like, which needs context.</summary>
     private static bool ContainsUnresolved(AvaType type) =>

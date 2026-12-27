@@ -245,6 +245,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             throw new CompilationException("A property cannot have type 'void'.", type.Position);
         if (Current.Kind == TokenKind.Arrow)
         {
+            if (modifiers.HasFlag(MethodModifiers.Abstract))
+                throw new CompilationException("The accessors of an abstract property have no bodies.", Current.Position);
             AddAccessor(isGetter: true, access, ParseBody(isVoid: false));
             properties.Add(new PropertySyntax(name.Text, IsAutomatic: false, name.Position));
             return;
