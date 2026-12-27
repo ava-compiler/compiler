@@ -22,7 +22,9 @@ internal static class Binder
                     chains.Add(constructor, binder.ChainedConstructor);
             }
             foreach (var function in type.Functions.Values.Where(function => function.IsForeign))
-                functions.Add(function, ForeignFunctions.CreateWrapper(function));
+                functions.Add(function, ForeignFunctions.CreateWrapper(
+                    function,
+                    source.UsesTasks && !Prelude.Declares(type.Definition) ? symbols.CallLibrary(symbols.Types.Find("$Scheduler")!.Instantiate([]), "$BeginBlocking") : null));
             foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract && !function.IsForeign))
                 functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
             foreach (var initializer in type.StaticInitializers)

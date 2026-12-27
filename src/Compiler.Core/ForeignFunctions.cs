@@ -48,7 +48,8 @@ internal static class ForeignFunctions
     /// Creates the function that Ava code calls to call a C function. Strings are copied for the time
     /// of the call, because C needs a zero after the text and an address that does not change.
     /// </summary>
-    public static HirFunction CreateWrapper(FunctionSymbol function)
+    /// <param name="beforeBlocking">Lets another thread run tasks in the meantime, or null if there are no tasks.</param>
+    public static HirFunction CreateWrapper(FunctionSymbol function, HirExpression? beforeBlocking)
     {
         var position = function.Position;
         var parameters = CreateParameters(WrapperParameterTypes(function));
@@ -69,6 +70,11 @@ internal static class ForeignFunctions
         }
         var call = new HirForeignCall(function.Syntax.Import!, function.Syntax.IsBlocking, arguments, ForeignType(function.ReturnType));
         var cleanup = copies.Select(copy => new HirRuntimeCall("ava_string_free_copy", [copy], AvaType.Unit));
+        if (function.Syntax.IsBlocking && beforeBlocking is not null)
+        {
+            body.Add(new HirExpressionStatement(beforeBlocking, position));
+            cleanup = cleanup.Prepend(new HirRuntimeCall("ava_pool_unblock", [], AvaType.Unit));
+        }
         AddCallAndReturn(body, call, function.ReturnType, parameters.Length, cleanup, position);
         return new HirFunction(function, function.ReturnType, parameters, body, position);
     }

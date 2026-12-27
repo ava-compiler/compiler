@@ -96,7 +96,6 @@ internal static class Prelude
             bool isPausing;
             (() -> void)? body;
             __Work? awaited;
-            __Work? alsoAwaited;
             __Waiter? firstWaiter;
             __Waiter? lastWaiter;
 
@@ -140,7 +139,6 @@ internal static class Prelude
             bool Pause()
             {
                 var first = awaited;
-                var second = alsoAwaited;
                 if (!isMember)
                 {
                     isMember = true;
@@ -157,10 +155,6 @@ internal static class Prelude
                     return !__ChangeState(1, 0);
                 }
                 if (first != null && !first.AddWaiter(this))
-                {
-                    return !__ChangeState(1, 0);
-                }
-                if (second != null && !second.AddWaiter(this))
                 {
                     return !__ChangeState(1, 0);
                 }
@@ -196,21 +190,12 @@ internal static class Prelude
             public void __WaitFor(__Work awaited)
             {
                 this.awaited = awaited;
-                alsoAwaited = null;
-                isPausing = true;
-            }
-
-            public void __WaitForEither(__Work awaited, __Work other)
-            {
-                this.awaited = awaited;
-                alsoAwaited = other;
                 isPausing = true;
             }
 
             public void __WaitForSignal()
             {
                 awaited = null;
-                alsoAwaited = null;
                 isPausing = true;
             }
 
@@ -227,7 +212,6 @@ internal static class Prelude
             {
                 body = null;
                 awaited = null;
-                alsoAwaited = null;
                 if (!isMember)
                 {
                     // It never paused, so the code that started it has not returned, and nothing can wait for it.
@@ -426,6 +410,37 @@ internal static class Prelude
                 return task;
             }
 
+            public static Task UntilReadable(int descriptor) => WaitForDescriptor(descriptor, 1);
+            public static Task UntilWritable(int descriptor) => WaitForDescriptor(descriptor, 2);
+
+            static Task WaitForDescriptor(int descriptor, int wanted)
+            {
+                var task = Task.__Create();
+                var watch = new __Watch(task, descriptor, wanted);
+                var descriptors = __Scheduler.__instance.__descriptors;
+                task.__Start(() =>
+                {
+                    if (watch.__isReady)
+                    {
+                        task.__Complete(());
+                    }
+                    else if (task.__group.__IsCanceled)
+                    {
+                        descriptors.__Remove(watch);
+                        task.__Stop();
+                    }
+                    else if (watch.__isAdded || descriptors.__Add(watch))
+                    {
+                        task.__WaitForSignal();
+                    }
+                    else
+                    {
+                        task.__Complete(());
+                    }
+                });
+                return task;
+            }
+
             public static Task CheckCanceled() => __Scheduler.__finishedTask;
 
             public static Task<Option<R>> Timeout<R>(int milliseconds, () -> Task<R> work)
@@ -435,19 +450,15 @@ internal static class Prelude
                 var outcome = Task<Option<R>>.__Create();
                 ava_set_task_group(group);
                 var timer = Task.Delay(milliseconds);
+                group.__CancelAfter(timer);
                 var task = work();
                 ava_set_task_group(outer);
-                var isLate = false;
                 outcome.__Start(() =>
                 {
                     if (!task.__isFinished)
                     {
-                        if (!timer.__isFinished)
-                        {
-                            outcome.__WaitForEither(task, timer);
-                            return;
-                        }
-                        isLate = true;
+                        outcome.__WaitFor(task);
+                        return;
                     }
                     group.Cancel();
                     if (group.__TryClose() is __Work member)
@@ -459,7 +470,7 @@ internal static class Prelude
                     {
                         outcome.__Complete(Some(task.__Result()));
                     }
-                    else if (isLate && !outer.__IsCanceled)
+                    else if (group.__isLate && !outer.__IsCanceled)
                     {
                         outcome.__Complete(None);
                     }
@@ -481,6 +492,7 @@ internal static class Prelude
             TaskGroup? nextSibling;
             __Work? firstMember;
             bool isClosed;
+            public bool __isLate;
 
             TaskGroup(TaskGroup? parent) => this.parent = parent;
 
@@ -592,6 +604,26 @@ internal static class Prelude
                     member = member.__nextMember;
                 }
                 __Unlock();
+            }
+
+            // Works even if the group's tasks calculate without ever pausing.
+            public void __CancelAfter(Task timer)
+            {
+                var task = Task.__CreateIn(this);
+                task.__Start(() =>
+                {
+                    if (!timer.__isFinished)
+                    {
+                        task.__WaitFor(timer);
+                        return;
+                    }
+                    if (!__IsCanceled)
+                    {
+                        __isLate = true;
+                        Cancel();
+                    }
+                    task.__Complete(());
+                });
             }
 
             public bool __Contains(TaskGroup group)
@@ -752,6 +784,7 @@ internal static class Prelude
 
             public readonly TaskGroup __root;
             readonly __Queue[] queues;
+            public readonly __Descriptors __descriptors = new __Descriptors();
 
             // A heap: each timer is due no later than the two at twice its index plus one and two.
             __Timer?[] timers = new __Timer?[16];
@@ -762,15 +795,45 @@ internal static class Prelude
             {
                 var group = TaskGroup.__Create(null);
                 __root = group;
-                queues = new __Queue[ava_pool_size()](index => new __Queue());
+                queues = new __Queue[ava_pool_initialize()](index => new __Queue());
                 ava_set_task_group(group);
             }
 
+            // These may create a thread, which then calls the worker function.
             [Import("ava_pool_wake")]
             static extern void WakeThread(() -> void worker);
 
+            [Import("ava_pool_block")]
+            static extern bool BlockThread(() -> void worker);
+
+            [Import("ava_pool_set_timer")]
+            static extern void SetTimer(long due, () -> void worker);
+
+            [Import("ava_pool_set_watching")]
+            static extern void SetWatching(bool isWatching, () -> void worker);
+
             [Import("ava_pool_wait"), Blocking]
             static extern int WaitForWork();
+
+            // Called before a blocking C call, during which another thread goes on with what is ready.
+            public static void __BeginBlocking()
+            {
+                unsafe
+                {
+                    if (BlockThread(Work) && __instance.IsAnyReady())
+                    {
+                        __instance.CallThread();
+                    }
+                }
+            }
+
+            public static void __SetWatching(bool isWatching)
+            {
+                unsafe
+                {
+                    SetWatching(isWatching, Work);
+                }
+            }
 
             static Task CreateFinishedTask()
             {
@@ -820,12 +883,11 @@ internal static class Prelude
             // What every thread of the pool does, except for the one that runs Main.
             static void Work()
             {
-                var index = ava_pool_index();
                 // The thread was created because there is something to do, and must first say that it is looking.
-                __instance.WaitAndRun(index);
+                __instance.WaitAndRun();
                 while (true)
                 {
-                    __instance.RunNext(index);
+                    __instance.RunNext();
                 }
             }
 
@@ -834,18 +896,31 @@ internal static class Prelude
             {
                 while (__root.__HasMembers)
                 {
-                    RunNext(0);
+                    RunNext();
                 }
             }
 
-            void RunNext(int index)
+            void RunNext()
             {
+                var hasPlace = ava_pool_has_place();
+                var index = ava_pool_index();
                 var own = queues[index];
+                if (!hasPlace)
+                {
+                    // Another thread has to run what this one has just made ready.
+                    if (!own.__IsEmpty)
+                    {
+                        CallThread();
+                    }
+                    WaitAndRun();
+                    return;
+                }
                 own.__turns = own.__turns + 1;
-                if (own.__turns == 64)
+                if (own.__turns >= 64)
                 {
                     own.__turns = 0;
                     WakeTimers();
+                    __descriptors.__HandleEvents();
                 }
                 if (FindReady(index) is __Work work)
                 {
@@ -855,11 +930,11 @@ internal static class Prelude
                 WakeTimers();
                 if (own.__IsEmpty)
                 {
-                    WaitAndRun(index);
+                    WaitAndRun();
                 }
             }
 
-            void WaitAndRun(int index)
+            void WaitAndRun()
             {
                 var result = 0;
                 unsafe
@@ -869,8 +944,10 @@ internal static class Prelude
                 if (result == 0)
                 {
                     HandleTimers();
+                    __descriptors.__HandleEvents();
                     return;
                 }
+                var index = ava_pool_index();
                 var work = FindReady(index);
                 __ExchangeState(0);
                 // What became ready until now did not wake a thread.
@@ -949,7 +1026,10 @@ internal static class Prelude
             void AnnounceTimer()
             {
                 nextDue = timers[0] switch { __Timer timer => timer.__due, null => 9223372036854775807L };
-                ava_pool_set_timer(nextDue);
+                unsafe
+                {
+                    SetTimer(nextDue, Work);
+                }
             }
 
             public void __AddTimer(__Timer timer)
@@ -1064,6 +1144,167 @@ internal static class Prelude
 
             [Import("ava_mutex_wait")]
             public static extern void __Wait(__Shared mutex, int offset);
+        }
+
+        // Something that waits until a file descriptor can be read or written.
+        synchronized sealed class __Watch
+        {
+            public readonly __Work __work;
+            public readonly int __descriptor;
+            public readonly int __wanted;
+            public __Watch? __next;
+            public bool __isAdded;
+            public bool __isReady;
+
+            public __Watch(__Work work, int descriptor, int wanted)
+            {
+                __work = work;
+                __descriptor = descriptor;
+                __wanted = wanted;
+            }
+        }
+
+        // What tasks wait for at each file descriptor. In numbers that say what for, 1 is reading, 2 is writing, and 3 both.
+        synchronized sealed class __Descriptors : __Shared
+        {
+            __Watch?[] watches = new __Watch?[16];
+            int count;
+
+            // Returns false if there is no need to wait.
+            public bool __Add(__Watch watch)
+            {
+                __Lock();
+                var descriptor = watch.__descriptor;
+                if (!ava_pool_watch(descriptor, Combine(FindWanted(descriptor), watch.__wanted)))
+                {
+                    __Unlock();
+                    return false;
+                }
+                if (descriptor >= watches.Length)
+                {
+                    var larger = new __Watch?[descriptor + watches.Length];
+                    var index = 0;
+                    while (index < watches.Length)
+                    {
+                        larger[index] = watches[index];
+                        index = index + 1;
+                    }
+                    watches = larger;
+                }
+                watch.__isAdded = true;
+                watch.__next = watches[descriptor];
+                watches[descriptor] = watch;
+                count = count + 1;
+                if (count == 1)
+                {
+                    __Scheduler.__SetWatching(true);
+                }
+                __Unlock();
+                return true;
+            }
+
+            public void __Remove(__Watch watch)
+            {
+                __Lock();
+                if (watch.__isAdded && !watch.__isReady)
+                {
+                    var rest = watches[watch.__descriptor];
+                    watches[watch.__descriptor] = null;
+                    while (rest is __Watch next)
+                    {
+                        rest = next.__next;
+                        if (next != watch)
+                        {
+                            next.__next = watches[watch.__descriptor];
+                            watches[watch.__descriptor] = next;
+                        }
+                    }
+                    CountRemoved();
+                }
+                __Unlock();
+            }
+
+            public void __HandleEvents()
+            {
+                if (count != 0)
+                {
+                    var event = ava_pool_next_event(true);
+                    while (event >= 0L)
+                    {
+                        Handle((int)(event / 4L), (int)(event % 4L));
+                        event = ava_pool_next_event(false);
+                    }
+                }
+            }
+
+            void Handle(int descriptor, int ready)
+            {
+                __Lock();
+                if (descriptor < watches.Length)
+                {
+                    WakeReady(descriptor, ready);
+                    var wanted = FindWanted(descriptor);
+                    if (wanted != 0 && !ava_pool_watch(descriptor, wanted))
+                    {
+                        WakeReady(descriptor, 3);
+                    }
+                }
+                __Unlock();
+            }
+
+            void WakeReady(int descriptor, int ready)
+            {
+                var rest = watches[descriptor];
+                watches[descriptor] = null;
+                while (rest is __Watch next)
+                {
+                    rest = next.__next;
+                    if (ready == 3 || next.__wanted == ready)
+                    {
+                        next.__isReady = true;
+                        CountRemoved();
+                        next.__work.__Signal(false);
+                    }
+                    else
+                    {
+                        next.__next = watches[descriptor];
+                        watches[descriptor] = next;
+                    }
+                }
+            }
+
+            void CountRemoved()
+            {
+                count = count - 1;
+                if (count == 0)
+                {
+                    __Scheduler.__SetWatching(false);
+                }
+            }
+
+            int FindWanted(int descriptor)
+            {
+                var wanted = 0;
+                if (descriptor >= 0 && descriptor < watches.Length)
+                {
+                    var next = watches[descriptor];
+                    while (next is __Watch watch)
+                    {
+                        wanted = Combine(wanted, watch.__wanted);
+                        next = watch.__next;
+                    }
+                }
+                return wanted;
+            }
+
+            static int Combine(int left, int right)
+            {
+                if (left == 0 || left == right)
+                {
+                    return right;
+                }
+                return 3;
+            }
         }
 
         // An object that one thread at a time can use. The lock is 0 if it is free, 1 if a thread has it, and 2 if
@@ -1426,10 +1667,12 @@ internal static class Prelude
         ["ava_atomic_compare_exchange_long"] = AvaType.Bool,
         ["ava_mutex_wake"] = AvaType.Unit,
         ["ava_thread_id"] = AvaType.Long,
-        ["ava_pool_size"] = AvaType.Int,
+        ["ava_pool_has_place"] = AvaType.Bool,
+        ["ava_pool_initialize"] = AvaType.Int,
+        ["ava_pool_watch"] = AvaType.Bool,
+        ["ava_pool_next_event"] = AvaType.Long,
         ["ava_pool_index"] = AvaType.Int,
         ["ava_pool_wake_main"] = AvaType.Unit,
-        ["ava_pool_set_timer"] = AvaType.Unit,
         ["ava_set_task_group"] = AvaType.Unit,
         ["ava_panic_closed_group"] = AvaType.Unit,
         ["ava_panic_locked_mutex"] = AvaType.Unit,

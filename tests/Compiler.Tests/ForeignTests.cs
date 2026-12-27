@@ -49,6 +49,9 @@ internal static partial class Program
         ("tasks on threads of C", () => AssertWithC(
             "class Program { static readonly Channel<int> C = new Channel<int>(1); [Import(\"start\"), Blocking] static extern void Start(() -> void f); static async Task Later(int x) { await Task.Delay(1); await C.Send(x); } static void Work() { _ = C.Send(1); _ = Later(2); } static async Task<int> Main() { var i = 0; while (i < 14) { unsafe { Start(Work); } i = i + 1; } var sum = 0; while (i > 0) { i = i - 1; if ((await C.Receive(), await C.Receive()) is (Some(var x), Some(var y))) { sum = sum + x + y; } } return sum; } }",
             "#include <pthread.h>\n#include <semaphore.h>\n#include \"ava_runtime.h\"\nstatic sem_t ready; static void *run(void *f) { ava_thread_register(); sem_post(&ready); ((void (*)(void))f)(); ava_thread_unregister(); return 0; }\nvoid start(void (*f)(void)) { pthread_t t; sem_init(&ready, 0, 0); pthread_create(&t, 0, run, (void *)f); pthread_detach(t); sem_wait(&ready); }")),
+        ("tasks started by a callback in a blocking call", () => AssertWithC(
+            "class Program { static readonly AtomicInt N = new AtomicInt(0); [Import(\"run\"), Blocking] static extern void Run(() -> void f, () -> bool isDone); [Import(\"usleep\"), Blocking] static extern int Sleep(uint time); static async Task Later() { await Task.Delay(0); N.Add(21); } static void Work() { _ = Later(); _ = Later(); unsafe { Sleep(1u); } } static bool IsDone() => N.Load() == 42; static async Task<int> Main() { unsafe { Run(Work, IsDone); } return N.Load(); } }",
+            "#include <stdbool.h>\n#include <unistd.h>\nvoid run(void (*f)(void), bool (*done)(void)) { f(); while (!done()) usleep(100); }")),
         ("callback on unregistered thread", () =>
         {
             var (exitCode, error) = BuildWithC(

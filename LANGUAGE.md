@@ -840,7 +840,7 @@ A `static extern` function with `[Import("name")]` stands for the C function of 
 - **Enums:** a number from C that no member has panics. Inside structs and behind pointers it is not checked, but a `switch` on it panics if no case matches.
 - **Strings** are copied for the call, with a zero at the end. C must not keep the pointer or free it. A string that itself contains a zero character panics. `null` becomes a null pointer.
 - **Functions:** the argument must be the name of a static function that is not generic, or `null` if the parameter allows it. C may keep the pointer and call it at any time, except in a signal handler. A panic in it ends the program.
-- **`[Blocking]`** is for a C function that may wait or run for long. Other threads can then collect garbage in the meantime. Without it, they wait until the function returns or calls back.
+- **`[Blocking]`** is for a C function that may wait or run for long. Other threads can then collect garbage in the meantime. Without it, they wait until the function returns or calls back. In a program with [tasks](#threads), another thread also takes over the caller's place, so that the other tasks go on.
 - **Threads** that C code creates must call `ava_thread_register()` from `ava_runtime.h` before they call an Ava function, and `ava_thread_unregister()` before they exit. They can start tasks and send to channels, but not wait for them.
 - C code must not jump out of or through Ava code, as `longjmp` and C++ exceptions do.
 
@@ -1012,7 +1012,7 @@ Tasks share a pool of threads, one for each processor core. The environment vari
 
 Calling an async function does not use another thread until it first waits. To calculate in parallel, use [`group.Run`](#groups).
 
-A thread runs a task until its next `await`. Tasks that calculate for long on every thread therefore hold up the others. `await Task.Delay(0)` lets them run.
+A thread runs a task until its next `await`. Tasks that calculate for long on every thread therefore hold up the others. `await Task.Delay(0)` lets them run. Calls of C functions that may wait should be marked [`[Blocking]`](#calling-c), which lets another thread run tasks in the meantime.
 
 ### Functions for tasks
 
@@ -1021,6 +1021,7 @@ A thread runs a task until its next `await`. Tasks that calculate for long on ev
 | `Task.Delay(milliseconds)` | Ends after that time |
 | `Task.Timeout(milliseconds, f)` | Runs `f`, and [cancels](#cancellation) it if it takes too long |
 | `Task.CheckCanceled()` | Has always ended, so awaiting it only checks for [cancellation](#cancellation) |
+| `Task.UntilReadable(descriptor)`, `Task.UntilWritable(descriptor)` | Waits for a [file descriptor](#file-descriptors) |
 | `task.Outcome()` | Ends with the task, as `Some(result)`, or `None` if it was canceled |
 
 ### Sharing values with tasks
@@ -1130,10 +1131,59 @@ class Program
 - Awaiting a canceled task cancels the task that awaits it. `task.Outcome()` gives `None` instead.
 - If the function given to `TaskGroup.Open` is canceled, so is the rest of its group.
 - `Task.Timeout` waits until the canceled function has cleaned up. It gives `None`, or `Some(result)` if the function still finished.
-- Code that calculates for long can call `await Task.CheckCanceled()` now and then.
+- Code that calculates for long can call `await Task.CheckCanceled()` now and then. For `Task.Timeout` to notice the time in such code, there must be more than one thread.
 - If `Main` is canceled, the program prints `Error: Main was canceled` to stderr and exits with 1.
 
 `Dispose()` cannot use `await`.
+
+### File descriptors
+
+```csharp
+class Program
+{
+    [Import("pipe2")]
+    static extern int Pipe(int* ends, int flags);
+
+    [Import("read")]
+    static extern long Read(int descriptor, byte* buffer, ulong size);
+
+    [Import("write")]
+    static extern long Write(int descriptor, byte* buffer, ulong size);
+
+    static async Task<int> Receive(int descriptor)
+    {
+        var buffer = new byte[1];
+        while (true)
+        {
+            await Task.UntilReadable(descriptor);
+            unsafe
+            {
+                fixed (byte* start = buffer)
+                {
+                    if (Read(descriptor, start, 1UL) == 1L) { return (int)buffer[0]; }
+                }
+            }
+        }
+    }
+
+    static async Task<int> Main()
+    {
+        var ends = new int[2];
+        unsafe { fixed (int* start = ends) { Pipe(start, 2048); } }   // 2048 is O_NONBLOCK.
+        var received = Receive(ends[0]);
+        var message = new byte[1](42);
+        unsafe { fixed (byte* start = message) { Write(ends[1], start, 1UL); } }
+        return await received;
+    }
+}
+```
+
+There is no library for files and sockets yet, but tasks can wait for the descriptors that C functions use, without holding up a thread. `Task.UntilReadable(descriptor)` ends when there is something to read, and `Task.UntilWritable(descriptor)` when there is room to write.
+
+- Open the descriptor in nonblocking mode, and try again if a call finds nothing to do after all. Another task may have been faster.
+- Both also end if the other side has closed the connection or something is wrong with the descriptor. The next call that uses it then reports that.
+- Ordinary files are always ready, so waiting for them does nothing. Reading them can still take time, so mark such calls `[Blocking]`.
+- Do not close a descriptor while a task waits for it. The task might never go on.
 
 ### Mutexes
 
@@ -1267,5 +1317,4 @@ Running out of stack, for example through endless recursion, also ends the progr
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)
-- Waiting for files and sockets without blocking a thread
 - Programs of more than one file, namespaces, and packages
