@@ -291,7 +291,7 @@ internal abstract class AggregateType : AvaType, IFieldContainer
     public override bool IsSendable => Declarations.All(field => field.Type.IsSendable);
 }
 
-/// <summary>A class, struct, or interface declaration, which may have type parameters.</summary>
+/// <summary>A class, struct, interface, or enum declaration, which may have type parameters.</summary>
 internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList<TypeParameterType> parameters)
 {
     // Shared so that the layout of a type without parameters is computed only once.
@@ -317,6 +317,7 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
     {
         DeclarationKind.Class => new ClassType(this, arguments),
         DeclarationKind.Struct => new StructType(this, arguments),
+        DeclarationKind.Enum => new EnumType(this),
         _ => new InterfaceType(this, arguments),
     };
 }
@@ -442,6 +443,27 @@ internal sealed class StructType(TypeDefinition definition, IReadOnlyList<AvaTyp
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
         arguments.Count == 0 ? this : new StructType(definition, RewriteAll(arguments, replace));
 
+    public override bool Equals(AvaType? other) => this.IsSame(other);
+    public override int GetHashCode() => this.Hash();
+    public override string ToString() => this.Describe();
+}
+
+/// <summary>
+/// One of a set of named numbers. It is not a primitive, so nothing treats it as a number by accident.
+/// Every value has a name, which is what makes a switch that names every member complete.
+/// </summary>
+internal sealed class EnumType(TypeDefinition definition) : AvaType, IDeclaredType
+{
+    public TypeDefinition Definition => definition;
+    public IReadOnlyList<AvaType> Arguments => [];
+    public IReadOnlyList<EnumMember> Members => definition.Syntax.Enum!.Members;
+    public ScalarType Underlying => definition.Syntax.Enum!.Underlying;
+    public override int Size => Underlying.Size();
+    public override int Alignment => Size;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(definition.Syntax.Enum!.Underlying, 0)];
+    public override bool HasZeroValue => Members.Any(member => member.Value == 0);
+    public override bool IsEquatable => true;
+    public override bool IsSendable => true;
     public override bool Equals(AvaType? other) => this.IsSame(other);
     public override int GetHashCode() => this.Hash();
     public override string ToString() => this.Describe();

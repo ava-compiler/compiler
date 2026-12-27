@@ -73,6 +73,7 @@ public enum PanicKind
     Overflow,
     RemainderByZero,
     IndexOutOfRange,
+    NoEnumMember,
 }
 
 public enum MachineBinaryOperator

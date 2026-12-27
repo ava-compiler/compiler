@@ -4,7 +4,7 @@ namespace Ava.Compiler;
 
 /// <summary>
 /// Finds out whether patterns match every value of a type. Values are split by how patterns can tell
-/// them apart: null or not, by the case of an Option or Result, and by ranges of numbers.
+/// them apart: null or not, by the case of an Option or Result, by enum member, and by ranges of numbers.
 /// </summary>
 internal static class SwitchCoverage
 {
@@ -90,6 +90,8 @@ internal static class SwitchCoverage
             }
             case HirMembersPattern members:
                 return members.Members.All(member => IsEverything(member.Pattern, member.Value.Type)) ? Convert(members.Head, type) : [new Something()];
+            case HirComparePattern { Number: { } value } when type is EnumType:
+                return [new Range(value, value)];
             case HirComparePattern { Number: { } number } compare:
             {
                 var (minimum, maximum) = DomainOf(type);
@@ -156,6 +158,11 @@ internal static class SwitchCoverage
                     cover => cover is Tuple match ? [.. match.Elements] : null,
                     [.. tuple.Elements],
                     parts => $"({string.Join(", ", parts)})");
+            case EnumType type:
+                return type.Members.Select(member => Split(
+                    cover => cover is Range range && range.Minimum == member.Value ? [] : null,
+                    [],
+                    _ => $"{type}.{member.Name}")).FirstOrDefault(result => result is not null);
             case { Primitive: not null } type:
             {
                 var (minimum, maximum) = DomainOf(type);

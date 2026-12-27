@@ -546,6 +546,7 @@ internal sealed class X86AssemblyEmitter
         PanicKind.Overflow => "ava_panic_overflow",
         PanicKind.RemainderByZero => "ava_panic_remainder_by_zero",
         PanicKind.IndexOutOfRange => "ava_panic_index_out_of_range",
+        PanicKind.NoEnumMember => "ava_panic_no_enum_member",
         _ => throw new InvalidOperationException($"Unknown panic kind {kind}."),
     };
 

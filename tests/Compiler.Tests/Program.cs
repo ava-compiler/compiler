@@ -5,7 +5,7 @@ using CliProgram = Ava.Cli.Program;
 
 namespace Ava.Compiler.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly (string Name, Action Body)[] Tests =
     [
@@ -762,6 +762,8 @@ internal static class Program
         ("type test on open interface", () => AssertProgram("interface I<T> { } class A<T> : I<T> { }", "static int F<T>() { I<T> x = new A<T>(); if (x is A<int>) { return 40; } if (x is A<string>) { return 2; } return 0; } static int Main() { return F<int>() + F<string>() + F<long>(); }", 42)),
         ("constructor chain in generic class", () => AssertProgram("class C<T> { public T V; public int N; public C(T v, int n) { V = v; N = n; } public C(T v) : this(v, 40) { } }", "static int Main() { return new C<string>(\"a\").N + (int)new C<long>(2L).V; }", 42)),
         ("static initializer panics before Main", () => AssertProgramPanic("class A { static readonly int X = 1 % 0; }", "static int Main() { return 0; }", "remainder by zero")),
+        .. EnumTests,
+        .. UsingTests,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -808,7 +810,7 @@ internal static class Program
 
     private static void AssertExample(string example)
     {
-        var hasTypes = Regex.IsMatch(example, @"^(abstract |sealed )?(class|struct|interface) ", RegexOptions.Multiline);
+        var hasTypes = Regex.IsMatch(example, @"^(abstract |sealed )?(class|struct|interface|enum) ", RegexOptions.Multiline);
         var hasMain = example.Contains(" Main()", StringComparison.Ordinal);
         var source = hasMain ? example
             : !hasTypes ? $"class Program {{ static void Use(int x) {{ }} static void Main() {{ {example} }} }}"

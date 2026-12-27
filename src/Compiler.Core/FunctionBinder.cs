@@ -70,6 +70,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     // Variables of irrefutable patterns that were matched against a value known not to be null.
     private readonly HashSet<int> nonNullPatternVariables = [];
 
+    // Variables that a 'using' declares. They must still refer to the same resource when it is cleaned up.
+    private readonly HashSet<int> resourceVariables = [];
+
     private readonly IReadOnlyDictionary<string, TypeParameterType> typeScope =
         TypeResolver.CreateScope(callable.OwnParameters, owner.Scope);
     private List<Dictionary<string, VariableSymbol>> scopes = new();
@@ -108,6 +111,29 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             ResolveType(new NamedTypeSyntax(name.Name, [], name.Position)),
         _ => null,
     };
+
+    /// <summary>
+    /// The enum whose member an expression before a dot selects, or null. Values of an enum have no members,
+    /// so a variable, field, or property hides an enum of the same name only if it has another type.
+    /// </summary>
+    private EnumType? FindEnum(ExpressionSyntax syntax)
+    {
+        if (syntax is not NameExpression { Name: var name } || typeScope.ContainsKey(name) ||
+            symbols.Types.Find(name) is not { Syntax.Kind: DeclarationKind.Enum } definition)
+            return null;
+        var type = (EnumType)definition.Instantiate([]);
+        var hiding = Resolve(name)?.Type
+            ?? FindField(owner.Type, name)?.Type
+            ?? FindStaticField(owner.Type, name)?.FieldType
+            ?? FindProperty(owner.Type, name, syntax.Position).Getter?.Method.ReturnType;
+        return hiding is null || hiding == type ? type : null;
+    }
+
+    private static EnumMember FindMember(EnumType type, string name, int position) =>
+        type.Members.FirstOrDefault(member => member.Name == name)
+            ?? throw new CompilationException($"Enum '{type}' has no member '{name}'.", position);
+
+    private static HirLiteral CreateNumber(Int128 number, ScalarType type) => new(unchecked((ulong)number), type);
 
     /// <summary>Whether a name alone refers to a field or property of this type.</summary>
     private bool HasField(string name) =>
@@ -547,6 +573,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 output.Add(new HirWhile(condition, body, whileStatement.Position));
                 break;
             }
+            case UsingStatement usingStatement:
+                BindUsing(usingStatement, flow, output);
+                break;
             case BreakStatement breakStatement:
                 if (loops.Count == 0)
                     throw new CompilationException("'break' must be inside a loop.", breakStatement.Position);
@@ -563,6 +592,27 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             default:
                 throw new InvalidOperationException($"Unknown statement {statement.GetType().Name}.");
         }
+    }
+
+    private void BindUsing(UsingStatement syntax, FlowState flow, List<HirStatement> output)
+    {
+        scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+        var declaration = syntax.Resource;
+        BindStatement(declaration, flow, output);
+        if (flow.CanContinue)
+        {
+            var name = new NameExpression(declaration.Name, declaration.Initializer!.Position);
+            var resource = BindExpression(name, flow);
+            RequireNonNull(resource, name);
+            var disposable = symbols.Types.Find(Prelude.DisposableInterface)!.Instantiate([]);
+            if (!resource.Type.FindInterfaces().Contains(disposable))
+                throw new CompilationException($"'using' needs a type that implements '{disposable}', which '{resource.Type}' does not.", name.Position);
+            resourceVariables.Add(Resolve(declaration.Name)!.Id);
+            var dispose = symbols.Find(disposable)!.Functions.Values.Single();
+            var cleanup = new HirDispatchedCall(disposable, dispose, [resource], [resource.Type], AvaType.Unit);
+            output.Add(new HirUsing(BindStatements(syntax.Body, flow), cleanup, syntax.Position));
+        }
+        scopes.RemoveAt(scopes.Count - 1);
     }
 
     private IReadOnlyList<HirStatement> BindScopedStatements(
@@ -587,6 +637,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             AssignmentStatement assignment => TargetNames(assignment.Target),
             IfStatement branch => AssignedNames(branch.ThenBody.Concat(branch.ElseBody ?? [])),
             WhileStatement loop => AssignedNames(loop.Body),
+            UsingStatement use => AssignedNames(use.Body),
             _ => [],
         });
 
@@ -921,6 +972,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var operand = BindValue(cast.Operand, flow);
         if (operand.Type == target || operand.Type == AvaType.Never)
             return operand;
+        if (target is EnumType targetEnum)
+            return BindEnumCast(operand, targetEnum, cast.Position);
         if (target is InterfaceType targetInterface)
         {
             RequireNonNull(operand, cast.Operand);
@@ -928,6 +981,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException($"Type '{operand.Type}' does not implement '{target}'.", cast.Position);
             return new HirBox(operand, targetInterface);
         }
+        if (operand.Type is EnumType operandEnum && target.IsNumeric)
+            operand = new HirConversion(operand, AvaType.FromScalar(operandEnum.Underlying));
         if (!target.IsNumeric)
         {
             if (CanConvert(operand, target))
@@ -936,6 +991,37 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         RequireNumeric(operand.Type, cast.Position);
         return new HirConversion(operand, target);
+    }
+
+    /// <summary>Converts a number to the member with that value, and panics if there is none.</summary>
+    private HirSwitch BindEnumCast(HirExpression operand, EnumType type, int position)
+    {
+        RequireNumeric(operand.Type, position);
+        var underlying = AvaType.FromScalar(type.Underlying);
+        var number = CreateVariable("number", underlying, position);
+        HirExpression? isMember = null;
+        var values = type.Members.Select(member => member.Value).Order().ToArray();
+        for (int start = 0, end; start < values.Length; start = end)
+        {
+            for (end = start + 1; end < values.Length && values[end] == values[end - 1] + 1;)
+                end++;
+            var isInRun = new HirBinary(
+                HirBinaryOperator.And,
+                Compare(HirBinaryOperator.GreaterEqual, values[start]),
+                Compare(HirBinaryOperator.LessEqual, values[end - 1]),
+                AvaType.Bool);
+            isMember = isMember is null ? isInRun : new HirBinary(HirBinaryOperator.Or, isMember, isInRun, AvaType.Bool);
+        }
+        return new HirSwitch(
+            new HirConversion(operand, underlying),
+            [
+                new HirSwitchArm(new HirAnyPattern(number), isMember, new HirConversion(new HirVariable(number), type)),
+                new HirSwitchArm(new HirAnyPattern(null), null, new HirPanic(PanicKind.NoEnumMember)),
+            ],
+            type);
+
+        HirBinary Compare(HirBinaryOperator operation, Int128 value) =>
+            new(operation, new HirVariable(number), CreateNumber(value, type.Underlying), AvaType.Bool);
     }
 
     private HirExpression BindVariant(CallExpression call, FlowState flow)
@@ -1190,7 +1276,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             if (number < minimum || number > maximum)
                 throw new CompilationException($"'{number}' does not fit in '{valueType}'.", syntax.Position);
         }
-        var constant = new HirLiteral(unchecked((ulong)number), valueType.Primitive!.Value);
+        var constant = CreateNumber(number, valueType.Primitive!.Value);
         return new HirComparePattern(valueType, ConvertOperator(syntax.Operator), constant, number);
     }
 
@@ -1239,6 +1325,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 return BindComparePattern(pattern, valueType);
             case MembersPatternSyntax pattern:
                 return BindMembersPattern(pattern, valueType, flow);
+            case EnumPatternSyntax pattern:
+            {
+                var type = ResolveType(pattern.Type);
+                if (type is not EnumType enumType)
+                    throw new CompilationException($"'{type}' is not an enum, so '{type}.{pattern.Name}' is not a pattern.", pattern.Type.Position);
+                var member = FindMember(enumType, pattern.Name, pattern.Position);
+                if (valueType != type)
+                    throw new CompilationException($"A value of type '{valueType}' is never '{type}.{pattern.Name}'.", pattern.Type.Position);
+                return new HirComparePattern(type, HirBinaryOperator.Equal, CreateNumber(member.Value, enumType.Underlying), member.Value);
+            }
             case NamePatternSyntax { Type: VarTypeSyntax } pattern:
                 return new HirAnyPattern(pattern.Name == "_" ? null : DeclareVariable(pattern.Name, valueType, pattern.Position));
             case NamePatternSyntax pattern:
@@ -1791,6 +1887,17 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             return new HirBinary(ConvertOperator(operation), left, right, AvaType.Bool);
         }
 
+        // Members are ordered by their numbers.
+        if (operation is BinaryOperator.Less or BinaryOperator.LessEqual or BinaryOperator.Greater or BinaryOperator.GreaterEqual &&
+            (left.Type as EnumType ?? right.Type as EnumType) is { } enumType)
+        {
+            RequireType(left.Type, enumType, syntax.Position);
+            RequireType(right.Type, enumType, syntax.Position);
+            var underlying = AvaType.FromScalar(enumType.Underlying);
+            return new HirBinary(
+                ConvertOperator(operation), new HirConversion(left, underlying), new HirConversion(right, underlying), AvaType.Bool);
+        }
+
         var numericType = PromoteNumeric(ref left, ref right, syntax.Position);
         var resultType = operation is BinaryOperator.Equal or BinaryOperator.NotEqual
             or BinaryOperator.Less or BinaryOperator.LessEqual
@@ -1931,12 +2038,22 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         if (!type.HasZeroValue)
         {
-            var reason = type is TypeParameterType
-                ? "it could stand for a non-nullable reference"
+            var reason = type is TypeParameterType ? "it could stand for a non-nullable reference"
+                : type is EnumType ? "none of its members is 0"
+                : FindEnumWithoutZero(type) is { } part ? $"no member of '{part}' is 0"
                 : "it contains a non-nullable reference";
             throw new CompilationException($"Type '{type}' has no zero value because {reason}. Provide a value instead.", position);
         }
     }
+
+    /// <summary>The enum that keeps a struct or tuple from having a zero value, or null if it is something else.</summary>
+    private static EnumType? FindEnumWithoutZero(AvaType type) => type switch
+    {
+        EnumType enumType => enumType,
+        AggregateType aggregate and not VariantType =>
+            FindEnumWithoutZero(aggregate.Declarations.First(field => !field.Type.HasZeroValue).Type),
+        _ => null,
+    };
 
     private static AvaType? ElementType(AvaType type) => type switch
     {
@@ -2006,6 +2123,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                     throw new CompilationException($"'{baseType}.{member.Name}' is abstract, so there is nothing to call.", member.Position);
                 return BindProperty(baseType, member.Name, self, isStatic: false, isTarget, member.Position, flow, isBaseCall: true)
                     ?? throw new CompilationException($"Type '{baseType}' has no property '{member.Name}'.", member.Position);
+            }
+            case MemberExpression member when FindEnum(member.Target) is { } type:
+            {
+                var value = FindMember(type, member.Name, member.Position).Value;
+                return new HirConversion(CreateNumber(value, type.Underlying), type);
             }
             case MemberExpression member when FindType(member.Target) is { } type:
             {
@@ -2184,6 +2306,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             container = access.Target;
         if (container is HirVariable { Variable: var assigned })
         {
+            if (resourceVariables.Contains(assigned.Id))
+                throw new CompilationException($"Variable '{assigned.Name}' belongs to a 'using', so it cannot be changed.", syntax.Position);
             Uses.Reassigned.Add(assigned.Position);
             if (variableDepths[assigned.Id] < lambdas.Count)
                 Uses.ReassignedByLambda.Add(assigned.Position);

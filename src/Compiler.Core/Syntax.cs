@@ -26,7 +26,12 @@ internal enum DeclarationKind
     Class,
     Struct,
     Interface,
+    Enum,
 }
+
+internal sealed record EnumMember(string Name, Int128 Value);
+
+internal sealed record EnumSyntax(ScalarType Underlying, IReadOnlyList<EnumMember> Members);
 
 /// <param name="Constraints">The interfaces that arguments must implement.</param>
 internal sealed record TypeParameterSyntax(
@@ -69,7 +74,11 @@ internal sealed record TypeDeclarationSyntax(
     IReadOnlyList<PropertySyntax> Properties,
     bool IsAbstract,
     bool IsSealed,
-    int Position);
+    int Position)
+{
+    /// <summary>What an enum consists of. Null for other types.</summary>
+    public EnumSyntax? Enum { get; init; }
+}
 
 /// <summary>
 /// Names of the members that a property consists of. Its accessors are functions, and an automatic one
@@ -151,6 +160,9 @@ internal sealed record CasePatternSyntax(VariantCase Case, PatternSyntax? Payloa
 internal sealed record ComparePatternSyntax(BinaryOperator Operator, bool IsNegative, ExpressionSyntax Literal, int Position)
     : PatternSyntax(Position);
 
+/// <summary>A member of an enum: <c>Color.Red</c>.</summary>
+internal sealed record EnumPatternSyntax(TypeSyntax Type, string Name, int Position) : PatternSyntax(Position);
+
 /// <summary>
 /// <c>Type { Member: pattern, ... } name</c>. The type and the name can each be left out.
 /// </summary>
@@ -175,6 +187,14 @@ internal sealed record IfStatement(
 
 internal sealed record WhileStatement(
     ExpressionSyntax Condition,
+    IReadOnlyList<StatementSyntax> Body,
+    int Position) : StatementSyntax(Position);
+
+/// <summary>
+/// <c>using (var f = e) { ... }</c>, or <c>using var f = e;</c>, whose body is the rest of the block around it.
+/// </summary>
+internal sealed record UsingStatement(
+    LocalDeclarationStatement Resource,
     IReadOnlyList<StatementSyntax> Body,
     int Position) : StatementSyntax(Position);
 

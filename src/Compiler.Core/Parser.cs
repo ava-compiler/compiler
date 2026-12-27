@@ -34,12 +34,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             throw new CompilationException("Only a class can be 'abstract' or 'sealed'.", Current.Position);
         if (isAbstract && isSealed)
             throw new CompilationException("A class cannot be both 'abstract' and 'sealed'.", Current.Position);
+        if (Match(TokenKind.Enum))
+            return ParseEnum();
         var kind = Current.Kind switch
         {
             TokenKind.Class => DeclarationKind.Class,
             TokenKind.Struct => DeclarationKind.Struct,
             TokenKind.Interface => DeclarationKind.Interface,
-            _ => throw new CompilationException("Expected 'class', 'struct', or 'interface'.", Current.Position),
+            _ => throw new CompilationException("Expected 'class', 'struct', 'interface', or 'enum'.", Current.Position),
         };
         var keyword = tokens[position++].Text;
         var name = Expect(TokenKind.Identifier, $"Expected {(kind == DeclarationKind.Interface ? "an" : "a")} {keyword} name.");
@@ -86,6 +88,58 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             isAbstract,
             isSealed,
             name.Position);
+    }
+
+    /// <summary>Parses an enum after its keyword. A member without a value has one more than the member before it.</summary>
+    private TypeDeclarationSyntax ParseEnum()
+    {
+        var name = Expect(TokenKind.Identifier, "Expected an enum name.");
+        var underlying = ScalarType.Int;
+        if (Match(TokenKind.Colon))
+        {
+            var type = KeywordType(Current.Kind);
+            if (type?.IsNumeric != true)
+                throw new CompilationException("Expected an integer type.", Current.Position);
+            underlying = type.Primitive!.Value;
+            position++;
+        }
+        Expect(TokenKind.LeftBrace, "Expected '{'.");
+        var (minimum, maximum) = underlying.IntegerRange();
+        var members = new List<EnumMember>();
+        Int128 value = 0;
+        while (Current.Kind != TokenKind.RightBrace)
+        {
+            var member = Expect(TokenKind.Identifier, "Expected the name of an enum member.");
+            var valuePosition = member.Position;
+            if (Match(TokenKind.Assign))
+            {
+                valuePosition = Current.Position;
+                var isNegative = Match(TokenKind.Minus);
+                if (!IsNumber(Current.Kind))
+                    throw new CompilationException("Expected a number.", Current.Position);
+                value = tokens[position++].IntegerValue;
+                if (isNegative)
+                    value = -value;
+            }
+            if (value < minimum || value > maximum)
+                throw new CompilationException($"'{value}' does not fit in '{AvaType.FromScalar(underlying)}'.", valuePosition);
+            if (members.Any(other => other.Name == member.Text))
+                throw new CompilationException($"Enum member '{member.Text}' is already declared.", member.Position);
+            if (members.Find(other => other.Value == value) is { } same)
+                throw new CompilationException($"Enum member '{same.Name}' already has the value {value}.", valuePosition);
+            members.Add(new EnumMember(member.Text, value));
+            value++;
+            if (!Match(TokenKind.Comma))
+                break;
+        }
+        Expect(TokenKind.RightBrace, "Expected ',' or '}'.");
+        if (members.Count == 0)
+            throw new CompilationException("An enum needs at least one member.", name.Position);
+        return new TypeDeclarationSyntax(
+            name.Text, DeclarationKind.Enum, [], null, [], null, [], [], [], [], IsAbstract: false, IsSealed: false, name.Position)
+        {
+            Enum = new EnumSyntax(underlying, members),
+        };
     }
 
     private IReadOnlyList<Token> ParseTypeParameterNames()
@@ -391,6 +445,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     private IReadOnlyList<StatementSyntax> ParseBlock()
     {
         Expect(TokenKind.LeftBrace, "Expected '{'.");
+        var statements = ParseStatements();
+        Expect(TokenKind.RightBrace, "Expected '}'.");
+        return statements;
+    }
+
+    /// <summary>Parses statements up to the end of the block that they are in.</summary>
+    private IReadOnlyList<StatementSyntax> ParseStatements()
+    {
         var statements = new List<StatementSyntax>();
         while (Current.Kind != TokenKind.RightBrace)
         {
@@ -400,7 +462,6 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
                 continue;
             statements.Add(ParseStatement());
         }
-        Expect(TokenKind.RightBrace, "Expected '}'.");
         return statements;
     }
 
@@ -420,6 +481,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             Expect(TokenKind.RightParen, "Expected ')' after condition.");
             return new WhileStatement(condition, ParseBlock(), keyword.Position);
         }
+
+        if (Current.Kind == TokenKind.Using)
+            return ParseUsing();
 
         if (Match(TokenKind.Break))
         {
@@ -444,6 +508,22 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         }
 
         return ParseExpressionStatement();
+    }
+
+    private UsingStatement ParseUsing()
+    {
+        var keyword = Expect(TokenKind.Using, "Expected 'using'.");
+        var isBlock = Match(TokenKind.LeftParen);
+        var start = Current.Position;
+        var type = Match(TokenKind.Var) ? new VarTypeSyntax(start) : ParseType("Expected 'var' or a type.");
+        var name = Expect(TokenKind.Identifier, "Expected a variable name.");
+        Expect(TokenKind.Assign, "Expected '=' and the resource to use.");
+        var resource = new LocalDeclarationStatement(name.Text, type, ParseExpression(), start);
+        if (isBlock)
+            Expect(TokenKind.RightParen, "Expected ')' after the resource.");
+        else
+            Expect(TokenKind.Semicolon, "Expected ';' after local declaration.");
+        return new UsingStatement(resource, isBlock ? ParseBlock() : ParseStatements(), keyword.Position);
     }
 
     /// <summary>Parses a call or an assignment.</summary>
@@ -727,6 +807,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         var type = ParseType("Expected a type or pattern.");
         if (Current.Kind == TokenKind.LeftBrace)
             return ParseMembersPattern(type);
+        if (Match(TokenKind.Dot))
+        {
+            var member = Expect(TokenKind.Identifier, "Expected the name of an enum member.");
+            return new EnumPatternSyntax(type, member.Text, member.Position);
+        }
         if (TryParsePatternName() is not { } variable)
             return new TypePatternSyntax(type, type.Position);
         return new NamePatternSyntax(type, variable.Text, variable.Position);
@@ -755,13 +840,16 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         if (relation is not null)
             position++;
         var isNegative = Match(TokenKind.Minus);
-        var isNumber = Current.Kind is TokenKind.Integer or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger;
+        var isNumber = IsNumber(Current.Kind);
         if (!isNumber && (relation is not null || isNegative))
             throw new CompilationException("Expected a number.", Current.Position);
         return isNumber || Current.Kind is TokenKind.True or TokenKind.False or TokenKind.String or TokenKind.Null
             ? new ComparePatternSyntax(relation ?? BinaryOperator.Equal, isNegative, ParsePrimary(), start.Position)
             : null;
     }
+
+    private static bool IsNumber(TokenKind kind) =>
+        kind is TokenKind.Integer or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger;
 
     private MembersPatternSyntax ParseMembersPattern(TypeSyntax? type)
     {
@@ -1002,7 +1090,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         {
             var isNumeric = type is KeywordTypeSyntax { Type.IsNumeric: true };
             if (isNumeric || type is FunctionTypeSyntax || (type is NamedTypeSyntax && Current.Kind is TokenKind.Identifier or TokenKind.This
-                    or TokenKind.New or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer))
+                    or TokenKind.New or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer
+                    or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger))
                 return type;
         }
         position = start;

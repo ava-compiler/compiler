@@ -26,6 +26,10 @@ __attribute__((noreturn)) void ava_panic_index_out_of_range(void) {
     ava_fatal("Ava panic: index out of range\n");
 }
 
+__attribute__((noreturn)) void ava_panic_no_enum_member(void) {
+    ava_fatal("Ava panic: the number is not a member of the enum\n");
+}
+
 /* Stored in the object rather than derived from its address, because objects move. */
 uint32_t ava_identity_hash(struct ava_object *object) {
     static uint32_t last;
