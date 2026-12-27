@@ -1,19 +1,38 @@
 namespace Ava.Compiler;
 
+/// <param name="StaticInitializers">What to call before Main, with the dictionary to pass, if any.</param>
 internal sealed record MirProgram(
     IReadOnlyList<MirFunction> Functions,
+    IReadOnlyList<MirThunk> Thunks,
+    IReadOnlyList<(string Symbol, string? Dictionary)> StaticInitializers,
     ObjectTypeTable ObjectTypes,
+    RuntimeTables Tables,
     string EntryPointSymbol,
     bool EntryPointReturnsValue);
+
+/// <summary>Passes a dictionary to shared code on behalf of a caller that does not know it.</summary>
+internal sealed record MirThunk(string Symbol, string Target, string Dictionary);
+
+/// <summary>A function's code and what it uses, in which placeholders stand for shared reference types.</summary>
+/// <param name="DictionarySlots">What the code expects in its dictionary, in order.</param>
+/// <param name="Entities">Everything used, whether or not it comes from the dictionary.</param>
+internal sealed record FunctionCode(
+    MirFunction Function,
+    IReadOnlyList<RuntimeEntity> DictionarySlots,
+    IReadOnlyCollection<RuntimeEntity> Entities,
+    IReadOnlyCollection<MethodReference> Methods,
+    IReadOnlyCollection<StaticEntity> StaticReads);
 
 /// <summary>
 /// Values are scalars, identified by number. A struct, tuple, or slice is one value per
 /// <see cref="Leaf"/>, so only arrays need memory operations. The parameters' leaves are
 /// values 0 and up, in order.
 /// </summary>
+/// <param name="Dictionary">The value that holds the address of the dictionary, if the code is shared.</param>
 internal sealed record MirFunction(
     string Symbol,
     IReadOnlyList<AvaType> ParameterTypes,
+    int? Dictionary,
     AvaType ReturnType,
     IReadOnlyList<MirBasicBlock> Blocks,
     int SourceOffset);
@@ -85,21 +104,28 @@ internal sealed record MirBoundsCheck(int Index, int Limit, ScalarType Type, boo
 /// <summary>Multiplies a checked element index by the element size, which cannot overflow.</summary>
 internal sealed record MirScale(int Destination, int Index, int Factor) : MirInstruction;
 
+/// <summary>The address of static data.</summary>
+/// <param name="Type">Reference if the data is an object, such as a string.</param>
+internal sealed record MirSymbolAddress(int Destination, string Symbol, ScalarType Type) : MirInstruction;
+
 /// <summary>
-/// Base + Index * Scale + Displacement. Base is always the start of a managed object, so no
-/// interior pointer outlives the instruction that uses the address.
+/// Base + Index * Scale + Displacement. Base is the start of a managed object or of static data, so
+/// no interior pointer outlives the instruction that uses the address.
 /// </summary>
 internal sealed record MirAddress(int Base, int? Index, int Scale, int Displacement);
 
 internal sealed record MirLoad(int Destination, MirAddress Address, ScalarType Type) : MirInstruction;
 
-internal sealed record MirStore(MirAddress Address, int Value, ScalarType Type) : MirInstruction;
+/// <param name="IsStatic">Whether the address is outside the managed heap.</param>
+internal sealed record MirStore(MirAddress Address, int Value, ScalarType Type, bool IsStatic = false) : MirInstruction;
 
 /// <summary>Creates a zeroed object. May collect garbage, and so may move every object.</summary>
-internal sealed record MirAllocateObject(int Destination, ClassType Type, int TypeIndex) : MirInstruction;
+/// <param name="TypeIndex">The value that holds the type index.</param>
+internal sealed record MirAllocateObject(int Destination, ObjectType Type, int TypeIndex) : MirInstruction;
 
 /// <summary>Creates a zeroed array. May collect garbage, and so may move every object.</summary>
 /// <param name="Length">A long. The runtime panics if it is not a valid length.</param>
+/// <param name="TypeIndex">The value that holds the type index.</param>
 internal sealed record MirAllocateArray(int Destination, int Length, int TypeIndex) : MirInstruction;
 
 /// <summary>A point where other threads can stop this one to collect garbage.</summary>
@@ -107,14 +133,17 @@ internal sealed record MirSafepoint : MirInstruction;
 
 internal sealed record MirArgument(AvaType Type, IReadOnlyList<int> Values);
 
+/// <param name="Symbol">The function, or null to call the address in <paramref name="Hidden"/>.</param>
+/// <param name="Hidden">Passed in r10: the dictionary, if the function needs one, or the address to call.</param>
 internal sealed record MirCall(
     IReadOnlyList<int> Destinations,
-    string Symbol,
+    string? Symbol,
     IReadOnlyList<MirArgument> Arguments,
-    AvaType ReturnType) : MirInstruction
+    AvaType ReturnType,
+    int? Hidden = null) : MirInstruction
 {
     /// <summary>The symbols of Ava functions start with a capital.</summary>
-    public bool IsRuntimeCall => Symbol.StartsWith("ava_", StringComparison.Ordinal);
+    public bool IsRuntimeCall => Symbol?.StartsWith("ava_", StringComparison.Ordinal) == true;
 }
 
 internal abstract record MirTerminator;
@@ -129,15 +158,9 @@ internal sealed record MirReturn(IReadOnlyList<int> Values) : MirTerminator;
 
 internal static class MirBuilder
 {
-    public static MirProgram Build(HirProgram program)
-    {
-        var objectTypes = new ObjectTypeTable();
-        return new MirProgram(
-            program.Functions.Select(function => new FunctionBuilder(function, objectTypes).Build()).ToArray(),
-            objectTypes,
-            program.EntryPoint.Symbol,
-            program.EntryPoint.ReturnType != AvaType.Unit);
-    }
+    /// <param name="needsDictionary">Whether the code is shared by instantiations with different reference types.</param>
+    public static FunctionCode Build(HirFunction function, string symbol, bool needsDictionary, Instantiator program) =>
+        new FunctionBuilder(function, symbol, needsDictionary, program).Build();
 
     private sealed class LoopBlocks(int header, int exit)
     {
@@ -148,10 +171,10 @@ internal static class MirBuilder
     private sealed class Block(int id)
     {
         public int Id { get; } = id;
-        public List<MirPhi> Phis { get; } = new();
-        public List<LocatedMirInstruction> Instructions { get; } = new();
-        public List<int> Predecessors { get; } = new();
-        public List<(int Slot, MirPhi Phi)> IncompletePhis { get; } = new();
+        public List<MirPhi> Phis { get; } = [];
+        public List<LocatedMirInstruction> Instructions { get; } = [];
+        public List<int> Predecessors { get; } = [];
+        public List<(int Slot, MirPhi Phi)> IncompletePhis { get; } = [];
         public MirTerminator? Terminator { get; set; }
         public int TerminatorOffset { get; set; }
         public bool IsSealed { get; set; }
@@ -160,7 +183,13 @@ internal static class MirBuilder
     private sealed class FunctionBuilder
     {
         private readonly HirFunction function;
-        private readonly ObjectTypeTable objectTypes;
+        private readonly string symbol;
+        private readonly Instantiator program;
+        private readonly int? dictionary;
+        private readonly List<RuntimeEntity> dictionarySlots = new();
+        private readonly HashSet<RuntimeEntity> entities = new();
+        private readonly HashSet<MethodReference> methods = new();
+        private readonly HashSet<StaticEntity> staticReads = new();
         private readonly List<Block> blocks = new();
 
         // Each scalar of each local has its own slot, numbered consecutively from the local's first.
@@ -172,17 +201,20 @@ internal static class MirBuilder
         private int registerCount;
         private int sourceOffset;
 
-        public FunctionBuilder(HirFunction function, ObjectTypeTable objectTypes)
+        public FunctionBuilder(HirFunction function, string symbol, bool needsDictionary, Instantiator program)
         {
             this.function = function;
-            this.objectTypes = objectTypes;
+            this.symbol = symbol;
+            this.program = program;
             sourceOffset = function.Position;
             foreach (var parameter in function.Parameters)
                 DeclareVariable(parameter);
             registerCount = slotTypes.Count;
+            if (needsDictionary)
+                dictionary = NextRegister();
         }
 
-        public MirFunction Build()
+        public FunctionCode Build()
         {
             current = CreateBlock();
             for (var slot = 0; slot < slotTypes.Count; slot++)
@@ -193,7 +225,7 @@ internal static class MirBuilder
             if (current is not null)
             {
                 if (function.ReturnType != AvaType.Unit)
-                    throw new InvalidOperationException($"Function '{function.Symbol}' has an unterminated reachable block.");
+                    throw new InvalidOperationException($"Function '{symbol}' has an unterminated reachable block.");
                 SetTerminator(current, new MirReturn([]));
                 current = null;
             }
@@ -212,12 +244,14 @@ internal static class MirBuilder
                     block.Terminator ?? throw new InvalidOperationException($"Block {block.Id} has no terminator."),
                     block.TerminatorOffset))
                 .ToArray();
-            return new MirFunction(
-                function.Symbol,
+            var code = new MirFunction(
+                symbol,
                 function.Parameters.Select(parameter => parameter.Type).ToArray(),
+                dictionary,
                 function.ReturnType,
                 reachable,
                 function.Position);
+            return new FunctionCode(code, dictionarySlots, entities, methods, staticReads);
         }
 
         private static bool MayRecurse(LocatedMirInstruction located) =>
@@ -254,10 +288,12 @@ internal static class MirBuilder
                     var values = BuildExpression(assignment.Value, assignment.Value.Type);
                     for (var index = 0; index < places.Length; index++)
                     {
-                        var (place, firstLeaf) = assignment.Targets[index];
-                        var count = place.Type.Leaves.Count;
+                        var (place, path) = assignment.Targets[index];
+                        var (type, element) = (assignment.Value.Type, values);
+                        foreach (var step in path)
+                            (type, element) = SelectField(((TupleType)type).Fields[step], element);
                         if (current!.Terminator is null)
-                            Store(places[index], place.Type, values.Skip(firstLeaf).Take(count).ToArray());
+                            Store(places[index], place.Type, element);
                     }
                     break;
                 }
@@ -395,7 +431,11 @@ internal static class MirBuilder
                     return [EmitConstant(literal.Value, literal.Scalar)];
                 case HirZeroValue zero:
                     return zero.ValueType.Leaves.Select(leaf => EmitConstant(0, leaf.Type)).ToArray();
-                case HirVariable or HirFieldAccess or HirElementAccess or HirObjectField:
+                case HirUnit:
+                    return [];
+                case HirString text:
+                    return [EmitSymbolAddress(program.Tables.LabelOf(text.Text), ScalarType.Reference)];
+                case HirVariable or HirFieldAccess or HirElementAccess or HirObjectField or HirStaticField:
                     return Load(BuildPlace(expression), expression.Type);
                 case HirNull:
                     return [EmitConstant(0, ScalarType.Reference)];
@@ -445,6 +485,22 @@ internal static class MirBuilder
                 }
                 case HirCall call:
                     return BuildCall(call);
+                case HirInterfaceCall call:
+                    return BuildInterfaceCall(call);
+                case HirRuntimeCall call:
+                    return Emit(new MirCall(
+                        call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
+                        call.Symbol,
+                        call.Arguments.Select(argument => new MirArgument(argument.Type, BuildExpression(argument, argument.Type))).ToArray(),
+                        call.ReturnType)).Destinations;
+                case HirBox box:
+                    return [BuildBox(box)];
+                case HirVariant variant:
+                    return BuildVariant(variant);
+                case HirPropagate propagate:
+                    return BuildPropagate(propagate);
+                case HirIs test:
+                    return [BuildIs(test)];
                 case HirLength length:
                     return [BuildLength(BuildExpression(length.Target, length.Target.Type), length.Target.Type)];
                 case HirSlice slice:
@@ -467,6 +523,9 @@ internal static class MirBuilder
 
         /// <param name="Offset">Byte offset from the start of the object, past its header.</param>
         private sealed record ObjectPlace(int Object, int Offset) : Place;
+
+        /// <param name="Address">The value that holds the field's address.</param>
+        private sealed record StaticPlace(StaticEntity Entity, int Address, int Offset) : Place;
 
         /// <param name="Container">The scalars of the array or slice.</param>
         /// <param name="FirstLeaf">The first scalar designated within the element.</param>
@@ -493,13 +552,19 @@ internal static class MirBuilder
                     {
                         SlotPlace slots => new SlotPlace(slots.FirstSlot + access.Field.FirstLeaf),
                         ObjectPlace place => place with { Offset = place.Offset + access.Field.Offset },
+                        StaticPlace place => place with { Offset = place.Offset + access.Field.Offset },
                         ElementPlace element => element with { FirstLeaf = element.FirstLeaf + access.Field.FirstLeaf },
                         var place => throw new InvalidOperationException($"Unknown place {place.GetType().Name}."),
                     };
                 case HirObjectField access:
                     return new ObjectPlace(
                         BuildExpression(access.Target, access.Target.Type)[0],
-                        ClassType.FieldsOffset + access.Field.Offset);
+                        ObjectType.FieldsOffset + access.Field.Offset);
+                case HirStaticField field:
+                {
+                    var entity = new StaticEntity(field.Owner, field.Index);
+                    return new StaticPlace(entity, BuildEntity(entity), Offset: 0);
+                }
                 case HirElementAccess element:
                     return new ElementPlace(
                         element.Target.Type,
@@ -527,6 +592,8 @@ internal static class MirBuilder
                     .Select(slot => current!.Terminator is null ? ReadSlot(slot, current) : NextRegister())
                     .ToArray();
             }
+            if (place is StaticPlace { Entity: var entity })
+                staticReads.Add(entity);
             return LocateLeaves(place, type)
                 .Select(leaf => Emit(new MirLoad(NextRegister(), leaf.Address, leaf.Type)).Destination)
                 .ToArray();
@@ -540,20 +607,22 @@ internal static class MirBuilder
                 return;
             }
             foreach (var ((address, leafType), value) in LocateLeaves(place, type).Zip(values))
-                Emit(new MirStore(address, value, leafType));
+                Emit(new MirStore(address, value, leafType, IsStatic: place is StaticPlace));
         }
 
         /// <summary>Returns the address of each scalar in memory.</summary>
         private IReadOnlyList<(MirAddress Address, ScalarType Type)> LocateLeaves(Place place, AvaType type)
         {
-            if (place is ObjectPlace field)
+            return place switch
             {
-                return type.Leaves
-                    .Select(leaf => (new MirAddress(field.Object, null, 1, field.Offset + leaf.Offset), leaf.Type))
-                    .ToArray();
-            }
-            return LocateElementLeaves((ElementPlace)place, type);
+                ObjectPlace field => LocateFrom(field.Object, field.Offset, type),
+                StaticPlace field => LocateFrom(field.Address, field.Offset, type),
+                _ => LocateElementLeaves((ElementPlace)place, type),
+            };
         }
+
+        private static (MirAddress Address, ScalarType Type)[] LocateFrom(int start, int offset, AvaType type) =>
+            type.Leaves.Select(leaf => (new MirAddress(start, null, 1, offset + leaf.Offset), leaf.Type)).ToArray();
 
         /// <summary>Checks the index and returns the address of each designated scalar.</summary>
         private IReadOnlyList<(MirAddress Address, ScalarType Type)> LocateElementLeaves(ElementPlace place, AvaType type)
@@ -626,13 +695,293 @@ internal static class MirBuilder
                 .Zip(creation.ParameterTypes, (argument, type) => new MirArgument(type, BuildExpression(argument, type)))
                 .ToArray();
             var type = creation.ClassType;
-            var created = Emit(new MirAllocateObject(NextRegister(), type, objectTypes.IndexOf(type))).Destination;
-            Emit(new MirCall(
-                [],
-                creation.ConstructorSymbol,
-                arguments.Prepend(new MirArgument(creation.ClassType, [created])).ToArray(),
-                AvaType.Unit));
+            var created = AllocateObject(type);
+            EmitCall(creation.Constructor, arguments.Prepend(new MirArgument(type, [created])).ToArray(), AvaType.Unit);
             return created;
+        }
+
+        private int AllocateObject(ObjectType type)
+        {
+            var typeIndex = BuildEntity(new TypeIndexEntity(type));
+            return Emit(new MirAllocateObject(NextRegister(), type, typeIndex)).Destination;
+        }
+
+        /// <summary>
+        /// Returns the number or address that stands for the entity. Shared code reads it from its
+        /// dictionary if it depends on what the reference types actually are.
+        /// </summary>
+        private int BuildEntity(RuntimeEntity entity)
+        {
+            entities.Add(entity);
+            if (DependsOnSharing(entity))
+            {
+                var slot = dictionarySlots.IndexOf(entity);
+                if (slot < 0)
+                {
+                    slot = dictionarySlots.Count;
+                    dictionarySlots.Add(entity);
+                }
+                var address = new MirAddress(dictionary!.Value, null, 1, slot * 8);
+                return Emit(new MirLoad(NextRegister(), address, ScalarType.Long)).Destination;
+            }
+            return entity is TypeIndexEntity type
+                ? EmitConstant((ulong)program.ObjectTypes.IndexOf(type.Type), ScalarType.Long)
+                : EmitSymbolAddress(program.Tables.LabelOf(entity), ScalarType.Long);
+        }
+
+        private static bool DependsOnSharing(RuntimeEntity entity)
+        {
+            var found = false;
+            entity.Rewrite(type =>
+            {
+                found |= type is SharedReferenceType;
+                return null;
+            });
+            return found;
+        }
+
+        private int EmitSymbolAddress(string target, ScalarType type) =>
+            Emit(new MirSymbolAddress(NextRegister(), target, type)).Destination;
+
+        private IReadOnlyList<int> EmitCall(MethodReference method, IReadOnlyList<MirArgument> arguments, AvaType returnType)
+        {
+            methods.Add(method);
+            int? hidden = Instantiator.NeedsDictionary(method) ? BuildEntity(new DictionaryEntity(method)) : null;
+            return Emit(new MirCall(
+                returnType.Leaves.Select(_ => NextRegister()).ToArray(),
+                program.SymbolOf(method),
+                arguments,
+                returnType,
+                hidden)).Destinations;
+        }
+
+        private IReadOnlyList<int> BuildInterfaceCall(HirInterfaceCall call)
+        {
+            var arguments = call.Arguments
+                .Zip(call.ParameterTypes, (argument, type) => new MirArgument(type, BuildExpression(argument, type)))
+                .ToArray();
+            var row = BuildEntity(new DispatchEntity(call.Interface, call.Method));
+            var typeIndex = LoadTypeIndex(arguments[0].Values[0]);
+            var target = Emit(new MirLoad(NextRegister(), new MirAddress(row, typeIndex, 8, 0), ScalarType.Long)).Destination;
+            return Emit(new MirCall(
+                call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
+                null,
+                arguments,
+                call.ReturnType,
+                target)).Destinations;
+        }
+
+        /// <summary>While Ava code runs, the header of an object is nothing but its type index.</summary>
+        private int LoadTypeIndex(int reference) =>
+            Emit(new MirLoad(NextRegister(), new MirAddress(reference, null, 1, 0), ScalarType.Long)).Destination;
+
+        private int BuildBox(HirBox box)
+        {
+            var type = box.Operand.Type;
+            var values = BuildExpression(box.Operand, type);
+            if (type.IsReference)
+                return values[0];
+            var boxType = new BoxType(type);
+            var created = AllocateObject(boxType);
+            Store(PlaceInBox(boxType, created), type, values);
+            return created;
+        }
+
+        private static ObjectPlace PlaceInBox(BoxType type, int box) =>
+            new(box, ObjectType.FieldsOffset + type.ValueField.Offset);
+
+        private IReadOnlyList<int> BuildVariant(HirVariant variant)
+        {
+            if (variant.ValueType is not VariantType type)
+            {
+                // Nothing needed to know the whole type, so the value is never used.
+                if (variant.Payload is not null)
+                    BuildExpression(variant.Payload, variant.Payload.Type);
+                return [];
+            }
+            var payloadField = type.PayloadOf(variant.Case);
+            var payload = payloadField is null ? [] : BuildExpression(variant.Payload!, payloadField.Type);
+            return CreateVariant(type, variant.Case, payload);
+        }
+
+        private int[] CreateVariant(VariantType type, VariantCase variantCase, IReadOnlyList<int> payload)
+        {
+            var used = type.PayloadOf(variantCase);
+            var values = new List<int> { EmitConstant(VariantType.TagOf(variantCase) ? 1UL : 0UL, ScalarType.Bool) };
+            foreach (var field in type.Fields.Skip(1))
+                values.AddRange(field == used ? payload : field.Type.Leaves.Select(leaf => EmitConstant(0, leaf.Type)));
+            return values.ToArray();
+        }
+
+        private static (AvaType Type, IReadOnlyList<int> Values) SelectField(Field field, IReadOnlyList<int> values) =>
+            (field.Type, values.Skip(field.FirstLeaf).Take(field.Type.Leaves.Count).ToArray());
+
+        private IReadOnlyList<int> BuildPropagate(HirPropagate propagate)
+        {
+            var source = (VariantType)propagate.Operand.Type;
+            var values = BuildExpression(propagate.Operand, source);
+            var success = SelectField(source.PayloadOf(source.IsOption ? VariantCase.Some : VariantCase.Ok)!, values).Values;
+            if (current!.Terminator is MirUnreachable)
+                return success;
+
+            var failure = CreateBlock();
+            BranchUnless(values[0], source.IsOption, failure);
+            SealBlock(failure);
+            var next = current;
+            current = failure;
+            var result = source.IsOption
+                ? CreateVariant(propagate.ReturnType, VariantCase.None, [])
+                : CreateVariant(propagate.ReturnType, VariantCase.Err, SelectField(source.PayloadOf(VariantCase.Err)!, values).Values);
+            SetTerminator(failure, new MirReturn(result));
+            current = next;
+            return success;
+        }
+
+        /// <summary>Leaves for another block unless the condition has the expected value, and continues in a new one.</summary>
+        private void BranchUnless(int condition, bool expected, Block other)
+        {
+            var origin = current!;
+            var next = CreateBlock();
+            SetTerminator(origin, expected
+                ? new MirBranch(condition, next.Id, other.Id)
+                : new MirBranch(condition, other.Id, next.Id));
+            AddEdge(origin, next);
+            AddEdge(origin, other);
+            SealBlock(next);
+            current = next;
+        }
+
+        private int BuildIs(HirIs test)
+        {
+            DeclarePatternVariables(test.Pattern);
+            var values = BuildExpression(test.Operand, test.Operand.Type);
+            if (current!.Terminator is MirUnreachable)
+                return NextRegister();
+
+            var failure = CreateBlock();
+            var origin = current;
+            BuildMatch(test.Pattern, test.Operand.Type, values, failure);
+            var isMatch = EmitConstant(1, ScalarType.Bool);
+            if (current == origin)
+                return isMatch;
+
+            SealBlock(failure);
+            var success = current;
+            var merge = CreateBlock();
+            EmitGoto(success, merge);
+            current = failure;
+            var isNoMatch = EmitConstant(0, ScalarType.Bool);
+            EmitGoto(failure, merge);
+            var result = NextRegister();
+            merge.Phis.Add(new MirPhi(result, ScalarType.Bool, new Dictionary<int, int>
+            {
+                [success.Id] = isMatch,
+                [failure.Id] = isNoMatch,
+            }));
+            SealBlock(merge);
+            current = merge;
+            return result;
+        }
+
+        /// <summary>Goes to the failure block unless the value matches. Otherwise assigns the pattern's variables.</summary>
+        private void BuildMatch(HirPattern pattern, AvaType type, IReadOnlyList<int> values, Block failure)
+        {
+            switch (pattern)
+            {
+                case HirAnyPattern any:
+                    Assign(any.Variable, values);
+                    break;
+                case HirTuplePattern tuple:
+                    foreach (var (field, element) in tuple.TupleType.Fields.Zip(tuple.Elements))
+                        BuildMatch(element, field.Type, SelectField(field, values).Values, failure);
+                    break;
+                case HirCasePattern variant:
+                    BranchUnless(values[0], VariantType.TagOf(variant.Case), failure);
+                    if (variant.Payload is not null)
+                    {
+                        var (payloadType, payload) = SelectField(variant.VariantType.PayloadOf(variant.Case)!, values);
+                        BuildMatch(variant.Payload, payloadType, payload, failure);
+                    }
+                    break;
+                case HirTypePattern test:
+                    BuildTypeTest(test, values[0], failure);
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unknown HIR pattern {pattern.GetType().Name}.");
+            }
+        }
+
+        private void BuildTypeTest(HirTypePattern test, int reference, Block failure)
+        {
+            var source = test.SourceType;
+            var target = test.TargetType;
+            if (source is NullableType nullable)
+            {
+                var isNull = EmitBinary(MirBinaryOperator.Equal, reference, EmitConstant(0, ScalarType.Reference), ScalarType.Reference);
+                BranchUnless(isNull, false, failure);
+                source = nullable.Element;
+            }
+            if (source == target)
+            {
+                Assign(test.Variable, [reference]);
+                return;
+            }
+
+            // The objects of a class or of a boxed struct share one index. Anything else needs a table.
+            var objectType = target is ClassType ? target : target.IsReference ? null : new BoxType(target);
+            var typeIndex = LoadTypeIndex(reference);
+            var isMatch = objectType is null
+                ? Emit(new MirLoad(
+                    NextRegister(),
+                    new MirAddress(BuildEntity(new TypeTestEntity(target)), typeIndex, 1, 0),
+                    ScalarType.Bool)).Destination
+                : EmitBinary(MirBinaryOperator.Equal, typeIndex, BuildEntity(new TypeIndexEntity(objectType)), ScalarType.Long);
+            BranchUnless(isMatch, true, failure);
+            Assign(test.Variable, objectType is BoxType box ? Load(PlaceInBox(box, reference), target) : [reference]);
+        }
+
+        private void Assign(VariableSymbol? variable, IReadOnlyList<int> values)
+        {
+            if (variable is not null)
+                WriteSlots(firstSlots[variable.Id], values);
+        }
+
+        /// <summary>
+        /// Declares a pattern's variables with a value that is never read. The code after a failed match
+        /// is reached without assigning them, as is the code after a condition that skips the match.
+        /// </summary>
+        private void DeclarePatternVariables(HirPattern pattern)
+        {
+            switch (pattern)
+            {
+                case HirAnyPattern { Variable: { } variable }:
+                    Declare(variable);
+                    break;
+                case HirTypePattern { Variable: { } variable }:
+                    Declare(variable);
+                    break;
+                case HirCasePattern { Payload: { } payload }:
+                    DeclarePatternVariables(payload);
+                    break;
+                case HirTuplePattern tuple:
+                    foreach (var element in tuple.Elements)
+                        DeclarePatternVariables(element);
+                    break;
+            }
+
+            void Declare(VariableSymbol variable)
+            {
+                DeclareVariable(variable);
+                var count = 0;
+                foreach (var leaf in variable.Type.Leaves)
+                {
+                    var zero = new MirConstant(NextRegister(), 0, leaf.Type);
+                    blocks[0].Instructions.Add(new LocatedMirInstruction(zero, sourceOffset));
+                    var slot = firstSlots[variable.Id] + count++;
+                    WriteSlot(slot, blocks[0], zero.Destination);
+                    WriteSlot(slot, current!, zero.Destination);
+                }
+            }
         }
 
         private int BuildNewArray(HirNewArray creation)
@@ -694,8 +1043,11 @@ internal static class MirBuilder
                 Emit(new MirStore(address with { Displacement = address.Displacement + leaf.Offset }, value, leaf.Type));
         }
 
-        private int AllocateArray(int length, ArrayType type) =>
-            Emit(new MirAllocateArray(NextRegister(), length, objectTypes.IndexOf(type))).Destination;
+        private int AllocateArray(int length, ArrayType type)
+        {
+            var typeIndex = BuildEntity(new TypeIndexEntity(type));
+            return Emit(new MirAllocateArray(NextRegister(), length, typeIndex)).Destination;
+        }
 
         /// <summary>Compares scalar by scalar, which is field-wise equality for structs and tuples (D54).</summary>
         private int BuildEquality(HirBinary equality)
@@ -704,7 +1056,7 @@ internal static class MirBuilder
             var left = BuildExpression(equality.Left, type);
             var right = BuildExpression(equality.Right, type);
             var isEqual = equality.Operator == HirBinaryOperator.Equal;
-            if (type.Leaves.Count == 1)
+            if (type.Leaves.Count == 1 && !type.Leaves[0].MayBeString)
             {
                 var operation = isEqual ? MirBinaryOperator.Equal : MirBinaryOperator.NotEqual;
                 return EmitBinary(operation, left[0], right[0], type.Leaves[0].Type);
@@ -713,7 +1065,11 @@ internal static class MirBuilder
             int? result = null;
             for (var index = 0; index < type.Leaves.Count; index++)
             {
-                var same = EmitBinary(MirBinaryOperator.Equal, left[index], right[index], type.Leaves[index].Type);
+                var leaf = type.Leaves[index];
+                var same = leaf.MayBeString
+                    ? EmitRuntimeCall(
+                        "ava_reference_equal", ScalarType.Bool, (left[index], leaf.Type), (right[index], leaf.Type))
+                    : EmitBinary(MirBinaryOperator.Equal, left[index], right[index], leaf.Type);
                 result = result is null ? same : EmitBinary(MirBinaryOperator.And, result.Value, same, ScalarType.Bool);
             }
             var allSame = result ?? EmitConstant(1, ScalarType.Bool);
@@ -733,7 +1089,8 @@ internal static class MirBuilder
                 var type = leaf.Type;
                 if (type == ScalarType.Reference)
                 {
-                    part = EmitRuntimeCall("ava_identity_hash", ScalarType.UInt, (value, ScalarType.Reference));
+                    part = EmitRuntimeCall(
+                        leaf.MayBeString ? "ava_reference_hash" : "ava_identity_hash", ScalarType.UInt, (value, ScalarType.Reference));
                     type = ScalarType.UInt;
                 }
                 state = EmitRuntimeCall(
@@ -757,11 +1114,7 @@ internal static class MirBuilder
             var arguments = call.Arguments
                 .Zip(call.ParameterTypes, (argument, type) => new MirArgument(type, BuildExpression(argument, type)))
                 .ToArray();
-            return Emit(new MirCall(
-                call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
-                call.Symbol,
-                arguments,
-                call.ReturnType)).Destinations;
+            return EmitCall(call.Method, arguments, call.ReturnType);
         }
 
         private static ScalarType ScalarOf(AvaType type) => type.Primitive ?? ScalarType.Int;

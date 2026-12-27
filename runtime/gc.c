@@ -147,7 +147,6 @@ static struct {
 } statistics;
 
 /* Header: 20 bits of type index, 4 of flags, and 40 for a forwarding address in words. */
-#define TYPE_MASK (((uint64_t)1 << 20) - 1)
 #define FLAG_FORWARDED ((uint64_t)1 << 20)
 #define FLAG_MARKED ((uint64_t)1 << 21)
 #define FLAG_PINNED ((uint64_t)1 << 22)
@@ -167,6 +166,11 @@ __attribute__((noreturn)) static void out_of_memory(void) {
 
 static bool is_young(const void *address) {
     return (uintptr_t)address - (uintptr_t)nursery < nursery_size;
+}
+
+/* False for null and for constant strings, which are part of the program. */
+static bool is_old(const void *address) {
+    return (uintptr_t)address - (uintptr_t)old_start < (uintptr_t)old_end - (uintptr_t)old_start;
 }
 
 static size_t align_word(size_t size) {
@@ -452,7 +456,7 @@ static bool advance_nursery(void) {
 static void mark(struct ava_object **slot) {
     struct ava_object *object = *slot;
     /* Only pinned objects are left in the nursery, and they are roots already. */
-    if (object == NULL || is_young(object) || (object->header & FLAG_MARKED))
+    if (!is_old(object) || (object->header & FLAG_MARKED))
         return;
     object->header |= FLAG_MARKED;
     ensure_capacity(&mark_stack, &mark_capacity, mark_count);
@@ -492,7 +496,7 @@ static void plan_moves(void) {
 }
 
 static void redirect(struct ava_object **slot) {
-    if (*slot != NULL && !is_young(*slot))
+    if (is_old(*slot))
         *slot = forwarding_address(*slot);
 }
 

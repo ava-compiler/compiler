@@ -1,0 +1,24 @@
+namespace Ava.Compiler;
+
+/// <summary>Declarations that every program can use without importing them (D65).</summary>
+internal static class Prelude
+{
+    public const string ErrorInterface = "IError";
+
+    /// <summary>Names the compiler defines itself, so that programs cannot.</summary>
+    public static readonly IReadOnlySet<string> ReservedTypeNames =
+        new HashSet<string>(StringComparer.Ordinal) { "Option", "Result", "Slice", "string", "Some", "None", "Ok", "Err" };
+
+    public static readonly IReadOnlySet<string> ReservedFunctionNames =
+        new HashSet<string>(StringComparer.Ordinal) { "Some", "None", "Ok", "Err", "GetHashCode" };
+
+    // An error that Main returns is reported with its message (D64).
+    private const string Source = """
+        public interface IError
+        {
+            string Message();
+        }
+        """;
+
+    public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } = Parser.Parse(Lexer.Tokenize(Source)).Types;
+}

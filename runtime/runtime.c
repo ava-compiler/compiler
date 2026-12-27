@@ -1,5 +1,6 @@
 #include "internal.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -40,6 +41,47 @@ uint32_t ava_identity_hash(struct ava_object *object) {
             return next;
     }
     return hash;
+}
+
+static bool is_string(const struct ava_object *object) {
+    return (object->header & TYPE_MASK) == STRING_TYPE;
+}
+
+/* For references that may be strings, which compare by value; everything else is itself. */
+uint32_t ava_reference_equal(const struct ava_object *left, const struct ava_object *right) {
+    if (left == right)
+        return 1;
+    return left != NULL && right != NULL && is_string(left) && is_string(right) && left->length == right->length &&
+        memcmp(left->contents, right->contents, (size_t)left->length) == 0;
+}
+
+uint32_t ava_reference_hash(struct ava_object *object) {
+    if (object == NULL || !is_string(object))
+        return ava_identity_hash(object);
+    uint32_t hash = 0x811C9DC5u;
+    for (int32_t index = 0; index < object->length; index++)
+        hash = (hash ^ object->contents[index]) * 0x01000193u;
+    return hash;
+}
+
+static void write_error(const void *text, size_t length) {
+    for (const char *next = text; length != 0;) {
+        ssize_t written = write(STDERR_FILENO, next, length);
+        if (written < 0) {
+            if (errno == EINTR)
+                continue;
+            return;
+        }
+        next += written;
+        length -= (size_t)written;
+    }
+}
+
+/* Reports the error that Main returned. */
+void ava_print_error(const struct ava_object *message) {
+    write_error("Error: ", 7);
+    write_error(message->contents, (size_t)message->length);
+    write_error("\n", 1);
 }
 
 uint64_t ava_hash_64(uint64_t state, uint64_t value) {

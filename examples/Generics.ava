@@ -1,0 +1,119 @@
+interface IShape
+{
+    int Area();
+}
+
+interface ISource<T>
+{
+    Option<T> Next();
+}
+
+struct Rectangle : IShape
+{
+    int width;
+    int height;
+
+    public Rectangle(int width, int height)
+    {
+        this.width = width;
+        this.height = height;
+    }
+
+    public int Area()
+    {
+        return width * height;
+    }
+}
+
+class Square(int side) : IShape
+{
+    readonly int side = side;
+
+    public int Area()
+    {
+        return side * side;
+    }
+}
+
+class ArraySource<T>(T[] items) : ISource<T>
+{
+    readonly T[] items = items;
+    int position;
+
+    public Option<T> Next()
+    {
+        if (position == items.Length)
+        {
+            return None;
+        }
+        position = position + 1;
+        return Some(items[position - 1]);
+    }
+}
+
+class ShapeError(string message) : IError
+{
+    readonly string message = message;
+
+    public string Message()
+    {
+        return message;
+    }
+}
+
+class Limits
+{
+    public static readonly int Largest = 100;
+}
+
+class Program
+{
+    // Called directly and without boxing when T is a struct.
+    static int Twice<T>(T shape) where T : IShape
+    {
+        return shape.Area() * 2;
+    }
+
+    static int Count<T>(ISource<T> source, T wanted) where T : equatable
+    {
+        var count = 0;
+        while (source.Next() is Some(var item))
+        {
+            if (item == wanted)
+            {
+                count = count + 1;
+            }
+        }
+        return count;
+    }
+
+    static Result<int, ShapeError> CheckedArea(IShape shape)
+    {
+        var area = shape.Area();
+        if (shape is Square square && area > Limits.Largest)
+        {
+            return Err(new ShapeError("the square is too large"));
+        }
+        return Ok(area);
+    }
+
+    static Result<int, ShapeError> Total(IShape first, IShape second)
+    {
+        return Ok(CheckedArea(first)? + CheckedArea(second)?);
+    }
+
+    static int Main()
+    {
+        var rectangle = new Rectangle(2, 5);
+        var words = new ArraySource<string>(new string[] { "a", "b", "a" });
+
+        // Converting a struct to an interface copies it into a new object, so it takes a cast.
+        if (Total(new Square(4), (IShape)rectangle) is Ok(var total) &&
+            Total(new Square(11), new Square(1)) is Err(var error) &&
+            error.Message() == "the square is too large")
+        {
+            return total - Twice(rectangle) / 2 + Twice(new Square(3)) + Count(words, "a") + 6;
+        }
+        return 1;
+    }
+}

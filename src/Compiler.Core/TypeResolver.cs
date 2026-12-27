@@ -3,75 +3,225 @@ namespace Ava.Compiler;
 /// <summary>Turns type syntax into types and checks type declarations.</summary>
 internal sealed class TypeResolver
 {
-    private readonly Dictionary<string, AvaType> types = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TypeDefinition> definitions = new(StringComparer.Ordinal);
 
-    public TypeResolver(SourceFile source)
+    // Type arguments can only be checked once every declaration's interfaces are known.
+    private List<Action>? delayedChecks = new();
+
+    public TypeResolver(IReadOnlyList<TypeDeclarationSyntax> declarations)
     {
-        foreach (var declaration in source.Types)
+        foreach (var declaration in declarations)
         {
-            AvaType type = declaration.IsClass ? new ClassType(declaration.Name) : new StructType(declaration.Name);
-            if (!types.TryAdd(declaration.Name, type))
+            if (Prelude.ReservedTypeNames.Contains(declaration.Name))
+                throw new CompilationException($"The type name '{declaration.Name}' is reserved.", declaration.Position);
+            var definition = new TypeDefinition(declaration, CreateParameters(declaration.TypeParameters));
+            if (!definitions.TryAdd(declaration.Name, definition))
                 throw new CompilationException($"Type '{declaration.Name}' is already declared.", declaration.Position);
         }
 
-        foreach (var declaration in source.Types)
+        foreach (var definition in Definitions)
         {
-            var type = (IDeclaredType)types[declaration.Name];
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var field in declaration.Fields)
+            var scope = CreateScope(definition.Parameters, null);
+            ResolveConstraints(definition.Syntax.TypeParameters, definition.Parameters, scope);
+            foreach (var syntax in definition.Syntax.Interfaces)
             {
-                if (!names.Add(field.Name))
-                    throw new CompilationException($"Field '{field.Name}' is already declared.", field.Position);
-                type.AddField(new FieldDeclaration(field.Name, Resolve(field.Type), field.IsPrivate, field.IsReadonly));
+                var resolved = ResolveInterface(syntax, scope);
+                if (definition.Interfaces.Contains(resolved))
+                    throw new CompilationException($"'{resolved}' is listed twice.", syntax.Position);
+                definition.Interfaces.Add(resolved);
             }
         }
+        foreach (var definition in Definitions)
+            CheckInheritance(definition, new HashSet<TypeDefinition>(), definition.Syntax.Position);
 
-        var finished = new HashSet<StructType>();
-        foreach (var declaration in source.Types)
-            CheckFinite(types[declaration.Name], new HashSet<StructType>(), finished, declaration.Position);
+        foreach (var definition in Definitions)
+            ResolveFields(definition);
+        foreach (var definition in Definitions)
+        {
+            CheckFinite(definition.Instantiate(definition.Parameters), new HashSet<AvaType>(), definition.Syntax);
+            foreach (var (syntax, field) in definition.Syntax.Fields.Where(field => field.IsStatic).Zip(definition.StaticFields))
+            {
+                if (!syntax.IsReadonly)
+                    throw new CompilationException("Static fields must be 'readonly'.", syntax.Position);
+                if (!field.Type.IsSendable)
+                {
+                    throw new CompilationException(
+                        $"Static field '{field.Name}' has type '{field.Type}', which threads cannot safely share.", syntax.Position);
+                }
+            }
+        }
     }
 
-    public AvaType? Find(string name) => types.GetValueOrDefault(name);
+    public IEnumerable<TypeDefinition> Definitions => definitions.Values;
 
-    public AvaType Resolve(TypeSyntax syntax) => syntax switch
+    public TypeDefinition? Find(string name) => definitions.GetValueOrDefault(name);
+
+    /// <summary>Runs the checks that had to wait for every signature. Later ones run at once.</summary>
+    public void FinishDeclarations()
+    {
+        var checks = delayedChecks!;
+        delayedChecks = null;
+        foreach (var check in checks)
+            check();
+    }
+
+    public static TypeParameterType[] CreateParameters(IReadOnlyList<TypeParameterSyntax> syntax)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var parameter in syntax)
+        {
+            if (!names.Add(parameter.Name))
+                throw new CompilationException($"Type parameter '{parameter.Name}' is already declared.", parameter.Position);
+        }
+        return syntax.Select(parameter => new TypeParameterType(parameter.Name)).ToArray();
+    }
+
+    /// <summary>The type parameters in reach by name; inner ones hide outer ones.</summary>
+    public static IReadOnlyDictionary<string, TypeParameterType> CreateScope(
+        IReadOnlyList<TypeParameterType> parameters,
+        IReadOnlyDictionary<string, TypeParameterType>? outer)
+    {
+        var scope = new Dictionary<string, TypeParameterType>(outer ?? new Dictionary<string, TypeParameterType>(), StringComparer.Ordinal);
+        foreach (var parameter in parameters)
+            scope[parameter.ToString()] = parameter;
+        return scope;
+    }
+
+    public void ResolveConstraints(
+        IReadOnlyList<TypeParameterSyntax> syntax,
+        IReadOnlyList<TypeParameterType> parameters,
+        IReadOnlyDictionary<string, TypeParameterType> scope)
+    {
+        foreach (var (parameterSyntax, parameter) in syntax.Zip(parameters))
+        {
+            parameter.RequiresEquatable = parameterSyntax.IsEquatable;
+            parameter.RequiresSendable = parameterSyntax.IsSendable;
+            parameter.Constraints = parameterSyntax.Constraints
+                .Select(constraint => ResolveInterface(constraint, scope))
+                .ToArray();
+        }
+    }
+
+    public AvaType Resolve(TypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope) => syntax switch
     {
         KeywordTypeSyntax keyword => keyword.Type,
-        NamedTypeSyntax name => Find(name.Name)
-            ?? throw new CompilationException($"Unknown type '{name.Name}'.", name.Position),
-        ArrayTypeSyntax array => new ArrayType(Resolve(array.Element)),
-        NullableTypeSyntax nullable => ResolveNullable(nullable),
-        SliceTypeSyntax slice => new SliceType(Resolve(slice.Element)),
-        TupleTypeSyntax tuple => new TupleType(tuple.Elements.Select(Resolve).ToArray()),
+        NamedTypeSyntax name => ResolveNamed(name, scope),
+        ArrayTypeSyntax array => new ArrayType(Resolve(array.Element, scope)),
+        NullableTypeSyntax nullable => ResolveNullable(nullable, scope),
+        TupleTypeSyntax tuple => new TupleType(tuple.Elements.Select(element => Resolve(element, scope)).ToArray()),
         _ => throw new InvalidOperationException($"Type syntax {syntax.GetType().Name} has no concrete type."),
     };
 
-    private NullableType ResolveNullable(NullableTypeSyntax syntax)
+    /// <summary>Requires that each argument meets the requirements of its parameter.</summary>
+    public void CheckArguments(IReadOnlyList<TypeParameterType> parameters, IReadOnlyList<AvaType> arguments, int position)
     {
-        var element = Resolve(syntax.Element);
-        if (element is not (ClassType or ArrayType))
-            throw new CompilationException($"'?' applies only to class and array types, not '{element}'.", syntax.Position);
+        if (delayedChecks is not null)
+        {
+            delayedChecks.Add(() => CheckArguments(parameters, arguments, position));
+            return;
+        }
+        var substitution = new Substitution(parameters, arguments);
+        foreach (var (parameter, argument) in parameters.Zip(arguments))
+        {
+            foreach (var constraint in parameter.Constraints.Select(substitution.Apply))
+            {
+                if (!argument.FindInterfaces().Contains(constraint))
+                    throw new CompilationException($"Type '{argument}' does not implement '{constraint}', which '{parameter}' requires.", position);
+            }
+            if (parameter.RequiresEquatable && !argument.IsEquatable)
+                throw new CompilationException($"Type '{argument}' has no equality, which '{parameter}' requires.", position);
+            if (parameter.RequiresSendable && !argument.IsSendable)
+                throw new CompilationException($"Type '{argument}' is not sendable, which '{parameter}' requires.", position);
+        }
+    }
+
+    private AvaType ResolveNamed(NamedTypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope)
+    {
+        var arguments = syntax.Arguments.Select(argument => Resolve(argument, scope)).ToArray();
+        if (scope.TryGetValue(syntax.Name, out var parameter))
+        {
+            RequireCount(0);
+            return parameter;
+        }
+        switch (syntax.Name)
+        {
+            case "string":
+                RequireCount(0);
+                return AvaType.String;
+            case "Slice":
+                RequireCount(1);
+                return new SliceType(arguments[0]);
+            case "Option":
+                RequireCount(1);
+                return VariantType.Option(arguments[0]);
+            case "Result":
+                RequireCount(2);
+                return VariantType.Result(arguments[0], arguments[1]);
+        }
+        if (Find(syntax.Name) is not { } definition)
+            throw new CompilationException($"Unknown type '{syntax.Name}'.", syntax.Position);
+        RequireCount(definition.Parameters.Count);
+        CheckArguments(definition.Parameters, arguments, syntax.Position);
+        return definition.Instantiate(arguments);
+
+        void RequireCount(int count)
+        {
+            if (arguments.Length != count)
+            {
+                throw new CompilationException(
+                    $"Type '{syntax.Name}' takes {count} type argument{(count == 1 ? "" : "s")}, not {arguments.Length}.",
+                    syntax.Position);
+            }
+        }
+    }
+
+    private InterfaceType ResolveInterface(TypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope) =>
+        Resolve(syntax, scope) is var type && type is InterfaceType resolved
+            ? resolved
+            : throw new CompilationException($"'{type}' is not an interface.", syntax.Position);
+
+    private NullableType ResolveNullable(NullableTypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope)
+    {
+        var element = Resolve(syntax.Element, scope);
+        if (!element.IsReference || element is NullableType)
+        {
+            throw new CompilationException(
+                $"'?' applies only to reference types, not '{element}'. Use 'Option<{element}>' instead.", syntax.Position);
+        }
         return new NullableType(element);
     }
 
-    /// <summary>Rejects structs that contain themselves by value. Arrays and slices are references.</summary>
-    private static void CheckFinite(AvaType type, HashSet<StructType> containers, HashSet<StructType> finished, int position)
+    private void ResolveFields(TypeDefinition definition)
+    {
+        var scope = CreateScope(definition.Parameters, null);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in definition.Syntax.Fields)
+        {
+            if (!names.Add(field.Name))
+                throw new CompilationException($"Field '{field.Name}' is already declared.", field.Position);
+            (field.IsStatic ? definition.StaticFields : definition.Fields)
+                .Add(new FieldDeclaration(field.Name, Resolve(field.Type, scope), field.IsPrivate, field.IsReadonly));
+        }
+    }
+
+    private static void CheckInheritance(TypeDefinition definition, HashSet<TypeDefinition> path, int position)
+    {
+        if (!path.Add(definition))
+            throw new CompilationException($"Interface '{definition.Name}' inherits from itself.", position);
+        foreach (var inherited in definition.Interfaces)
+            CheckInheritance(inherited.Definition, path, position);
+        path.Remove(definition);
+    }
+
+    /// <summary>Rejects structs that contain themselves by value, which would need infinite space.</summary>
+    private static void CheckFinite(AvaType type, HashSet<AvaType> containers, TypeDeclarationSyntax start)
     {
         if (type is not AggregateType aggregate)
             return;
-        var structType = type as StructType;
-        if (structType is not null)
-        {
-            if (finished.Contains(structType))
-                return;
-            if (!containers.Add(structType))
-                throw new CompilationException($"Struct '{structType}' contains itself.", position);
-        }
+        if (!containers.Add(type) || type.CountParts() > AvaType.MaximumParts)
+            throw new CompilationException($"Struct '{start.Name}' contains itself.", start.Position);
         foreach (var field in aggregate.Declarations)
-            CheckFinite(field.Type, containers, finished, position);
-        if (structType is not null)
-        {
-            containers.Remove(structType);
-            finished.Add(structType);
-        }
+            CheckFinite(field.Type, containers, start);
+        containers.Remove(type);
     }
 }

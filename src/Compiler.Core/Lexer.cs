@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace Ava.Compiler;
 
@@ -10,9 +11,12 @@ internal enum TokenKind
     UIntInteger,
     LongInteger,
     ULongInteger,
+    String,
     Class,
     Static,
     Struct,
+    Interface,
+    Is,
     New,
     Public,
     Private,
@@ -73,6 +77,35 @@ internal sealed record Token(TokenKind Kind, string Text, int Position, ulong In
 
 internal static class Lexer
 {
+    /// <summary>Reads a string literal and returns its text with escapes replaced.</summary>
+    private static string ReadString(string source, ref int position)
+    {
+        var start = position++;
+        var text = new StringBuilder();
+        while (position < source.Length && source[position] is not ('"' or '\n'))
+        {
+            var current = source[position++];
+            if (current == '\\' && position < source.Length)
+            {
+                current = source[position++] switch
+                {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    '0' => '\0',
+                    '"' => '"',
+                    '\\' => '\\',
+                    var escape => throw new CompilationException($"Unknown escape '\\{escape}'.", position - 2),
+                };
+            }
+            text.Append(current);
+        }
+        if (position >= source.Length || source[position] != '"')
+            throw new CompilationException("Unterminated string literal.", start);
+        position++;
+        return text.ToString();
+    }
+
     public static IReadOnlyList<Token> Tokenize(string source)
     {
         var tokens = new List<Token>();
@@ -118,6 +151,8 @@ internal static class Lexer
                     "class" => TokenKind.Class,
                     "static" => TokenKind.Static,
                     "struct" => TokenKind.Struct,
+                    "interface" => TokenKind.Interface,
+                    "is" => TokenKind.Is,
                     "new" => TokenKind.New,
                     "public" => TokenKind.Public,
                     "private" => TokenKind.Private,
@@ -190,6 +225,13 @@ internal static class Lexer
                     throw new CompilationException($"Numeric literal is outside the {range} range.", start);
                 }
                 tokens.Add(new Token(kind, source[start..position], start, value));
+                continue;
+            }
+
+            if (current == '"')
+            {
+                var start = position;
+                tokens.Add(new Token(TokenKind.String, ReadString(source, ref position), start));
                 continue;
             }
 

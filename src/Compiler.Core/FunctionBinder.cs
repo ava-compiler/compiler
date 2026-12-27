@@ -1,7 +1,7 @@
 namespace Ava.Compiler;
 
 /// <summary>Type-checks one function or constructor body and lowers it to HIR.</summary>
-internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
+internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, CallableSymbol callable)
 {
     private enum ThisAccess
     {
@@ -22,7 +22,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
     // Stands for the fields of the object under construction in a class constructor's flow state.
     private const int ConstructedFieldsId = -1;
 
-    private readonly TypeResolver types = symbols.Types;
+    // Stands for all static fields in paths, which name the field itself.
+    private const int StaticFieldsId = -2;
+
+    // Variables of irrefutable patterns that were matched against a value known not to be null.
+    private readonly HashSet<int> nonNullPatternVariables = new();
+
+    private readonly IReadOnlyDictionary<string, TypeParameterType> typeScope =
+        TypeResolver.CreateScope(callable.OwnParameters, owner.Scope);
     private readonly List<Dictionary<string, VariableSymbol>> scopes = new();
     private readonly Stack<LoopState> loops = new();
     private readonly List<VariableSymbol> parameters = new();
@@ -34,6 +41,20 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
 
     /// <summary>The constructor that the bound constructor calls through ': this(...)'.</summary>
     public ConstructorSymbol? ChainedConstructor { get; private set; }
+
+    private bool IsClass => owner.Type is ClassType;
+
+    private AvaType ResolveType(TypeSyntax syntax) => symbols.Types.Resolve(syntax, typeScope);
+
+    /// <summary>The type a name refers to where a value could also be meant, or null.</summary>
+    private AvaType? FindType(ExpressionSyntax syntax) => syntax switch
+    {
+        TypeExpression type => ResolveType(type.Type),
+        NameExpression name when Resolve(name.Name) is null && FindField(owner.Type, name.Name) is null &&
+            FindStaticField(owner.Type, name.Name) is null && symbols.Types.Find(name.Name) is not null =>
+            ResolveType(new NamedTypeSyntax(name.Name, [], name.Position)),
+        _ => null,
+    };
 
     public HirFunction BindFunction(FunctionSymbol function)
     {
@@ -49,7 +70,28 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         var body = BindStatements(function.Syntax.Body, flow);
         if (flow.CanContinue && returnType != AvaType.Unit)
             throw new CompilationException($"Function '{function.Name}' does not return on every path.", function.Syntax.Position);
-        return new HirFunction(function.AssemblySymbol, returnType, parameters, body, function.Syntax.Position);
+        return new HirFunction(function, returnType, parameters, body, function.Syntax.Position);
+    }
+
+    public HirFunction BindStaticInitializer(StaticInitializerSymbol initializer)
+    {
+        var flow = new FlowState();
+        scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+        var body = new List<HirStatement>();
+        var syntax = initializer.Syntax;
+        var field = new HirStaticField(owner.Type, initializer.Index, owner.Definition.StaticFields[initializer.Index].Type);
+        HirExpression value;
+        if (syntax.Initializer is null)
+        {
+            RequireZeroValue(field.FieldType, syntax.Position);
+            value = new HirZeroValue(field.FieldType);
+        }
+        else
+        {
+            value = ConvertTo(BindExpression(syntax.Initializer, flow), field.FieldType, syntax.Initializer.Position);
+        }
+        body.Add(new HirAssignment([new HirAssignmentTarget(field, [])], value, syntax.Position));
+        return new HirFunction(initializer, AvaType.Unit, [], body, syntax.Position);
     }
 
     /// <summary>
@@ -91,7 +133,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         if (flow.CanContinue)
             body.Add(BindConstructorReturn(flow, constructor.Position));
         return new HirFunction(
-            constructor.AssemblySymbol, isClass ? AvaType.Unit : owner.Type, parameters, body, constructor.Position);
+            constructor, isClass ? AvaType.Unit : owner.Type, parameters, body, constructor.Position);
     }
 
     private void BindChainedCall(
@@ -102,9 +144,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
     {
         var position = constructor.Position;
         var arguments = argumentSyntax.Select(argument => BindValue(argument, flow)).ToArray();
-        var target = ResolveConstructor(owner, arguments, argumentSyntax, position);
+        var target = ResolveConstructor(owner.Type, arguments, argumentSyntax, position);
         ChainedConstructor = target;
         arguments = ConvertArguments(arguments, target.ParameterTypes, argumentSyntax);
+        var method = new MethodReference(target, owner.Definition.Parameters);
         if (arguments.Any(Diverges))
             flow.CanContinue = false;
 
@@ -113,7 +156,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         {
             body.Add(new HirExpressionStatement(
                 new HirCall(
-                    target.AssemblySymbol,
+                    method,
                     arguments.Prepend(self).ToArray(),
                     target.ParameterTypes.Prepend(owner.Type).ToArray(),
                     AvaType.Unit),
@@ -123,8 +166,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         }
         else
         {
-            var call = new HirCall(target.AssemblySymbol, arguments, target.ParameterTypes, owner.Type);
-            body.Add(new HirAssignment([new HirAssignmentTarget(self, 0)], call, position));
+            var call = new HirCall(method, arguments, target.ParameterTypes, owner.Type);
+            body.Add(new HirAssignment([new HirAssignmentTarget(self, [])], call, position));
             flow.Assign(thisSymbol!.Id, 0, owner.Type);
         }
     }
@@ -139,15 +182,19 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         {
             var place = ThisField(field);
             if (owner.Type is StructType)
-                body.Add(new HirAssignment([new HirAssignmentTarget(place, 0)], new HirZeroValue(field.Type), position));
+                body.Add(new HirAssignment([new HirAssignmentTarget(place, [])], new HirZeroValue(field.Type), position));
             MarkAssigned(place, flow);
         }
 
-        foreach (var (syntax, field) in owner.Syntax.Fields.Zip(((IFieldContainer)owner.Type).Fields))
+        foreach (var (syntax, field) in owner.Definition.Syntax.Fields.Where(field => !field.IsStatic).Zip(((IFieldContainer)owner.Type).Fields))
         {
             if (syntax.Initializer is null || !flow.CanContinue)
                 continue;
+
+            // Variables in an initializer's patterns belong to that initializer.
+            scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
             var value = BindExpression(syntax.Initializer, flow);
+            scopes.RemoveAt(scopes.Count - 1);
             BindPatternAssignment(new PlaceTarget(ThisField(field)), value, syntax.Initializer.Position, flow, body);
         }
     }
@@ -218,12 +265,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 var initializer = declaration.Initializer is null
                     ? null
                     : BindExpression(declaration.Initializer, flow);
-                if (isInferred && initializer!.Type == AvaType.Unit)
+                if (isInferred && IsVoidCall(initializer!))
                     throw new CompilationException("Cannot infer a local type from a void call.", declaration.Position);
 
                 // 'var' keeps the declared nullability, so the local can later hold null; that it
                 // does not now is recorded in the flow state instead.
-                var type = !isInferred ? types.Resolve(declaration.DeclaredType)
+                var type = !isInferred ? ResolveType(declaration.DeclaredType)
                     : initializer is HirNonNull narrowed ? narrowed.Operand.Type
                     : initializer!.Type;
                 var symbol = DeclareVariable(declaration.Name, type, declaration.Position);
@@ -275,7 +322,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 if (returnStatement.Value is not null)
                 {
                     value = BindExpression(returnStatement.Value, flow);
-                    if (returnType != AvaType.Unit)
+                    if (returnType != AvaType.Unit || (value.Type == AvaType.Unit && !IsVoidCall(value)))
                         value = ConvertTo(value, returnType, returnStatement.Position);
                     else if (value.Type != AvaType.Never)
                         throw new CompilationException("A void function cannot return a value.", returnStatement.Position);
@@ -295,12 +342,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 if (Diverges(condition))
                     flow.CanContinue = false;
 
-                var (whenTrue, whenFalse) = NullFacts(condition, flow);
+                var (whenTrue, whenFalse) = FindFacts(condition);
                 var thenFlow = flow.Clone();
-                thenFlow.AddNonNull(whenTrue);
+                thenFlow.Add(whenTrue);
                 var thenBody = BindScopedStatements(ifStatement.ThenBody, thenFlow);
                 var elseFlow = flow.Clone();
-                elseFlow.AddNonNull(whenFalse);
+                elseFlow.Add(whenFalse);
                 var elseBody = ifStatement.ElseBody is null
                     ? Array.Empty<HirStatement>()
                     : BindScopedStatements(ifStatement.ElseBody, elseFlow);
@@ -319,16 +366,18 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                         flow.ForgetNullState(reassigned.Id);
                 }
 
+                // Unlike those of an 'if', variables in the condition's patterns belong to the loop.
+                scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
                 var condition = BindExpression(whileStatement.Condition, flow);
                 RequireType(condition.Type, AvaType.Bool, whileStatement.Condition.Position);
                 if (Diverges(condition))
                     flow.CanContinue = false;
 
-                var (whenTrue, whenFalse) = NullFacts(condition, flow);
+                var (whenTrue, whenFalse) = FindFacts(condition);
                 var bodyFlow = flow.Clone();
-                bodyFlow.AddNonNull(whenTrue);
+                bodyFlow.Add(whenTrue);
                 var exitFlow = flow.Clone();
-                exitFlow.AddNonNull(whenFalse);
+                exitFlow.Add(whenFalse);
                 if (IsTrue(condition))
                     exitFlow.CanContinue = false;
 
@@ -336,6 +385,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 loops.Push(loop);
                 var body = BindScopedStatements(whileStatement.Body, bodyFlow);
                 loops.Pop();
+                scopes.RemoveAt(scopes.Count - 1);
 
                 flow.ReplaceWithMerged(loop.BreakStates.Prepend(exitFlow));
                 output.Add(new HirWhile(condition, body, whileStatement.Position));
@@ -391,36 +441,57 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         _ => [],
     };
 
-    /// <summary>The paths that a condition proves are not null when it is true and when it is false.</summary>
-    private (IReadOnlyCollection<StablePath> WhenTrue, IReadOnlyCollection<StablePath> WhenFalse) NullFacts(
-        HirExpression condition,
-        FlowState flow)
+    /// <summary>What a condition proves when it is true and when it is false.</summary>
+    private (FlowFacts WhenTrue, FlowFacts WhenFalse) FindFacts(HirExpression condition)
     {
         switch (condition)
         {
             case HirNullCheck check when FindStablePath(check.Operand) is { } path:
-                return check.IsNull ? ([], [path]) : ([path], []);
+            {
+                var isNotNull = new FlowFacts([path], []);
+                return check.IsNull ? (FlowFacts.Nothing, isNotNull) : (isNotNull, FlowFacts.Nothing);
+            }
+            case HirIs test:
+            {
+                var isNotNull = test.Pattern is HirTypePattern { SourceType: NullableType } && FindStablePath(test.Operand) is { } path
+                    ? new[] { path }
+                    : [];
+                var variables = FindVariables(test.Pattern).ToArray();
+                var isNotNullEither = variables
+                    .Where(variable => nonNullPatternVariables.Contains(variable.Id))
+                    .Select(variable => new StablePath(variable.Id, string.Empty));
+                return (new FlowFacts([.. isNotNull, .. isNotNullEither], variables), FlowFacts.Nothing);
+            }
             case HirUnary { Operator: HirUnaryOperator.Not } not:
             {
-                var (whenTrue, whenFalse) = NullFacts(not.Operand, flow);
+                var (whenTrue, whenFalse) = FindFacts(not.Operand);
                 return (whenFalse, whenTrue);
             }
             case HirBinary { Operator: HirBinaryOperator.And } and:
             {
-                var left = NullFacts(and.Left, flow);
-                var right = NullFacts(and.Right, flow);
-                return (left.WhenTrue.Union(right.WhenTrue).ToArray(), left.WhenFalse.Intersect(right.WhenFalse).ToArray());
+                var left = FindFacts(and.Left);
+                var right = FindFacts(and.Right);
+                return (left.WhenTrue.And(right.WhenTrue), left.WhenFalse.Or(right.WhenFalse));
             }
             case HirBinary { Operator: HirBinaryOperator.Or } or:
             {
-                var left = NullFacts(or.Left, flow);
-                var right = NullFacts(or.Right, flow);
-                return (left.WhenTrue.Intersect(right.WhenTrue).ToArray(), left.WhenFalse.Union(right.WhenFalse).ToArray());
+                var left = FindFacts(or.Left);
+                var right = FindFacts(or.Right);
+                return (left.WhenTrue.Or(right.WhenTrue), left.WhenFalse.And(right.WhenFalse));
             }
             default:
-                return ([], []);
+                return (FlowFacts.Nothing, FlowFacts.Nothing);
         }
     }
+
+    private static IEnumerable<VariableSymbol> FindVariables(HirPattern pattern) => pattern switch
+    {
+        HirAnyPattern { Variable: { } variable } => [variable],
+        HirTypePattern { Variable: { } variable } => [variable],
+        HirCasePattern { Payload: { } payload } => FindVariables(payload),
+        HirTuplePattern tuple => tuple.Elements.SelectMany(FindVariables),
+        _ => [],
+    };
 
     /// <summary>
     /// The path whose null state can be tracked, or null (D74). Only locals and readonly fields
@@ -434,6 +505,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 return FindStablePath(nonNull.Operand);
             case HirVariable variable:
                 return new StablePath(variable.Variable.Id, string.Empty);
+            case HirStaticField field:
+                return new StablePath(StaticFieldsId, $"{field.Owner}.{field.Index}");
             case HirFieldAccess { Field.Declaration.IsReadonly: true } access:
                 return Extend(access.Target, access.Field);
             case HirObjectField { Field.Declaration.IsReadonly: true } access:
@@ -456,7 +529,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         if (place is not HirVariable variable)
             return;
         flow.ForgetNullState(variable.Variable.Id);
-        if (place.Type is NullableType && valueType is ClassType or ArrayType)
+        if (place.Type is NullableType && valueType.IsReference && valueType is not NullableType)
             flow.AddNonNull([new StablePath(variable.Variable.Id, string.Empty)]);
     }
 
@@ -471,6 +544,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
             Diverges(binary.Left) || (IsFalse(binary.Left) && Diverges(binary.Right)),
         HirBinary binary => Diverges(binary.Left) || Diverges(binary.Right),
         HirCall call => call.Arguments.Any(Diverges),
+        HirInterfaceCall call => call.Arguments.Any(Diverges),
+        HirBox box => Diverges(box.Operand),
+        HirVariant { Payload: { } payload } => Diverges(payload),
+        HirPropagate propagate => Diverges(propagate.Operand),
+        HirIs test => Diverges(test.Operand),
         HirTuple tuple => tuple.Elements.Any(Diverges),
         HirFieldAccess field => Diverges(field.Target),
         HirElementAccess element => Diverges(element.Target) || Diverges(element.Index),
@@ -502,8 +580,18 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 return new HirPanic();
             case LiteralExpression literal:
                 return new HirLiteral(literal.Value, literal.Type);
+            case StringExpression text:
+                return new HirString(text.Text);
+            case UnitExpression:
+                return new HirUnit();
             case NullExpression:
                 return new HirNull();
+            case TypeExpression type:
+                throw new CompilationException("Expected '.' and a static member after the type.", type.Position);
+            case PropagateExpression propagate:
+                return BindPropagate(propagate, flow);
+            case IsExpression test:
+                return BindIs(test, flow);
             case NameExpression or MemberExpression or ThisExpression:
             {
                 var value = BindUnchecked(expression, flow);
@@ -541,7 +629,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 return BindNewObject(creation, flow);
             case NewArrayExpression creation:
             {
-                var elementType = types.Resolve(creation.Element);
+                var elementType = ResolveType(creation.Element);
                 var length = BindIndex(creation.Length, flow);
                 HirExpression? fill = null;
                 if (creation.Fill is null)
@@ -552,7 +640,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
             }
             case ArrayLiteralExpression literal:
             {
-                var elementType = types.Resolve(literal.Element);
+                var elementType = ResolveType(literal.Element);
                 var elements = literal.Elements
                     .Select(element => ConvertTo(BindExpression(element, flow), elementType, element.Position))
                     .ToArray();
@@ -585,13 +673,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                     operand);
             }
             case CastExpression cast:
-            {
-                var operand = BindExpression(cast.Operand, flow);
-                RequireNumeric(operand.Type, cast.Position);
-                return operand.Type == cast.TargetType || operand.Type == AvaType.Never
-                    ? operand
-                    : new HirConversion(operand, cast.TargetType);
-            }
+                return BindCast(cast, flow);
             case BinaryExpression { Operator: BinaryOperator.Equal or BinaryOperator.NotEqual } equality
                 when equality.Left is NullExpression || equality.Right is NullExpression:
             {
@@ -613,35 +695,173 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 var rightFlow = flow;
                 if (binary.Operator is BinaryOperator.And or BinaryOperator.Or)
                 {
-                    var (whenTrue, whenFalse) = NullFacts(left, flow);
+                    var (whenTrue, whenFalse) = FindFacts(left);
                     rightFlow = flow.Clone();
-                    rightFlow.AddNonNull(binary.Operator == BinaryOperator.And ? whenTrue : whenFalse);
+                    rightFlow.Add(binary.Operator == BinaryOperator.And ? whenTrue : whenFalse);
                 }
                 return BindBinary(binary, left, BindExpression(binary.Right, rightFlow));
             }
             case CallExpression call:
             {
+                if (call.Name is "Some" or "Ok" or "Err")
+                    return BindVariant(call, flow);
                 if (!owner.Functions.TryGetValue(call.Name, out var target))
                     throw new CompilationException($"Unknown function '{call.Name}'.", call.Position);
                 var self = target.Syntax.IsStatic ? null : BindThis(call.Position, flow, $"Function '{call.Name}'");
-                return BindCall(target, self, call.Arguments, call.Position, flow);
+                return BindCall(target, owner.Type, self, call.TypeArguments, call.Arguments, call.Position, flow);
             }
             default:
                 throw new InvalidOperationException($"Unknown expression {expression.GetType().Name}.");
         }
     }
 
+    private HirExpression BindCast(CastExpression cast, FlowState flow)
+    {
+        var target = ResolveType(cast.TargetType);
+        var operand = BindValue(cast.Operand, flow);
+        if (operand.Type == target || operand.Type == AvaType.Never)
+            return operand;
+        if (target is InterfaceType targetInterface)
+        {
+            RequireNonNull(operand, cast.Operand);
+            if (!operand.Type.FindInterfaces().Contains(target))
+                throw new CompilationException($"Type '{operand.Type}' does not implement '{target}'.", cast.Position);
+            return new HirBox(operand, targetInterface);
+        }
+        if (!target.IsNumeric)
+        {
+            if (CanConvert(operand, target))
+                return ConvertTo(operand, target, cast.Position);
+            throw new CompilationException($"Cannot cast to '{target}'. Use 'is' to test for a type.", cast.Position);
+        }
+        RequireNumeric(operand.Type, cast.Position);
+        return new HirConversion(operand, target);
+    }
+
+    private HirExpression BindVariant(CallExpression call, FlowState flow)
+    {
+        var variantCase = Enum.Parse<VariantCase>(call.Name);
+        if (call.Arguments.Count != 1 || call.TypeArguments.Count != 0)
+            throw new CompilationException($"{call.Name}(...) takes exactly one value.", call.Position);
+        var payload = BindValue(call.Arguments[0], flow);
+        AvaType type = variantCase == VariantCase.Some && !ContainsUnresolved(payload.Type) && payload.Type != AvaType.Never
+            ? VariantType.Option(payload.Type)
+            : new UnresolvedVariantType(variantCase, payload.Type);
+        return new HirVariant(type, variantCase, payload);
+    }
+
+    private HirExpression BindPropagate(PropagateExpression syntax, FlowState flow)
+    {
+        var operand = BindExpression(syntax.Operand, flow);
+        if (operand.Type == AvaType.Never)
+            return operand;
+        if (operand.Type is not VariantType source)
+            throw new CompilationException($"'?' needs an Option or a Result, not '{operand.Type}'.", syntax.Position);
+        if (callable is not FunctionSymbol)
+            throw new CompilationException("'?' can only be used in a function, because it may return from it.", syntax.Position);
+        if (returnType is not VariantType target || target.IsOption != source.IsOption)
+        {
+            throw new CompilationException(
+                $"'?' on '{source}' needs a function that returns {(source.IsOption ? "an Option" : "a Result")}, not '{returnType}'.",
+                syntax.Position);
+        }
+        if (!source.IsOption && source.Arguments[1] != target.Arguments[1])
+        {
+            throw new CompilationException(
+                $"'?' cannot return an error of type '{source.Arguments[1]}' from a function whose error type is '{target.Arguments[1]}'.",
+                syntax.Position);
+        }
+        return new HirPropagate(operand, source.Arguments[0], target);
+    }
+
+    private HirExpression BindIs(IsExpression test, FlowState flow)
+    {
+        var operand = BindValue(test.Operand, flow);
+        if (operand.Type == AvaType.Never)
+            return operand;
+
+        // Testing a narrowed value again is allowed, and binds it as what it was declared to be.
+        // As with 'var' declarations, the flow state remembers that it is not null.
+        var isNarrowed = operand is HirNonNull;
+        if (operand is HirNonNull narrowed)
+            operand = narrowed.Operand;
+        var pattern = BindPattern(test.Pattern, operand.Type);
+        if (isNarrowed && pattern is HirAnyPattern { Variable: { } variable })
+            nonNullPatternVariables.Add(variable.Id);
+        return new HirIs(operand, pattern);
+    }
+
+    private HirPattern BindPattern(PatternSyntax syntax, AvaType valueType)
+    {
+        switch (syntax)
+        {
+            case CasePatternSyntax pattern:
+            {
+                if (valueType is not VariantType variant || !variant.HasCase(pattern.Case))
+                    throw new CompilationException($"A value of type '{valueType}' is never '{pattern.Case}'.", pattern.Position);
+                var payload = pattern.Payload is null ? null : BindPattern(pattern.Payload, variant.PayloadOf(pattern.Case)!.Type);
+                return new HirCasePattern(variant, pattern.Case, payload);
+            }
+            case TuplePatternSyntax pattern:
+            {
+                var types = MatchTuple(pattern.Elements.Count, valueType, pattern.Position);
+                return new HirTuplePattern(
+                    (TupleType)valueType,
+                    pattern.Elements.Select((element, index) => BindPattern(element, types[index])).ToArray());
+            }
+            case NamePatternSyntax { Type: VarTypeSyntax } pattern:
+                return new HirAnyPattern(pattern.Name == "_" ? null : DeclareVariable(pattern.Name, valueType, pattern.Position));
+            case NamePatternSyntax pattern:
+            {
+                var type = ResolveType(pattern.Type);
+                CheckTypeTest(valueType, type, pattern.Type.Position);
+                var variable = pattern.Name == "_" ? null : DeclareVariable(pattern.Name, type, pattern.Position);
+                return valueType == type ? new HirAnyPattern(variable) : new HirTypePattern(valueType, type, variable);
+            }
+            case TypePatternSyntax pattern:
+            {
+                var type = ResolveType(pattern.Type);
+                CheckTypeTest(valueType, type, pattern.Position);
+                return valueType == type ? new HirAnyPattern(null) : new HirTypePattern(valueType, type, null);
+            }
+            default:
+                throw new InvalidOperationException($"Unknown pattern {syntax.GetType().Name}.");
+        }
+    }
+
+    /// <summary>Rejects tests whose result is known, except that anything of the type itself matches.</summary>
+    private static void CheckTypeTest(AvaType valueType, AvaType target, int position)
+    {
+        if (target is NullableType)
+            throw new CompilationException($"Test for '{((NullableType)target).Element}' instead; a type test never matches null.", position);
+        var source = valueType is NullableType nullable ? nullable.Element : valueType;
+        var isPossible = source == target || (source is InterfaceType && target switch
+        {
+            // An object of some class could implement both, and a type parameter could stand for anything.
+            InterfaceType or TypeParameterType => true,
+            ClassType or StructType => target.FindInterfaces().Any(candidate => CouldBeSame(candidate, (InterfaceType)source)),
+            _ => false,
+        });
+        if (!isPossible)
+            throw new CompilationException($"A value of type '{valueType}' is never '{target}'.", position);
+
+        // Type arguments that differ here may turn out the same once type parameters are known.
+        static bool CouldBeSame(InterfaceType left, InterfaceType right) => left == right ||
+            (left.Definition == right.Definition && (IsOpen(left) || IsOpen(right)));
+
+        static bool IsOpen(AvaType type) => type.Contains(part => part is TypeParameterType);
+    }
+
     private HirExpression BindMethodCall(MethodCallExpression call, FlowState flow)
     {
-        // A type name before the dot selects a static function, unless a variable or field hides it.
-        if (call.Target is NameExpression name && Resolve(name.Name) is null &&
-            FindField(owner.Type, name.Name) is null && types.Find(name.Name) is { } type)
+        // A type before the dot selects a static function, unless a variable or field hides it.
+        if (FindType(call.Target) is { } type)
         {
-            if (!symbols.Find(type)!.Functions.TryGetValue(call.Name, out var function))
+            if (symbols.Find(type)?.Functions.TryGetValue(call.Name, out var function) != true)
                 throw new CompilationException($"Type '{type}' has no function '{call.Name}'.", call.Position);
-            if (!function.Syntax.IsStatic)
+            if (!function!.Syntax.IsStatic)
                 throw new CompilationException($"Function '{call.Name}' needs an instance of '{type}'.", call.Position);
-            return BindCall(function, null, call.Arguments, call.Position, flow);
+            return BindCall(function, type, null, call.TypeArguments, call.Arguments, call.Position, flow);
         }
 
         var target = BindExpression(call.Target, flow);
@@ -657,42 +877,155 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         }
 
         RequireNonNull(target, call.Target);
-        if (symbols.Find(target.Type)?.Functions.TryGetValue(call.Name, out var method) != true)
-            throw new CompilationException($"Type '{target.Type}' has no method '{call.Name}'.", call.Position);
-        if (method!.Syntax.IsStatic)
+        var (method, methodOwner) = FindMethod(target.Type, call.Name, call.Position);
+        if (method.Syntax.IsStatic)
         {
             throw new CompilationException(
                 $"Function '{call.Name}' is static; call it as '{target.Type}.{call.Name}'.", call.Position);
         }
-        return BindCall(method, target, call.Arguments, call.Position, flow);
+        return BindCall(method, methodOwner, target, call.TypeArguments, call.Arguments, call.Position, flow);
+    }
+
+    /// <summary>Finds a method on a declared type, or on the interfaces a value is known to implement.</summary>
+    private (FunctionSymbol Method, AvaType Owner) FindMethod(AvaType type, string name, int position)
+    {
+        if (type is ClassType or StructType)
+        {
+            if (symbols.Find(type)!.Functions.TryGetValue(name, out var method))
+                return (method, type);
+        }
+        else
+        {
+            var candidates = type.FindInterfaces()
+                .Where(candidate => symbols.Find(candidate)!.Functions.ContainsKey(name))
+                .ToArray();
+
+            // A method hides those of the same name that its interface inherits.
+            candidates = candidates
+                .Where(candidate => !candidates.Any(other => other != candidate && other.FindInterfaces().Contains(candidate)))
+                .ToArray();
+            if (candidates.Length > 1)
+            {
+                throw new CompilationException(
+                    $"'{name}' could be from '{candidates[0]}' or '{candidates[1]}'. Cast to one of them.", position);
+            }
+            if (candidates.Length == 1)
+                return (symbols.Find(candidates[0])!.Functions[name], candidates[0]);
+        }
+        throw new CompilationException($"Type '{type}' has no method '{name}'.", position);
     }
 
     private HirExpression BindCall(
         FunctionSymbol function,
+        AvaType functionOwner,
         HirExpression? self,
+        IReadOnlyList<TypeSyntax> typeArgumentSyntax,
         IReadOnlyList<ExpressionSyntax> argumentSyntax,
         int position,
         FlowState flow)
     {
-        if (function.Syntax.IsPrivate && function.Owner != owner.Type)
-            throw new CompilationException($"Function '{function.Name}' of '{function.Owner}' is private.", position);
+        if (function.Syntax.IsPrivate && function.Owner != owner.Definition)
+            throw new CompilationException($"Function '{function.Name}' of '{functionOwner}' is private.", position);
         if (argumentSyntax.Count != function.ParameterTypes.Count)
         {
             throw new CompilationException(
                 $"Function '{function.Name}' expects {function.ParameterTypes.Count} arguments, not {argumentSyntax.Count}.",
                 position);
         }
-        IEnumerable<HirExpression> arguments = ConvertArguments(
-            argumentSyntax.Select(argument => BindExpression(argument, flow)).ToArray(),
-            function.ParameterTypes,
-            argumentSyntax);
-        IEnumerable<AvaType> parameterTypes = function.ParameterTypes;
+        var arguments = argumentSyntax.Select(argument => BindArgument(argument, flow)).ToArray();
+        var typeArguments = typeArgumentSyntax.Select(ResolveType).ToArray();
+        if (typeArguments.Length != 0 && typeArguments.Length != function.OwnParameters.Count)
+        {
+            throw new CompilationException(
+                $"Function '{function.Name}' takes {function.OwnParameters.Count} type arguments, not {typeArguments.Length}.",
+                position);
+        }
+        var ownerArguments = ((IDeclaredType)functionOwner).Arguments;
+        if (typeArguments.Length == 0)
+            typeArguments = InferTypeArguments(function, ownerArguments, arguments, position);
+        symbols.Types.CheckArguments(function.AllParameters, [.. ownerArguments, .. typeArguments], position);
+
+        var method = new MethodReference(function, [.. ownerArguments, .. typeArguments]);
+        var substitution = new Substitution(function.AllParameters, method.Arguments);
+        IReadOnlyList<AvaType> parameterTypes = substitution.Apply(function.ParameterTypes);
+        arguments = ConvertArguments(arguments, parameterTypes, argumentSyntax);
+        var type = substitution.Apply(function.ReturnType);
         if (self is not null)
         {
-            arguments = arguments.Prepend(self);
-            parameterTypes = parameterTypes.Prepend(function.Owner);
+            arguments = [self, .. arguments];
+            parameterTypes = [self.Type, .. parameterTypes];
         }
-        return new HirCall(function.AssemblySymbol, arguments.ToArray(), parameterTypes.ToArray(), function.ReturnType);
+        return functionOwner is InterfaceType calledInterface
+            ? new HirInterfaceCall(calledInterface, function, arguments, parameterTypes, type)
+            : new HirCall(method, arguments, parameterTypes, type);
+    }
+
+    /// <summary>Binds an argument, which may be '()' but not a void call.</summary>
+    private HirExpression BindArgument(ExpressionSyntax syntax, FlowState flow) =>
+        syntax is UnitExpression ? new HirUnit() : BindValue(syntax, flow);
+
+    /// <summary>
+    /// Matches parameter types against the arguments' types. The first argument that determines a
+    /// type parameter decides it, and the others must then convert.
+    /// </summary>
+    private static AvaType[] InferTypeArguments(
+        FunctionSymbol function,
+        IReadOnlyList<AvaType> ownerArguments,
+        IReadOnlyList<HirExpression> arguments,
+        int position)
+    {
+        if (function.OwnParameters.Count == 0)
+            return [];
+        var inferred = new Dictionary<TypeParameterType, AvaType>(ReferenceEqualityComparer.Instance);
+        foreach (var (parameter, argument) in function.Owner.Parameters.Zip(ownerArguments))
+            inferred.Add(parameter, argument);
+        foreach (var (parameterType, argument) in function.ParameterTypes.Zip(arguments))
+            Match(parameterType, argument.Type);
+        return function.OwnParameters
+            .Select(parameter => inferred.GetValueOrDefault(parameter) ?? throw new CompilationException(
+                $"Cannot infer '{parameter}' from the arguments. Write '{function.Name}<...>(...)'.", position))
+            .ToArray();
+
+        void Match(AvaType pattern, AvaType type)
+        {
+            switch (pattern)
+            {
+                case TypeParameterType parameter when type != AvaType.Never && !ContainsUnresolved(type):
+                    inferred.TryAdd(parameter, type);
+                    break;
+                case ArrayType array when type is ArrayType other:
+                    Match(array.Element, other.Element);
+                    break;
+                case SliceType slice when type is SliceType other:
+                    Match(slice.Element, other.Element);
+                    break;
+                case NullableType nullable:
+                    Match(nullable.Element, type is NullableType otherNullable ? otherNullable.Element : type);
+                    break;
+                case TupleType tuple when type is TupleType other && other.Elements.Count == tuple.Elements.Count:
+                    MatchAll(tuple.Elements, other.Elements);
+                    break;
+                case VariantType variant when type is VariantType other && other.Name == variant.Name:
+                    MatchAll(variant.Arguments, other.Arguments);
+                    break;
+                case InterfaceType wanted:
+                {
+                    var candidates = type.FindInterfaces().Where(candidate => candidate.Definition == wanted.Definition).ToArray();
+                    if (candidates.Length == 1)
+                        MatchAll(wanted.Arguments, candidates[0].Arguments);
+                    break;
+                }
+                case IDeclaredType declared when type is IDeclaredType other && other.Definition == declared.Definition:
+                    MatchAll(declared.Arguments, other.Arguments);
+                    break;
+            }
+        }
+
+        void MatchAll(IReadOnlyList<AvaType> patterns, IReadOnlyList<AvaType> types)
+        {
+            foreach (var (pattern, type) in patterns.Zip(types))
+                Match(pattern, type);
+        }
     }
 
     private static HirExpression[] ConvertArguments(
@@ -704,23 +1037,25 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
 
     private HirExpression BindNewObject(NewObjectExpression creation, FlowState flow)
     {
-        var type = types.Resolve(creation.Type);
+        var type = ResolveType(creation.Type);
         var members = symbols.Find(type);
         var hasParameterless = members?.Constructors.Any(constructor => constructor.ParameterTypes.Count == 0) == true;
-        if (type is not ClassType && creation.Arguments.Count == 0 && !hasParameterless)
+        if (type is not (ClassType or InterfaceType) && creation.Arguments.Count == 0 && !hasParameterless)
         {
             RequireZeroValue(type, creation.Position);
             return new HirZeroValue(type);
         }
-        if (members is null)
+        if (members is null || type is InterfaceType)
             throw new CompilationException($"Type '{type}' has no constructors.", creation.Position);
 
-        var arguments = creation.Arguments.Select(argument => BindValue(argument, flow)).ToArray();
-        var target = ResolveConstructor(members, arguments, creation.Arguments, creation.Position);
-        arguments = ConvertArguments(arguments, target.ParameterTypes, creation.Arguments);
+        var arguments = creation.Arguments.Select(argument => BindArgument(argument, flow)).ToArray();
+        var target = ResolveConstructor(type, arguments, creation.Arguments, creation.Position);
+        var method = new MethodReference(target, ((IDeclaredType)type).Arguments);
+        var parameterTypes = ((IDeclaredType)type).Substitution().Apply(target.ParameterTypes);
+        arguments = ConvertArguments(arguments, parameterTypes, creation.Arguments);
         return type is ClassType classType
-            ? new HirNewObject(classType, target.AssemblySymbol, arguments, target.ParameterTypes)
-            : new HirCall(target.AssemblySymbol, arguments, target.ParameterTypes, type);
+            ? new HirNewObject(classType, method, arguments, parameterTypes)
+            : new HirCall(method, arguments, parameterTypes, type);
     }
 
     /// <summary>
@@ -728,39 +1063,44 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
     /// and better for some. An exact type match is best, then the narrower parameter type.
     /// </summary>
     private ConstructorSymbol ResolveConstructor(
-        TypeMembers members,
+        AvaType type,
         IReadOnlyList<HirExpression> arguments,
         IReadOnlyList<ExpressionSyntax> syntax,
         int position)
     {
+        var members = symbols.Find(type)!;
+        var substitution = ((IDeclaredType)type).Substitution();
         var accessible = members.Constructors
-            .Where(constructor => !constructor.IsPrivate || members.Type == owner.Type)
+            .Where(constructor => !constructor.IsPrivate || members == owner)
+            .Select(constructor => (Symbol: constructor, ParameterTypes: substitution.Apply(constructor.ParameterTypes)))
             .ToArray();
         if (accessible.Length == 0)
-            throw new CompilationException($"Every constructor of '{members.Type}' is private.", position);
-        if (accessible.Length == 1 && accessible[0].ParameterTypes.Count == arguments.Count)
+            throw new CompilationException($"Every constructor of '{type}' is private.", position);
+        if (accessible.Length == 1 && accessible[0].ParameterTypes.Length == arguments.Count)
         {
             // With one candidate, converting reports exactly which argument is wrong.
             ConvertArguments(arguments, accessible[0].ParameterTypes, syntax);
-            return accessible[0];
+            return accessible[0].Symbol;
         }
 
         var applicable = accessible
-            .Where(constructor => constructor.ParameterTypes.Count == arguments.Count &&
+            .Where(constructor => constructor.ParameterTypes.Length == arguments.Count &&
                 arguments.Zip(constructor.ParameterTypes).All(pair => CanConvert(pair.First, pair.Second)))
             .ToArray();
         if (applicable.Length == 0)
         {
             var argumentTypes = string.Join(", ", arguments.Select(argument => argument.Type));
-            throw new CompilationException($"No constructor of '{members.Type}' accepts ({argumentTypes}).", position);
+            throw new CompilationException($"No constructor of '{type}' accepts ({argumentTypes}).", position);
         }
-        return applicable.FirstOrDefault(candidate => applicable.All(other => other == candidate || IsBetter(candidate, other)))
-            ?? throw new CompilationException($"The call matches several constructors of '{members.Type}'.", position);
+        return applicable
+            .FirstOrDefault(candidate => applicable.All(other =>
+                other.Symbol == candidate.Symbol || IsBetter(candidate.ParameterTypes, other.ParameterTypes)))
+            .Symbol ?? throw new CompilationException($"The call matches several constructors of '{type}'.", position);
 
-        bool IsBetter(ConstructorSymbol candidate, ConstructorSymbol other)
+        bool IsBetter(AvaType[] candidate, AvaType[] other)
         {
             var comparisons = arguments
-                .Select((argument, index) => Compare(argument.Type, candidate.ParameterTypes[index], other.ParameterTypes[index]))
+                .Select((argument, index) => Compare(argument.Type, candidate[index], other[index]))
                 .ToArray();
             return comparisons.All(comparison => comparison >= 0) && comparisons.Any(comparison => comparison > 0);
         }
@@ -797,8 +1137,18 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         }
     }
 
+    private static HirStaticField? FindStaticField(AvaType type, string name)
+    {
+        if (type is not IDeclaredType declared)
+            return null;
+        var index = declared.Definition.StaticFields.FindIndex(field => field.Name == name);
+        return index < 0
+            ? null
+            : new HirStaticField(type, index, declared.Substitution().Apply(declared.Definition.StaticFields[index].Type));
+    }
+
     private static Field? FindField(AvaType type, string name) =>
-        (type as IFieldContainer)?.Fields.FirstOrDefault(field => field.Name == name);
+        (type is VariantType ? null : type as IFieldContainer)?.Fields.FirstOrDefault(field => field.Name == name);
 
     private static void RequireNonNull(HirExpression value, ExpressionSyntax syntax)
     {
@@ -822,13 +1172,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         if (operation is BinaryOperator.Equal or BinaryOperator.NotEqual &&
             !(IsNumericOrNever(left.Type) && IsNumericOrNever(right.Type)))
         {
+            if (ContainsUnresolved(left.Type) && ContainsUnresolved(right.Type))
+                throw new CompilationException($"Operator '==' is not defined for '{left.Type}'.", syntax.Position);
+
             // Tuples of different widths compare after an implicit conversion, as numbers do.
             if (CanConvert(left, right.Type))
                 left = ConvertTo(left, right.Type, syntax.Position);
             else
                 right = ConvertTo(right, left.Type, syntax.Position);
             var type = left.Type == AvaType.Never ? right.Type : left.Type;
-            if (!type.IsEquatable)
+            if (!type.IsEquatable || ContainsUnresolved(type))
                 throw new CompilationException($"Operator '==' is not defined for '{type}'.", syntax.Position);
             return new HirBinary(ConvertOperator(operation), left, right, AvaType.Bool);
         }
@@ -881,6 +1234,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 tuple.Elements.Zip(target.Elements, (element, type) => ConvertTo(element, type, position)).ToArray(),
                 target);
         }
+        if (expression is HirVariant variant && targetType is VariantType variantType)
+        {
+            var payload = variant.Payload is null
+                ? null
+                : ConvertTo(variant.Payload, variantType.PayloadOf(variant.Case)!.Type, position);
+            return new HirVariant(variantType, variant.Case, payload);
+        }
         return new HirConversion(expression, targetType);
     }
 
@@ -893,6 +1253,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         {
             return tuple.Elements.Count == target.Elements.Count &&
                 tuple.Elements.Zip(target.Elements).All(pair => CanConvert(pair.First, pair.Second));
+        }
+        if (expression is HirVariant variant && targetType is VariantType variantType)
+        {
+            return variantType.HasCase(variant.Case) &&
+                (variant.Payload is null || CanConvert(variant.Payload, variantType.PayloadOf(variant.Case)!.Type));
         }
         return CanConvert(expression.Type, targetType) ||
             (expression is HirLiteral { Scalar: ScalarType.Int } literal && targetType.IsNumeric &&
@@ -909,7 +1274,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 sourceTuple.Elements.Zip(targetTuple.Elements).All(pair => CanConvert(pair.First, pair.Second));
         }
         if (target is NullableType nullable)
-            return source == AvaType.Null || source == nullable.Element;
+        {
+            return source == AvaType.Null ||
+                CanConvert(source is NullableType sourceNullable ? sourceNullable.Element : source, nullable.Element);
+        }
+
+        // Converting a struct to an interface allocates, so that takes a cast.
+        if (target is InterfaceType)
+            return source is ClassType or InterfaceType && source.FindInterfaces().Contains(target);
         if (!source.IsNumeric || !target.IsNumeric)
             return false;
         var (sourceMinimum, sourceMaximum) = source.Primitive!.Value.IntegerRange();
@@ -935,9 +1307,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
     {
         if (!type.HasZeroValue)
         {
-            throw new CompilationException(
-                $"Type '{type}' has no zero value because it contains a non-nullable reference. Provide a value instead.",
-                position);
+            var reason = type is TypeParameterType
+                ? "it could stand for a non-nullable reference"
+                : "it contains a non-nullable reference";
+            throw new CompilationException($"Type '{type}' has no zero value because {reason}. Provide a value instead.", position);
         }
     }
 
@@ -952,7 +1325,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
     private HirExpression BindValue(ExpressionSyntax syntax, FlowState flow)
     {
         var expression = BindExpression(syntax, flow);
-        if (expression.Type == AvaType.Unit)
+        if (IsVoidCall(expression))
             throw new CompilationException("A void call does not produce a value.", syntax.Position);
         return expression;
     }
@@ -980,10 +1353,24 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
             {
                 if (Resolve(name.Name) is { } variable)
                     return Narrow(new HirVariable(variable), flow);
+                if (FindStaticField(owner.Type, name.Name) is { } staticField)
+                    return Narrow(staticField, flow);
                 if (FindField(owner.Type, name.Name) is not { } field)
+                {
+                    if (name.Name == "None")
+                        return new HirVariant(new UnresolvedVariantType(VariantCase.None, null), VariantCase.None, null);
                     throw new CompilationException($"Unknown variable '{name.Name}'.", name.Position);
+                }
                 RequireThisAccess(name.Position, $"Field '{name.Name}'");
                 return Narrow(ThisField(field), flow);
+            }
+            case MemberExpression member when FindType(member.Target) is { } type:
+            {
+                var staticField = FindStaticField(type, member.Name)
+                    ?? throw new CompilationException($"Type '{type}' has no static field '{member.Name}'.", member.Position);
+                if (symbols.Find(type) != owner && ((IDeclaredType)type).Definition.StaticFields[staticField.Index].IsPrivate)
+                    throw new CompilationException($"Field '{member.Name}' of '{type}' is private.", member.Position);
+                return Narrow(staticField, flow);
             }
             case MemberExpression member:
             {
@@ -999,7 +1386,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
 
                 var field = FindField(target.Type, member.Name)
                     ?? throw new CompilationException($"Type '{target.Type}' has no field '{member.Name}'.", member.Position);
-                if (field.Declaration.IsPrivate && target.Type != owner.Type)
+                if (field.Declaration.IsPrivate && symbols.Find(target.Type) != owner)
                     throw new CompilationException($"Field '{field.Name}' of '{target.Type}' is private.", member.Position);
                 return Narrow(
                     target.Type is ClassType ? new HirObjectField(target, field) : new HirFieldAccess(target, field),
@@ -1101,7 +1488,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         }
 
         var name = (NamePatternSyntax)pattern;
-        var type = name.Type is VarTypeSyntax ? null : types.Resolve(name.Type);
+        var type = name.Type is VarTypeSyntax ? null : ResolveType(name.Type);
         if (name.Name == "_")
             return new DiscardTarget(type);
         var symbol = DeclareVariable(name.Name, type ?? valueType, name.Position);
@@ -1145,6 +1532,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
                 throw new CompilationException(
                     $"Field '{field.Name}' is readonly and can only be assigned in its constructor.", position);
             }
+            if (place is HirVariable { Variable: var root } && root == thisSymbol && !isConstructor && !IsClass)
+                throw new CompilationException("A struct's methods cannot change it. Return a changed copy instead.", position);
+            if (place is HirStaticField)
+                throw new CompilationException("Static fields are readonly.", position);
             if (place is HirVariable or HirElementAccess or HirObjectField)
                 return;
             place = target ?? throw new CompilationException(
@@ -1162,7 +1553,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         var originalType = value.Type;
         value = ConvertTo(value, TargetType(pattern, value.Type, position), position);
         var targets = new List<HirAssignmentTarget>();
-        Flatten(pattern, value.Type, 0, targets);
+        Flatten(pattern, value.Type, [], targets);
         RecordAssignment(pattern, originalType, flow);
         if (Diverges(value) || targets.Any(target => Diverges(target.Place)))
             flow.CanContinue = false;
@@ -1204,19 +1595,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         }
     }
 
-    private static void Flatten(Target pattern, AvaType type, int firstLeaf, List<HirAssignmentTarget> targets)
+    private static void Flatten(Target pattern, AvaType type, IReadOnlyList<int> path, List<HirAssignmentTarget> targets)
     {
         switch (pattern)
         {
             case PlaceTarget place:
-                targets.Add(new HirAssignmentTarget(place.Place, firstLeaf));
+                targets.Add(new HirAssignmentTarget(place.Place, path));
                 break;
             case TupleTarget tuple when type is TupleType tupleType:
                 for (var index = 0; index < tuple.Elements.Count; index++)
-                {
-                    var field = tupleType.Fields[index];
-                    Flatten(tuple.Elements[index], field.Type, firstLeaf + field.FirstLeaf, targets);
-                }
+                    Flatten(tuple.Elements[index], tupleType.Elements[index], [.. path, index], targets);
                 break;
         }
     }
@@ -1239,8 +1627,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
     {
         if (Resolve(name) is not null)
             throw new CompilationException($"Variable '{name}' is already declared in this scope.", position);
-        if (ContainsNull(type))
-            throw new CompilationException($"Cannot infer a type for '{name}' from 'null'.", position);
+        if (ContainsUnresolved(type))
+            throw new CompilationException($"Cannot infer a type for '{name}' from '{type}'.", position);
+        if (name == "None")
+            throw new CompilationException("A variable cannot be named 'None'.", position);
         var symbol = new VariableSymbol(nextVariableId++, name, type);
         scopes[^1].Add(name, symbol);
         return symbol;
@@ -1274,6 +1664,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner)
         return null;
     }
 
-    private static bool ContainsNull(AvaType type) =>
-        type == AvaType.Null || (type is TupleType tuple && tuple.Elements.Any(ContainsNull));
+    /// <summary>A call that returns '()' only because of its type arguments does produce a value.</summary>
+    private static bool IsVoidCall(HirExpression expression) =>
+        expression.Type == AvaType.Unit && expression switch
+        {
+            HirCall call => call.Method.Symbol.ReturnType == AvaType.Unit,
+            HirInterfaceCall call => call.Method.ReturnType == AvaType.Unit,
+            _ => false,
+        };
+
+    /// <summary>Whether part of the type is that of 'null', 'None', or the like, which needs context.</summary>
+    private static bool ContainsUnresolved(AvaType type) =>
+        type.Contains(part => part is NullType or UnresolvedVariantType);
 }

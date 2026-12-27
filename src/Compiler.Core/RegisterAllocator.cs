@@ -1,7 +1,7 @@
 namespace Ava.Compiler;
 
 /// <param name="Locations">A <see cref="FixedRegister"/> or <see cref="SpillSlot"/> for each virtual register.</param>
-internal sealed record RegisterAllocation(
+public sealed record RegisterAllocation(
     IReadOnlyList<MachineOperand> Locations,
     IReadOnlyList<PhysicalRegister> SavedRegisters,
     int SpillSlotCount);
@@ -11,7 +11,7 @@ internal sealed record RegisterAllocation(
 /// spill slot for its whole life, and values live across a call use only callee-saved registers.
 /// rax and rdx are left to the instruction selector, r11 to the emitter.
 /// </summary>
-internal static class RegisterAllocator
+public static class RegisterAllocator
 {
     public static readonly IReadOnlyList<PhysicalRegister> AllRegisters =
     [

@@ -1,7 +1,7 @@
 namespace Ava.Compiler;
 
 /// <summary>A value that fits in one register. Every Ava type is made of zero or more of these.</summary>
-internal enum ScalarType
+public enum ScalarType
 {
     SByte,
     Byte,
@@ -15,7 +15,7 @@ internal enum ScalarType
     Reference,
 }
 
-internal static class ScalarTypeExtensions
+public static class ScalarTypeExtensions
 {
     public static int Size(this ScalarType type) => type switch
     {
@@ -48,12 +48,14 @@ internal static class ScalarTypeExtensions
 }
 
 /// <summary>One scalar inside a type, at its byte offset in memory.</summary>
-internal readonly record struct Leaf(ScalarType Type, int Offset);
+/// <param name="MayBeString">Whether equality must look at the object, because strings compare by value.</param>
+internal readonly record struct Leaf(ScalarType Type, int Offset, bool MayBeString = false);
 
 internal sealed record FieldDeclaration(string Name, AvaType Type, bool IsPrivate = false, bool IsReadonly = false);
 
 /// <param name="FirstLeaf">Index of the field's first scalar within the containing layout's leaves.</param>
-internal sealed record Field(FieldDeclaration Declaration, int Offset, int FirstLeaf)
+/// <param name="Index">Position in declaration order, which is the same for every instantiation of a generic type.</param>
+internal sealed record Field(FieldDeclaration Declaration, int Index, int Offset, int FirstLeaf)
 {
     public string Name => Declaration.Name;
     public AvaType Type => Declaration.Type;
@@ -71,8 +73,8 @@ internal sealed class FieldLayout
         {
             var type = declaration.Type;
             var offset = AlignUp(end, type.Alignment);
-            fields.Add(new Field(declaration, offset, leaves.Count));
-            leaves.AddRange(type.Leaves.Select(leaf => new Leaf(leaf.Type, offset + leaf.Offset)));
+            fields.Add(new Field(declaration, fields.Count, offset, leaves.Count));
+            leaves.AddRange(type.Leaves.Select(leaf => leaf with { Offset = offset + leaf.Offset }));
             end = offset + type.Size;
             Alignment = Math.Max(Alignment, type.Alignment);
         }
@@ -100,8 +102,12 @@ internal abstract class AvaType : IEquatable<AvaType>
     public static readonly AvaType Long = new PrimitiveType(ScalarType.Long);
     public static readonly AvaType ULong = new PrimitiveType(ScalarType.ULong);
     public static readonly AvaType Bool = new PrimitiveType(ScalarType.Bool);
-    public static readonly AvaType Unit = new ValuelessType("void");
-    public static readonly AvaType Never = new ValuelessType("never");
+
+    /// <summary>The type of void functions, also written '()'. It has one value and takes no storage.</summary>
+    public static readonly AvaType Unit = new ValuelessType("void", isUnit: true);
+
+    public static readonly AvaType Never = new ValuelessType("never", isUnit: false);
+    public static readonly AvaType String = new StringType();
 
     /// <summary>The type of the 'null' literal, which converts to every nullable type.</summary>
     public static readonly AvaType Null = new NullType();
@@ -118,6 +124,51 @@ internal abstract class AvaType : IEquatable<AvaType>
 
     /// <summary>Whether == and hashing are defined (D54, D80).</summary>
     public abstract bool IsEquatable { get; }
+
+    /// <summary>
+    /// Whether values may be copied to another thread without sharing mutable state (D68). No class
+    /// is until step 9 verifies deep immutability.
+    /// </summary>
+    public virtual bool IsSendable => false;
+
+    /// <summary>Whether a value is one managed reference, so that generic code can be shared (D73).</summary>
+    public virtual bool IsReference => false;
+
+    /// <summary>Replaces each type within this one for which <paramref name="replace"/> returns another.</summary>
+    public AvaType Rewrite(Func<AvaType, AvaType?> replace) => replace(this) ?? RewriteParts(replace);
+
+    protected virtual AvaType RewriteParts(Func<AvaType, AvaType?> replace) => this;
+
+    protected static AvaType[] RewriteAll(IEnumerable<AvaType> types, Func<AvaType, AvaType?> replace) =>
+        types.Select(type => type.Rewrite(replace)).ToArray();
+
+    /// <summary>
+    /// Far more parts than programs write by hand, so reaching this means that a generic type or
+    /// function uses itself with ever larger type arguments.
+    /// </summary>
+    public const int MaximumParts = 200;
+
+    public int CountParts()
+    {
+        var count = 0;
+        Rewrite(_ =>
+        {
+            count++;
+            return null;
+        });
+        return count;
+    }
+
+    public bool Contains(Func<AvaType, bool> predicate)
+    {
+        var found = false;
+        Rewrite(type =>
+        {
+            found |= predicate(type);
+            return found ? type : null;
+        });
+        return found;
+    }
 
     public bool IsNumeric => Primitive?.IsNumeric() == true;
 
@@ -142,19 +193,21 @@ internal sealed class PrimitiveType(ScalarType scalar) : AvaType
     public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(scalar, 0)];
     public override bool HasZeroValue => true;
     public override bool IsEquatable => true;
+    public override bool IsSendable => true;
     public override bool Equals(AvaType? other) => other?.Primitive == scalar;
     public override int GetHashCode() => scalar.GetHashCode();
     public override string ToString() => scalar.ToString().ToLowerInvariant();
 }
 
 /// <summary>Unit and Never, which carry no runtime value.</summary>
-internal sealed class ValuelessType(string name) : AvaType
+internal sealed class ValuelessType(string name, bool isUnit) : AvaType
 {
     public override int Size => 1;
     public override int Alignment => 1;
     public override IReadOnlyList<Leaf> Leaves => [];
-    public override bool HasZeroValue => false;
-    public override bool IsEquatable => false;
+    public override bool HasZeroValue => isUnit;
+    public override bool IsEquatable => isUnit;
+    public override bool IsSendable => isUnit;
     public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
     public override int GetHashCode() => name.GetHashCode(StringComparison.Ordinal);
     public override string ToString() => name;
@@ -173,6 +226,8 @@ internal sealed class ArrayType(AvaType element) : AvaType
     public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
     public override bool HasZeroValue => false;
     public override bool IsEquatable => true;
+    public override bool IsReference => true;
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new ArrayType(element.Rewrite(replace));
     public override bool Equals(AvaType? other) => other is ArrayType array && array.Element == element;
     public override int GetHashCode() => HashCode.Combine(1, element);
     public override string ToString() => $"{element}[]";
@@ -196,6 +251,7 @@ internal sealed class SliceType(AvaType element) : AvaType
     ];
     public override bool HasZeroValue => true;
     public override bool IsEquatable => false;
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new SliceType(element.Rewrite(replace));
     public override bool Equals(AvaType? other) => other is SliceType slice && slice.Element == element;
     public override int GetHashCode() => HashCode.Combine(2, element);
     public override string ToString() => $"Slice<{element}>";
@@ -223,26 +279,260 @@ internal abstract class AggregateType : AvaType, IFieldContainer
     public override IReadOnlyList<Leaf> Leaves => Layout.Leaves;
     public override bool HasZeroValue => Declarations.All(field => field.Type.HasZeroValue);
     public override bool IsEquatable => Declarations.All(field => field.Type.IsEquatable);
+    public override bool IsSendable => Declarations.All(field => field.Type.IsSendable);
 }
 
-/// <summary>A type the program declares by name.</summary>
-internal interface IDeclaredType : IFieldContainer
+/// <summary>A class, struct, or interface declaration, which may have type parameters.</summary>
+internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList<TypeParameterType> parameters)
 {
-    /// <summary>The resolver adds every field, in declaration order, before anything uses the layout.</summary>
-    void AddField(FieldDeclaration field);
+    // Shared so that the layout of a type without parameters is computed only once.
+    private AvaType? onlyInstance;
+
+    public TypeDeclarationSyntax Syntax => syntax;
+    public string Name => syntax.Name;
+    public IReadOnlyList<TypeParameterType> Parameters => parameters;
+
+    // The resolver fills these in, in declaration order, before anything uses them.
+    public List<FieldDeclaration> Fields { get; } = new();
+    public List<FieldDeclaration> StaticFields { get; } = new();
+    public List<InterfaceType> Interfaces { get; } = new();
+
+    public AvaType Instantiate(IReadOnlyList<AvaType> arguments) =>
+        arguments.Count == 0 ? onlyInstance ??= Create(arguments) : Create(arguments);
+
+    private AvaType Create(IReadOnlyList<AvaType> arguments) => syntax.Kind switch
+    {
+        DeclarationKind.Class => new ClassType(this, arguments),
+        DeclarationKind.Struct => new StructType(this, arguments),
+        _ => new InterfaceType(this, arguments),
+    };
 }
 
-internal sealed class StructType(string name) : AggregateType, IDeclaredType
+/// <summary>Gives type parameters their arguments.</summary>
+internal sealed class Substitution(IReadOnlyList<TypeParameterType> parameters, IReadOnlyList<AvaType> arguments)
 {
-    private readonly List<FieldDeclaration> declarations = new();
+    public AvaType Apply(AvaType type) => parameters.Count == 0 ? type : type.Rewrite(Find);
 
-    public override IReadOnlyList<FieldDeclaration> Declarations => declarations;
+    public AvaType[] Apply(IEnumerable<AvaType> types) => types.Select(Apply).ToArray();
 
-    public void AddField(FieldDeclaration field) => declarations.Add(field);
+    private AvaType? Find(AvaType type)
+    {
+        for (var index = 0; index < parameters.Count; index++)
+        {
+            if (ReferenceEquals(parameters[index], type))
+                return arguments[index];
+        }
+        return null;
+    }
+}
 
+/// <summary>A type the program declares by name, with arguments for its type parameters.</summary>
+internal interface IDeclaredType
+{
+    TypeDefinition Definition { get; }
+    IReadOnlyList<AvaType> Arguments { get; }
+}
+
+internal static class DeclaredTypeExtensions
+{
+    public static Substitution Substitution(this IDeclaredType type) => new(type.Definition.Parameters, type.Arguments);
+
+    public static IEnumerable<FieldDeclaration> SubstituteFields(this IDeclaredType type)
+    {
+        var substitution = type.Substitution();
+        return type.Definition.Fields.Select(field => field with { Type = substitution.Apply(field.Type) });
+    }
+
+    public static bool IsSame(this IDeclaredType type, AvaType? other) =>
+        other is IDeclaredType declared && declared.Definition == type.Definition &&
+        declared.Arguments.SequenceEqual(type.Arguments);
+
+    public static int Hash(this IDeclaredType type) =>
+        type.Arguments.Aggregate(type.Definition.Name.GetHashCode(StringComparison.Ordinal), HashCode.Combine);
+
+    public static string Describe(this IDeclaredType type) => type.Arguments.Count == 0
+        ? type.Definition.Name
+        : $"{type.Definition.Name}<{string.Join(", ", type.Arguments)}>";
+
+    /// <summary>Every interface a value of the type implements, including inherited ones.</summary>
+    public static IEnumerable<InterfaceType> FindInterfaces(this AvaType type)
+    {
+        IEnumerable<InterfaceType> direct = type switch
+        {
+            IDeclaredType declared => declared.Substitution().Apply(declared.Definition.Interfaces).Cast<InterfaceType>(),
+            TypeParameterType parameter => parameter.Constraints,
+            BoxType box => box.ValueType.FindInterfaces(),
+            _ => [],
+        };
+        var all = direct.SelectMany(FindInterfaces);
+        return (type is InterfaceType self ? all.Prepend(self) : all).Distinct().Cast<InterfaceType>();
+    }
+}
+
+/// <summary>
+/// A generic type or function's parameter, as its own body sees it. Values are opaque: one leaf
+/// stands for whatever the argument has, and instantiation replaces the type before code generation.
+/// </summary>
+internal sealed class TypeParameterType(string name) : AvaType
+{
+    // Set by the resolver, because constraints may refer to the parameters themselves.
+    public IReadOnlyList<InterfaceType> Constraints { get; set; } = [];
+    public bool RequiresEquatable { get; set; }
+    public bool RequiresSendable { get; set; }
+
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => RequiresEquatable;
+    public override bool IsSendable => RequiresSendable;
     public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
     public override int GetHashCode() => name.GetHashCode(StringComparison.Ordinal);
     public override string ToString() => name;
+}
+
+/// <summary>
+/// Stands for some reference type while compiling code that all reference types share. The index
+/// tells apart the reference types among the arguments of one instantiation.
+/// </summary>
+internal sealed class SharedReferenceType(int index) : AvaType
+{
+    public int Index => index;
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0, MayBeString: true)];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => true;
+    public override bool IsReference => true;
+    public override bool Equals(AvaType? other) => other is SharedReferenceType shared && shared.Index == index;
+    public override int GetHashCode() => HashCode.Combine(6, index);
+    public override string ToString() => $"reference{index}";
+}
+
+internal sealed class StructType(TypeDefinition definition, IReadOnlyList<AvaType> arguments) : AggregateType, IDeclaredType
+{
+    private IReadOnlyList<FieldDeclaration>? declarations;
+
+    public TypeDefinition Definition => definition;
+    public IReadOnlyList<AvaType> Arguments => arguments;
+    public override IReadOnlyList<FieldDeclaration> Declarations => declarations ??= this.SubstituteFields().ToArray();
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        arguments.Count == 0 ? this : new StructType(definition, RewriteAll(arguments, replace));
+
+    public override bool Equals(AvaType? other) => this.IsSame(other);
+    public override int GetHashCode() => this.Hash();
+    public override string ToString() => this.Describe();
+}
+
+/// <summary>A reference to an object of any class, or to a boxed struct, that implements the interface.</summary>
+internal sealed class InterfaceType(TypeDefinition definition, IReadOnlyList<AvaType> arguments) : AvaType, IDeclaredType
+{
+    public TypeDefinition Definition => definition;
+    public IReadOnlyList<AvaType> Arguments => arguments;
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => true;
+    public override bool IsReference => true;
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        arguments.Count == 0 ? this : new InterfaceType(definition, RewriteAll(arguments, replace));
+
+    public override bool Equals(AvaType? other) => this.IsSame(other);
+    public override int GetHashCode() => this.Hash();
+    public override string ToString() => this.Describe();
+}
+
+/// <summary>Immutable UTF-8 text, compared by value. The object is laid out like a byte array.</summary>
+internal sealed class StringType : AvaType
+{
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0, MayBeString: true)];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => true;
+    public override bool IsSendable => true;
+    public override bool IsReference => true;
+    public override bool Equals(AvaType? other) => other is StringType;
+    public override int GetHashCode() => 7;
+    public override string ToString() => "string";
+}
+
+internal enum VariantCase
+{
+    None,
+    Some,
+    Ok,
+    Err,
+}
+
+/// <summary>
+/// Option&lt;T&gt; or Result&lt;T, E&gt;: a tag, then room for each payload. A payload that is not in use is
+/// zero, so comparing every field compares the values.
+/// </summary>
+internal sealed class VariantType : AggregateType
+{
+    private VariantType(string name, IReadOnlyList<AvaType> arguments)
+    {
+        Name = name;
+        Arguments = arguments;
+        Declarations =
+        [
+            new FieldDeclaration("tag", Bool),
+            .. arguments.Select((argument, index) => new FieldDeclaration($"payload{index}", argument)),
+        ];
+    }
+
+    public static VariantType Option(AvaType value) => new("Option", [value]);
+    public static VariantType Result(AvaType value, AvaType error) => new("Result", [value, error]);
+
+    public string Name { get; }
+    public IReadOnlyList<AvaType> Arguments { get; }
+    public bool IsOption => Name == "Option";
+    public override IReadOnlyList<FieldDeclaration> Declarations { get; }
+
+    // The zero Option is None, whose payload is never read. Neither case of Result is a natural zero.
+    public override bool HasZeroValue => IsOption;
+
+    public bool HasCase(VariantCase variantCase) => IsOption == variantCase is VariantCase.None or VariantCase.Some;
+
+    /// <summary>The field that holds the case's payload, or null for None.</summary>
+    public Field? PayloadOf(VariantCase variantCase) => variantCase switch
+    {
+        VariantCase.None => null,
+        VariantCase.Err => Fields[2],
+        _ => Fields[1],
+    };
+
+    /// <summary>The value of the tag, chosen so that zero means None and Ok.</summary>
+    public static bool TagOf(VariantCase variantCase) => variantCase is VariantCase.Some or VariantCase.Err;
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        new VariantType(Name, RewriteAll(Arguments, replace));
+
+    public override bool Equals(AvaType? other) =>
+        other is VariantType variant && variant.Name == Name && variant.Arguments.SequenceEqual(Arguments);
+
+    public override int GetHashCode() => Arguments.Aggregate(Name.GetHashCode(StringComparison.Ordinal), HashCode.Combine);
+    public override string ToString() => $"{Name}<{string.Join(", ", Arguments)}>";
+}
+
+/// <summary>
+/// The type of None, Ok(x), or Err(x) on its own, which does not say everything about the Option or
+/// Result it belongs to. It converts to any that fits.
+/// </summary>
+internal sealed class UnresolvedVariantType(VariantCase variantCase, AvaType? payload) : AvaType
+{
+    public override int Size => 1;
+    public override int Alignment => 1;
+    public override IReadOnlyList<Leaf> Leaves => [];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => false;
+    public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
+    public override int GetHashCode() => variantCase.GetHashCode();
+    public override string ToString() => payload is null ? $"{variantCase}" : $"{variantCase}({payload})";
 }
 
 internal sealed class TupleType(IReadOnlyList<AvaType> elements) : AggregateType
@@ -251,6 +541,8 @@ internal sealed class TupleType(IReadOnlyList<AvaType> elements) : AggregateType
 
     public override IReadOnlyList<FieldDeclaration> Declarations { get; } = [.. elements.Select((element, index) => new FieldDeclaration($"Item{index + 1}", element))];
 
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new TupleType(RewriteAll(elements, replace));
+
     public override bool Equals(AvaType? other) => other is TupleType tuple && tuple.Elements.SequenceEqual(elements);
 
     public override int GetHashCode() => elements.Aggregate(3, HashCode.Combine);
@@ -258,44 +550,71 @@ internal sealed class TupleType(IReadOnlyList<AvaType> elements) : AggregateType
     public override string ToString() => $"({string.Join(", ", elements)})";
 }
 
-/// <summary>A managed reference to an object whose fields follow its header.</summary>
-internal sealed class ClassType(string name) : AvaType, IDeclaredType
+/// <summary>A type whose objects have fields after their header.</summary>
+internal abstract class ObjectType : AvaType, IFieldContainer
 {
     // Must match struct ava_object in runtime.c.
     public const int FieldsOffset = 16;
 
-    private readonly List<FieldDeclaration> declarations = new();
     private FieldLayout? layout;
 
+    protected abstract IEnumerable<FieldDeclaration> FieldDeclarations { get; }
+
     /// <summary>The layout of the object, with offsets relative to <see cref="FieldsOffset"/>.</summary>
-    public FieldLayout ObjectLayout => layout ??= new FieldLayout(declarations);
+    public FieldLayout ObjectLayout => layout ??= new FieldLayout(FieldDeclarations);
+
+    public IReadOnlyList<Field> Fields => ObjectLayout.Fields;
 
     /// <summary>The size of an object with its header, rounded up to keep objects aligned.</summary>
     public int ObjectSize => (FieldsOffset + ObjectLayout.Size + 7) & ~7;
 
-    public IReadOnlyList<Field> Fields => ObjectLayout.Fields;
     public override int Size => 8;
     public override int Alignment => 8;
     public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
     public override bool HasZeroValue => false;
     public override bool IsEquatable => true;
-
-    public void AddField(FieldDeclaration field) => declarations.Add(field);
-
-    public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
-    public override int GetHashCode() => name.GetHashCode(StringComparison.Ordinal);
-    public override string ToString() => name;
+    public override bool IsReference => true;
 }
 
-/// <summary>A class or array reference that may be null (D10).</summary>
+internal sealed class ClassType(TypeDefinition definition, IReadOnlyList<AvaType> arguments)
+    : ObjectType, IDeclaredType
+{
+    public TypeDefinition Definition => definition;
+    public IReadOnlyList<AvaType> Arguments => arguments;
+    protected override IEnumerable<FieldDeclaration> FieldDeclarations => this.SubstituteFields();
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        arguments.Count == 0 ? this : new ClassType(definition, RewriteAll(arguments, replace));
+
+    public override bool Equals(AvaType? other) => this.IsSame(other);
+    public override int GetHashCode() => this.Hash();
+    public override string ToString() => this.Describe();
+}
+
+/// <summary>An object that holds a struct, made when the struct is converted to an interface (D73).</summary>
+internal sealed class BoxType(AvaType valueType) : ObjectType
+{
+    public AvaType ValueType => valueType;
+    public Field ValueField => ObjectLayout.Fields[0];
+    protected override IEnumerable<FieldDeclaration> FieldDeclarations => [new FieldDeclaration("value", valueType)];
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new BoxType(valueType.Rewrite(replace));
+    public override bool Equals(AvaType? other) => other is BoxType box && box.ValueType == valueType;
+    public override int GetHashCode() => HashCode.Combine(8, valueType);
+    public override string ToString() => $"box of {valueType}";
+}
+
+/// <summary>A reference that may be null (D10).</summary>
 internal sealed class NullableType(AvaType element) : AvaType
 {
     public AvaType Element => element;
     public override int Size => 8;
     public override int Alignment => 8;
-    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
+    public override IReadOnlyList<Leaf> Leaves => element.Leaves;
     public override bool HasZeroValue => true;
     public override bool IsEquatable => true;
+    public override bool IsSendable => element.IsSendable;
+    public override bool IsReference => true;
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new NullableType(element.Rewrite(replace));
     public override bool Equals(AvaType? other) => other is NullableType nullable && nullable.Element == element;
     public override int GetHashCode() => HashCode.Combine(4, element);
     public override string ToString() => $"{element}?";

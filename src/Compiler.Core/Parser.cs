@@ -22,11 +22,23 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         // Every top-level type is visible throughout the package, which is one file for now (D81).
         if (!Match(TokenKind.Public))
             Match(TokenKind.Internal);
-        var isClass = Match(TokenKind.Class);
-        if (!isClass)
-            Expect(TokenKind.Struct, "Expected 'class' or 'struct'.");
-        var name = Expect(TokenKind.Identifier, $"Expected a {(isClass ? "class" : "struct")} name.");
-        var primaryParameters = Match(TokenKind.LeftParen) ? ParseParameters() : null;
+        var kind = Current.Kind switch
+        {
+            TokenKind.Class => DeclarationKind.Class,
+            TokenKind.Struct => DeclarationKind.Struct,
+            TokenKind.Interface => DeclarationKind.Interface,
+            _ => throw new CompilationException("Expected 'class', 'struct', or 'interface'.", Current.Position),
+        };
+        var keyword = tokens[position++].Text;
+        var name = Expect(TokenKind.Identifier, $"Expected {(kind == DeclarationKind.Interface ? "an" : "a")} {keyword} name.");
+        var parameterNames = ParseTypeParameterNames();
+        var primaryParameters = kind != DeclarationKind.Interface && Match(TokenKind.LeftParen) ? ParseParameters() : null;
+        var interfaces = new List<TypeSyntax>();
+        if (Match(TokenKind.Colon))
+        {
+            do interfaces.Add(ParseType("Expected an interface.")); while (Match(TokenKind.Comma));
+        }
+        var typeParameters = ParseTypeParameterConstraints(parameterNames);
         Expect(TokenKind.LeftBrace, "Expected '{'.");
 
         var fields = new List<FieldSyntax>();
@@ -36,11 +48,88 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         {
             if (Current.Kind == TokenKind.End)
                 throw new CompilationException("Expected '}' after the type's members.", Current.Position);
-            ParseMember(name.Text, fields, constructors, functions);
+            if (kind == DeclarationKind.Interface)
+                functions.Add(ParseInterfaceMethod());
+            else
+                ParseMember(name.Text, fields, constructors, functions);
         }
         return new TypeDeclarationSyntax(
-            name.Text, isClass, primaryParameters, fields, constructors, functions, name.Position);
+            name.Text,
+            kind,
+            typeParameters,
+            primaryParameters,
+            interfaces,
+            fields,
+            constructors,
+            functions,
+            name.Position);
     }
+
+    private IReadOnlyList<Token> ParseTypeParameterNames()
+    {
+        var names = new List<Token>();
+        if (Match(TokenKind.Less))
+        {
+            do names.Add(Expect(TokenKind.Identifier, "Expected a type parameter name.")); while (Match(TokenKind.Comma));
+            Expect(TokenKind.Greater, "Expected '>'.");
+        }
+        return names;
+    }
+
+    /// <summary>Parses clauses such as <c>where T : IShape, equatable</c>.</summary>
+    private IReadOnlyList<TypeParameterSyntax> ParseTypeParameterConstraints(IReadOnlyList<Token> names)
+    {
+        var parameters = names
+            .Select(name => new TypeParameterSyntax(name.Text, [], IsEquatable: false, IsSendable: false, name.Position))
+            .ToArray();
+        var constrained = new HashSet<string>(StringComparer.Ordinal);
+        while (Current is { Kind: TokenKind.Identifier, Text: "where" })
+        {
+            position++;
+            var name = Expect(TokenKind.Identifier, "Expected a type parameter name after 'where'.");
+            var index = Array.FindIndex(parameters, parameter => parameter.Name == name.Text);
+            if (index < 0)
+                throw new CompilationException($"There is no type parameter '{name.Text}' here.", name.Position);
+            if (!constrained.Add(name.Text))
+                throw new CompilationException($"Type parameter '{name.Text}' already has a 'where' clause.", name.Position);
+            Expect(TokenKind.Colon, "Expected ':' after the type parameter.");
+            var constraints = new List<TypeSyntax>();
+            var isEquatable = false;
+            var isSendable = false;
+            do
+            {
+                if (Current is { Kind: TokenKind.Identifier, Text: "equatable" or "sendable" } requirement)
+                {
+                    position++;
+                    isEquatable |= requirement.Text == "equatable";
+                    isSendable |= requirement.Text == "sendable";
+                    continue;
+                }
+                constraints.Add(ParseType("Expected an interface, 'equatable', or 'sendable'."));
+            } while (Match(TokenKind.Comma));
+            parameters[index] = parameters[index] with
+            {
+                Constraints = constraints,
+                IsEquatable = isEquatable,
+                IsSendable = isSendable,
+            };
+        }
+        return parameters;
+    }
+
+    private FunctionSyntax ParseInterfaceMethod()
+    {
+        var type = ParseReturnType("Expected an interface method or '}'.");
+        var name = Expect(TokenKind.Identifier, "Expected a method name.");
+        Expect(TokenKind.LeftParen, "Expected '(' after the method name.");
+        var parameters = ParseParameters();
+        Expect(TokenKind.Semicolon, "Expected ';' after the interface method.");
+        return new FunctionSyntax(name.Text, [], type, parameters, [], IsStatic: false, IsPrivate: false, name.Position);
+    }
+
+    private TypeSyntax ParseReturnType(string message) => Current.Kind == TokenKind.Void
+        ? new KeywordTypeSyntax(AvaType.Unit, tokens[position++].Position)
+        : ParseType(message);
 
     private void ParseMember(
         string typeName,
@@ -60,24 +149,25 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             return;
         }
 
-        var type = Current.Kind == TokenKind.Void
-            ? new KeywordTypeSyntax(AvaType.Unit, tokens[position++].Position)
-            : ParseType("Expected a member type or '}'.");
+        var isVoid = Current.Kind == TokenKind.Void;
+        var type = ParseReturnType("Expected a member type or '}'.");
         var name = Expect(TokenKind.Identifier, "Expected a member name.");
-        if (!isReadonly && Match(TokenKind.LeftParen))
+        if (!isReadonly && Current.Kind is TokenKind.LeftParen or TokenKind.Less)
         {
+            var typeParameterNames = ParseTypeParameterNames();
+            Expect(TokenKind.LeftParen, "Expected '(' after the type parameters.");
             var parameters = ParseParameters();
-            functions.Add(new FunctionSyntax(name.Text, type, parameters, ParseBlock(), isStatic, isPrivate, name.Position));
+            var typeParameters = ParseTypeParameterConstraints(typeParameterNames);
+            functions.Add(new FunctionSyntax(
+                name.Text, typeParameters, type, parameters, ParseBlock(), isStatic, isPrivate, name.Position));
             return;
         }
 
-        if (isStatic)
-            throw new CompilationException("Static fields are not supported in this slice.", name.Position);
-        if (type is KeywordTypeSyntax keyword && keyword.Type == AvaType.Unit)
+        if (isVoid)
             throw new CompilationException("A field cannot have type 'void'.", type.Position);
         var initializer = Match(TokenKind.Assign) ? ParseExpression() : null;
         Expect(TokenKind.Semicolon, "Expected ';' after field.");
-        fields.Add(new FieldSyntax(name.Text, type, initializer, isPrivate, isReadonly, name.Position));
+        fields.Add(new FieldSyntax(name.Text, type, initializer, isStatic, isPrivate, isReadonly, name.Position));
     }
 
     private ConstructorSyntax ParseConstructor(bool isPrivate)
@@ -183,7 +273,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             return new AssignmentStatement(expression, value, expression.Position);
         }
         Expect(TokenKind.Semicolon, "Expected ';' after expression.");
-        if (expression is not CallExpression and not MethodCallExpression and not NewObjectExpression and not PanicExpression)
+        if (expression is not CallExpression and not MethodCallExpression and not NewObjectExpression
+            and not PropagateExpression and not PanicExpression)
             throw new CompilationException("Only function calls and panic expressions can be used as statements.", expression.Position);
         return new ExpressionStatement(expression, expression.Position);
     }
@@ -327,15 +418,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
         if (Match(TokenKind.Identifier))
         {
-            if (token.Text != "Slice" || !Match(TokenKind.Less))
-                return new NamedTypeSyntax(token.Text, token.Position);
-            return TryParseType() is { } element && Match(TokenKind.Greater)
-                ? new SliceTypeSyntax(element, token.Position)
-                : null;
+            var arguments = Current.Kind == TokenKind.Less ? TryParseTypeArguments() : [];
+            return arguments is null ? null : new NamedTypeSyntax(token.Text, arguments, token.Position);
         }
 
         if (!Match(TokenKind.LeftParen))
             return null;
+        if (Match(TokenKind.RightParen))
+            return new KeywordTypeSyntax(AvaType.Unit, token.Position);
         var elements = new List<TypeSyntax>();
         do
         {
@@ -346,6 +436,81 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         return elements.Count >= 2 && Match(TokenKind.RightParen)
             ? new TupleTypeSyntax(elements, token.Position)
             : null;
+    }
+
+    /// <summary>Returns null if this is not a type argument list; the position is then unspecified.</summary>
+    private IReadOnlyList<TypeSyntax>? TryParseTypeArguments()
+    {
+        position++;
+        var arguments = new List<TypeSyntax>();
+        do
+        {
+            if (TryParseType() is not { } argument)
+                return null;
+            arguments.Add(argument);
+        } while (Match(TokenKind.Comma));
+        return Match(TokenKind.Greater) ? arguments : null;
+    }
+
+    private static VariantCase? CaseNamed(string name) => name switch
+    {
+        "None" => VariantCase.None,
+        "Some" => VariantCase.Some,
+        "Ok" => VariantCase.Ok,
+        "Err" => VariantCase.Err,
+        _ => null,
+    };
+
+    /// <summary>Parses what may follow 'is', or appear inside Some(...) and the like.</summary>
+    private PatternSyntax ParsePattern()
+    {
+        var token = Current;
+        if (token.Kind == TokenKind.Identifier && CaseNamed(token.Text) is { } variantCase)
+        {
+            position++;
+            PatternSyntax? payload = null;
+            if (variantCase != VariantCase.None)
+            {
+                Expect(TokenKind.LeftParen, $"Expected '(' after '{token.Text}'.");
+                payload = Current.Kind == TokenKind.RightParen
+                    ? new TypePatternSyntax(new KeywordTypeSyntax(AvaType.Unit, Current.Position), Current.Position)
+                    : ParsePattern();
+                Expect(TokenKind.RightParen, "Expected ')' after the pattern.");
+            }
+            return new CasePatternSyntax(variantCase, payload, token.Position);
+        }
+
+        if (Match(TokenKind.Var))
+        {
+            var name = Expect(TokenKind.Identifier, "Expected a variable name after 'var'.");
+            return new NamePatternSyntax(new VarTypeSyntax(token.Position), name.Text, name.Position);
+        }
+        if (token is { Kind: TokenKind.Identifier, Text: "_" })
+        {
+            position++;
+            return new NamePatternSyntax(new VarTypeSyntax(token.Position), token.Text, token.Position);
+        }
+
+        // A tuple type is only told apart from a pattern for its elements by what follows it.
+        var start = position;
+        if (token.Kind == TokenKind.LeftParen &&
+            (TryParseType() is not { } tupleType || (tupleType is TupleTypeSyntax && Current.Kind != TokenKind.Identifier)))
+        {
+            position = start + 1;
+            var elements = new List<PatternSyntax>();
+            do elements.Add(ParsePattern()); while (Match(TokenKind.Comma));
+            Expect(TokenKind.RightParen, "Expected ')' after the pattern.");
+            if (elements.Count < 2)
+                throw new CompilationException("A tuple pattern needs at least two elements.", token.Position);
+            return new TuplePatternSyntax(elements, token.Position);
+        }
+
+        position = start;
+        var type = ParseType("Expected a type or pattern.");
+        if (Current.Kind != TokenKind.Identifier)
+            return new TypePatternSyntax(type, type.Position);
+        var variable = tokens[position++];
+        return new NamePatternSyntax(type, variable.Text, variable.Position);
     }
 
     private static AvaType? KeywordType(TokenKind kind) => kind switch
@@ -404,10 +569,15 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     private ExpressionSyntax ParseRelational()
     {
         var left = ParseAdditive();
-        while (Current.Kind is TokenKind.Less or TokenKind.LessEqual or TokenKind.Greater or TokenKind.GreaterEqual)
+        while (Current.Kind is TokenKind.Less or TokenKind.LessEqual or TokenKind.Greater or TokenKind.GreaterEqual or TokenKind.Is)
         {
             var token = Current;
             position++;
+            if (token.Kind == TokenKind.Is)
+            {
+                left = new IsExpression(left, ParsePattern(), token.Position);
+                continue;
+            }
             var operation = token.Kind switch
             {
                 TokenKind.Less => BinaryOperator.Less,
@@ -455,13 +625,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
     private ExpressionSyntax ParseUnary()
     {
-        if (Current.Kind == TokenKind.LeftParen &&
-            KeywordType(Next.Kind) is { IsNumeric: true } target &&
-            Second.Kind == TokenKind.RightParen)
+        if (Current.Kind == TokenKind.LeftParen)
         {
             var start = Current.Position;
-            position += 3;
-            return new CastExpression(target, ParseUnary(), start);
+            if (TryParseCastType() is { } target)
+                return new CastExpression(target, ParseUnary(), start);
         }
 
         if (Current.Kind is TokenKind.Minus or TokenKind.Bang)
@@ -474,6 +642,24 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         return ParsePostfix();
     }
 
+    /// <summary>
+    /// Returns the type of a cast, or null, consuming nothing. A name in parentheses could also be
+    /// a value, so as in C# it is a cast only if something that cannot follow a value comes next.
+    /// </summary>
+    private TypeSyntax? TryParseCastType()
+    {
+        var start = position++;
+        if (TryParseType() is { } type && Match(TokenKind.RightParen))
+        {
+            var isNumeric = type is KeywordTypeSyntax { Type.IsNumeric: true };
+            if (isNumeric || (type is NamedTypeSyntax && Current.Kind is TokenKind.Identifier or TokenKind.This
+                    or TokenKind.New or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer))
+                return type;
+        }
+        position = start;
+        return null;
+    }
+
     private ExpressionSyntax ParsePostfix()
     {
         var expression = ParsePrimary();
@@ -483,9 +669,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             if (Match(TokenKind.Dot))
             {
                 var name = Expect(TokenKind.Identifier, "Expected a member name.");
+                var typeArguments = TryParseTypeArgumentsBefore(TokenKind.LeftParen);
                 expression = Match(TokenKind.LeftParen)
-                    ? new MethodCallExpression(expression, name.Text, ParseArguments(), name.Position)
+                    ? new MethodCallExpression(expression, name.Text, typeArguments, ParseArguments(), name.Position)
                     : new MemberExpression(expression, name.Text, name.Position);
+            }
+            else if (Match(TokenKind.Question))
+            {
+                expression = new PropagateExpression(expression, token.Position);
             }
             else if (Match(TokenKind.LeftBracket))
             {
@@ -506,6 +697,19 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
                 return expression;
             }
         }
+    }
+
+    /// <summary>
+    /// Parses type arguments if the given token follows them. Otherwise the '&lt;' is a comparison,
+    /// and this consumes nothing.
+    /// </summary>
+    private IReadOnlyList<TypeSyntax> TryParseTypeArgumentsBefore(TokenKind following)
+    {
+        var start = position;
+        if (Current.Kind == TokenKind.Less && TryParseTypeArguments() is { } arguments && Current.Kind == following)
+            return arguments;
+        position = start;
+        return [];
     }
 
     private IReadOnlyList<ExpressionSyntax> ParseArguments()
@@ -599,14 +803,22 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
         if (Match(TokenKind.Identifier))
         {
-            if (!Match(TokenKind.LeftParen))
-                return new NameExpression(token.Text, token.Position);
-
-            return new CallExpression(token.Text, ParseArguments(), token.Position);
+            var typeArguments = TryParseTypeArgumentsBefore(TokenKind.LeftParen);
+            if (Match(TokenKind.LeftParen))
+                return new CallExpression(token.Text, typeArguments, ParseArguments(), token.Position);
+            typeArguments = TryParseTypeArgumentsBefore(TokenKind.Dot);
+            return typeArguments.Count == 0
+                ? new NameExpression(token.Text, token.Position)
+                : new TypeExpression(new NamedTypeSyntax(token.Text, typeArguments, token.Position), token.Position);
         }
+
+        if (Match(TokenKind.String))
+            return new StringExpression(token.Text, token.Position);
 
         if (Match(TokenKind.LeftParen))
         {
+            if (Match(TokenKind.RightParen))
+                return new UnitExpression(token.Position);
             var expression = ParseExpression();
             if (Current.Kind == TokenKind.Comma)
             {

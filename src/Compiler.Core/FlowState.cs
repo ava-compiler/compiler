@@ -3,6 +3,18 @@ namespace Ava.Compiler;
 /// <summary>Names a local, or a readonly field reached from a local through readonly fields only.</summary>
 internal readonly record struct StablePath(int VariableId, string Fields);
 
+/// <summary>What a condition proves when it has a certain result.</summary>
+internal sealed record FlowFacts(IReadOnlyCollection<StablePath> NonNull, IReadOnlyCollection<VariableSymbol> Assigned)
+{
+    public static readonly FlowFacts Nothing = new([], []);
+
+    public FlowFacts And(FlowFacts other) =>
+        new(NonNull.Union(other.NonNull).ToArray(), Assigned.Union(other.Assigned).ToArray());
+
+    public FlowFacts Or(FlowFacts other) =>
+        new(NonNull.Intersect(other.NonNull).ToArray(), Assigned.Intersect(other.Assigned).ToArray());
+}
+
 /// <summary>What is known at one point in a function.</summary>
 internal sealed class FlowState
 {
@@ -26,6 +38,13 @@ internal sealed class FlowState
     public bool IsNonNull(StablePath path) => nonNull.Contains(path);
 
     public void AddNonNull(IEnumerable<StablePath> paths) => nonNull.UnionWith(paths);
+
+    public void Add(FlowFacts facts)
+    {
+        AddNonNull(facts.NonNull);
+        foreach (var variable in facts.Assigned)
+            Assign(variable.Id, 0, variable.Type);
+    }
 
     /// <summary>Drops null facts about a local, and everything reached from it, when it is reassigned.</summary>
     public void ForgetNullState(int variableId) => nonNull.RemoveWhere(path => path.VariableId == variableId);

@@ -5,35 +5,38 @@ internal static class Binder
     public static HirProgram Bind(SourceFile source)
     {
         var symbols = new ProgramSymbols(source);
-        var entryPoint = FindEntryPoint(symbols);
-        var functions = new List<HirFunction>();
-        HirFunction? boundEntryPoint = null;
+        var functions = new Dictionary<CallableSymbol, HirFunction>();
+        var main = FindMain(symbols);
         var chains = new Dictionary<ConstructorSymbol, ConstructorSymbol>();
-        foreach (var type in symbols.Members)
+        foreach (var type in symbols.Members.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
         {
             foreach (var constructor in type.Constructors)
             {
-                var binder = new FunctionBinder(symbols, type);
-                functions.Add(binder.BindConstructor(constructor));
+                var binder = new FunctionBinder(symbols, type, constructor);
+                functions.Add(constructor, binder.BindConstructor(constructor));
                 if (binder.ChainedConstructor is not null)
                     chains.Add(constructor, binder.ChainedConstructor);
             }
             foreach (var function in type.Functions.Values)
-            {
-                var bound = new FunctionBinder(symbols, type).BindFunction(function);
-                functions.Add(bound);
-                if (function == entryPoint)
-                    boundEntryPoint = bound;
-            }
+                functions.Add(function, new FunctionBinder(symbols, type, function).BindFunction(function));
+            foreach (var initializer in type.StaticInitializers)
+                functions.Add(initializer, new FunctionBinder(symbols, type, initializer).BindStaticInitializer(initializer));
         }
         CheckChains(chains);
-        return new HirProgram(functions, boundEntryPoint!);
+        CallableSymbol entryPoint = main;
+        if (main.ReturnType is VariantType resultType)
+        {
+            var wrapper = WrapMain(symbols, main, resultType);
+            functions.Add(wrapper.Symbol, wrapper);
+            entryPoint = wrapper.Symbol;
+        }
+        return new HirProgram(symbols, functions, entryPoint);
     }
 
-    private static FunctionSymbol FindEntryPoint(ProgramSymbols symbols)
+    private static FunctionSymbol FindMain(ProgramSymbols symbols)
     {
         var candidates = symbols.Members
-            .Where(type => type.Syntax.IsClass)
+            .Where(type => type.Definition.Syntax.Kind == DeclarationKind.Class)
             .Select(type => type.Functions.GetValueOrDefault("Main"))
             .OfType<FunctionSymbol>()
             .Where(function => function.Syntax.IsStatic)
@@ -41,14 +44,56 @@ internal static class Binder
         if (candidates.Length == 0)
             throw new CompilationException("Program must contain 'static int Main()' or 'static void Main()'.", 0);
         if (candidates.Length > 1)
-            throw new CompilationException("Program must contain only one static Main.", candidates[1].Syntax.Position);
+            throw new CompilationException("Program must contain only one static Main.", candidates[1].Position);
         var main = candidates[0];
-        if (main.ParameterTypes.Count != 0 || (main.ReturnType != AvaType.Int && main.ReturnType != AvaType.Unit))
+        var isResult = main.ReturnType is VariantType { IsOption: false } result && result.Arguments[0] == AvaType.Unit;
+        if (main.ParameterTypes.Count != 0 || (main.ReturnType != AvaType.Int && main.ReturnType != AvaType.Unit && !isResult))
         {
             throw new CompilationException(
-                "Main must be 'static int Main()' or 'static void Main()' with no parameters.", main.Syntax.Position);
+                "Main must return 'int', 'void', or 'Result<(), E>', and have no parameters.", main.Position);
         }
+        if (main.AllParameters.Count != 0)
+            throw new CompilationException("Main and the class that contains it cannot be generic.", main.Position);
         return main;
+    }
+
+    /// <summary>Main's Ok(()) exits with 0; Err(e) prints e's message and exits with 1 (D64).</summary>
+    private static HirFunction WrapMain(ProgramSymbols symbols, FunctionSymbol main, VariantType resultType)
+    {
+        var errorInterface = new InterfaceType(symbols.Types.Find(Prelude.ErrorInterface)!, []);
+        var errorType = resultType.Arguments[1];
+        if (!errorType.FindInterfaces().Contains(errorInterface))
+        {
+            throw new CompilationException(
+                $"Main's error type '{errorType}' must implement '{errorInterface}', so that it can be printed.", main.Position);
+        }
+        var error = new VariableSymbol(0, "error", errorType);
+        var message = symbols.Find(errorInterface)!.Functions.Values.Single();
+        var isError = new HirIs(
+            new HirCall(new MethodReference(main, []), [], [], resultType),
+            new HirCasePattern(resultType, VariantCase.Err, new HirAnyPattern(error)));
+
+        // A class is called through its interface, and a struct directly.
+        HirExpression text = errorType is ClassType
+            ? new HirCall(symbols.FindImplementation(errorType, message), [new HirVariable(error)], [errorType], AvaType.String)
+            : new HirInterfaceCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
+        var position = main.Position;
+        return new HirFunction(
+            new ResultMainSymbol(main),
+            AvaType.Int,
+            [],
+            [
+                new HirIf(
+                    isError,
+                    [
+                        new HirExpressionStatement(new HirRuntimeCall("ava_print_error", [text], AvaType.Unit), position),
+                        new HirReturn(new HirLiteral(1, ScalarType.Int), position),
+                    ],
+                    [],
+                    position),
+                new HirReturn(new HirLiteral(0, ScalarType.Int), position),
+            ],
+            position);
     }
 
     private static void CheckChains(Dictionary<ConstructorSymbol, ConstructorSymbol> chains)

@@ -71,7 +71,8 @@ internal sealed class GcMetadata
     {
         var (size, isArray, leaves, start) = type switch
         {
-            ClassType classType => (classType.ObjectSize, 0, classType.ObjectLayout.Leaves, ClassType.FieldsOffset),
+            ObjectType objectType => (objectType.ObjectSize, 0, objectType.ObjectLayout.Leaves, ObjectType.FieldsOffset),
+            StringType => (1, 1, [], 0),
             ArrayType array => (array.Element.Size, 1, array.Element.Leaves, 0),
             _ => throw new InvalidOperationException($"Values of type '{type}' are not objects."),
         };

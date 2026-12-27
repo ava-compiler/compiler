@@ -17,6 +17,12 @@ struct ava_object {
 _Static_assert(offsetof(struct ava_object, length) == 12, "array length offset");
 _Static_assert(offsetof(struct ava_object, contents) == 16, "object contents offset");
 
+/* The part of the header that holds the type index. */
+#define TYPE_MASK (((uint64_t)1 << 20) - 1)
+
+/* Smaller indexes stand for gaps in the heap. The compiler gives strings this one. */
+enum { STRING_TYPE = 3 };
+
 __attribute__((noreturn)) void ava_fatal(const char *message);
 
 #endif

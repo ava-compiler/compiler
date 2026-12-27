@@ -7,23 +7,39 @@ internal sealed record KeywordTypeSyntax(AvaType Type, int Position) : TypeSynta
 
 internal sealed record VarTypeSyntax(int Position) : TypeSyntax(Position);
 
-internal sealed record NamedTypeSyntax(string Name, int Position) : TypeSyntax(Position);
+internal sealed record NamedTypeSyntax(string Name, IReadOnlyList<TypeSyntax> Arguments, int Position)
+    : TypeSyntax(Position);
 
 internal sealed record ArrayTypeSyntax(TypeSyntax Element, int Position) : TypeSyntax(Position);
 
 internal sealed record NullableTypeSyntax(TypeSyntax Element, int Position) : TypeSyntax(Position);
 
-internal sealed record SliceTypeSyntax(TypeSyntax Element, int Position) : TypeSyntax(Position);
-
 internal sealed record TupleTypeSyntax(IReadOnlyList<TypeSyntax> Elements, int Position) : TypeSyntax(Position);
 
 internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types);
 
+internal enum DeclarationKind
+{
+    Class,
+    Struct,
+    Interface,
+}
+
+/// <param name="Constraints">The interfaces that arguments must implement.</param>
+internal sealed record TypeParameterSyntax(
+    string Name,
+    IReadOnlyList<TypeSyntax> Constraints,
+    bool IsEquatable,
+    bool IsSendable,
+    int Position);
+
 /// <param name="PrimaryParameters">The parameters after the type name, or null if there are none.</param>
 internal sealed record TypeDeclarationSyntax(
     string Name,
-    bool IsClass,
+    DeclarationKind Kind,
+    IReadOnlyList<TypeParameterSyntax> TypeParameters,
     IReadOnlyList<ParameterSyntax>? PrimaryParameters,
+    IReadOnlyList<TypeSyntax> Interfaces,
     IReadOnlyList<FieldSyntax> Fields,
     IReadOnlyList<ConstructorSyntax> Constructors,
     IReadOnlyList<FunctionSyntax> Functions,
@@ -33,6 +49,7 @@ internal sealed record FieldSyntax(
     string Name,
     TypeSyntax Type,
     ExpressionSyntax? Initializer,
+    bool IsStatic,
     bool IsPrivate,
     bool IsReadonly,
     int Position);
@@ -47,8 +64,10 @@ internal sealed record ConstructorSyntax(
 
 internal sealed record ParameterSyntax(string Name, TypeSyntax Type, int Position);
 
+/// <param name="Body">Empty for an interface method.</param>
 internal sealed record FunctionSyntax(
     string Name,
+    IReadOnlyList<TypeParameterSyntax> TypeParameters,
     TypeSyntax ReturnType,
     IReadOnlyList<ParameterSyntax> Parameters,
     IReadOnlyList<StatementSyntax> Body,
@@ -76,6 +95,12 @@ internal abstract record PatternSyntax(int Position);
 internal sealed record NamePatternSyntax(TypeSyntax Type, string Name, int Position) : PatternSyntax(Position);
 
 internal sealed record TuplePatternSyntax(IReadOnlyList<PatternSyntax> Elements, int Position) : PatternSyntax(Position);
+
+/// <summary>Matches any value of the type, without naming it.</summary>
+internal sealed record TypePatternSyntax(TypeSyntax Type, int Position) : PatternSyntax(Position);
+
+/// <summary><c>None</c>, <c>Some(p)</c>, <c>Ok(p)</c>, or <c>Err(p)</c>.</summary>
+internal sealed record CasePatternSyntax(VariantCase Case, PatternSyntax? Payload, int Position) : PatternSyntax(Position);
 
 /// <summary>Assigns to a variable, field, or element, or to several through a tuple expression.</summary>
 internal sealed record AssignmentStatement(ExpressionSyntax Target, ExpressionSyntax Value, int Position)
@@ -107,6 +132,20 @@ internal sealed record PanicExpression(int Position) : ExpressionSyntax(Position
 
 internal sealed record LiteralExpression(ulong Value, ScalarType Type, int Position) : ExpressionSyntax(Position);
 
+internal sealed record StringExpression(string Text, int Position) : ExpressionSyntax(Position);
+
+/// <summary><c>()</c>, the only value of the unit type.</summary>
+internal sealed record UnitExpression(int Position) : ExpressionSyntax(Position);
+
+/// <summary>A generic type before a dot, as in <c>List&lt;int&gt;.Create()</c>.</summary>
+internal sealed record TypeExpression(NamedTypeSyntax Type, int Position) : ExpressionSyntax(Position);
+
+/// <summary><c>operand?</c> unwraps an Option or Result, or returns its failure from the function.</summary>
+internal sealed record PropagateExpression(ExpressionSyntax Operand, int Position) : ExpressionSyntax(Position);
+
+internal sealed record IsExpression(ExpressionSyntax Operand, PatternSyntax Pattern, int Position)
+    : ExpressionSyntax(Position);
+
 internal sealed record NullExpression(int Position) : ExpressionSyntax(Position);
 
 internal sealed record ThisExpression(int Position) : ExpressionSyntax(Position);
@@ -122,6 +161,7 @@ internal sealed record MemberExpression(ExpressionSyntax Target, string Name, in
 internal sealed record MethodCallExpression(
     ExpressionSyntax Target,
     string Name,
+    IReadOnlyList<TypeSyntax> TypeArguments,
     IReadOnlyList<ExpressionSyntax> Arguments,
     int Position) : ExpressionSyntax(Position);
 
@@ -161,7 +201,7 @@ internal enum UnaryOperator
 internal sealed record UnaryExpression(UnaryOperator Operator, ExpressionSyntax Operand, int Position)
     : ExpressionSyntax(Position);
 
-internal sealed record CastExpression(AvaType TargetType, ExpressionSyntax Operand, int Position)
+internal sealed record CastExpression(TypeSyntax TargetType, ExpressionSyntax Operand, int Position)
     : ExpressionSyntax(Position);
 
 internal enum BinaryOperator
@@ -189,5 +229,6 @@ internal sealed record BinaryExpression(
 
 internal sealed record CallExpression(
     string Name,
+    IReadOnlyList<TypeSyntax> TypeArguments,
     IReadOnlyList<ExpressionSyntax> Arguments,
     int Position) : ExpressionSyntax(Position);

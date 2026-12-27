@@ -8,6 +8,8 @@ internal sealed class InstructionSelector
 {
     private static readonly FixedRegister Rax = new(PhysicalRegister.Rax);
     private static readonly FixedRegister Rdx = new(PhysicalRegister.Rdx);
+    // Passes a dictionary, or the address of the function to call. No argument uses it.
+    private static readonly FixedRegister Hidden = new(PhysicalRegister.R10);
     private static readonly Immediate Zero = new(0);
 
     private readonly MirFunction function;
@@ -31,6 +33,8 @@ internal sealed class InstructionSelector
         mirBlocks = function.Blocks.ToDictionary(block => block.Id);
         foreach (var leaf in function.ParameterTypes.SelectMany(type => type.Leaves))
             registers.Add(registers.Count, CreateRegister(leaf.Type));
+        if (function.Dictionary is int dictionary)
+            registers.Add(dictionary, CreateRegister(ScalarType.Long));
         foreach (var block in function.Blocks)
         {
             entryBlocks.Add(block.Id, CreateBlock().Id);
@@ -67,6 +71,9 @@ internal sealed class InstructionSelector
             returnAddress = CreateRegister(ScalarType.Long);
             moves.Add(new MachineMove(returnAddress, new FixedRegister(PhysicalRegister.Rdi), Is64Bit: true));
         }
+
+        if (function.Dictionary is int dictionary)
+            moves.Add(new MachineMove(registers[dictionary], Hidden, Is64Bit: true));
 
         // Everything must leave the argument registers before anything else is computed.
         var unpacking = new List<Action>();
@@ -141,7 +148,8 @@ internal sealed class InstructionSelector
 
     /// <summary>A reference fills its eightbyte, so an eightbyte is either a reference or plain bits.</summary>
     private static ScalarType EightbyteType(AvaType type, int eightbyte) =>
-        type.Leaves.Contains(new Leaf(ScalarType.Reference, eightbyte * 8)) ? ScalarType.Reference : ScalarType.Long;
+        type.Leaves.Any(leaf => leaf.Type == ScalarType.Reference && leaf.Offset == eightbyte * 8)
+            ? ScalarType.Reference : ScalarType.Long;
 
     /// <summary>Builds the register image of a value, one operand per eightbyte, with zeroed padding.</summary>
     private IReadOnlyList<MachineOperand> Pack(AvaType type, IReadOnlyList<int> values)
@@ -378,18 +386,21 @@ internal sealed class InstructionSelector
                 var value = Use(store.Value);
                 Emit(new MachineStore(address, value, store.Type));
                 // The only constant reference is null, which the collector need not find.
-                if (store.Type == ScalarType.Reference && value is not Immediate)
+                if (store.Type == ScalarType.Reference && value is not Immediate && !store.IsStatic)
                     Emit(new MachineWriteBarrier(address));
                 break;
             }
             case MirAllocateObject allocation:
-                Emit(new MachineAllocateObject(allocation.TypeIndex, allocation.Type.ObjectSize));
+                Emit(new MachineAllocateObject(Use(allocation.TypeIndex), allocation.Type.ObjectSize));
                 Emit(new MachineMove(registers[allocation.Destination], Rax, Is64Bit: true));
                 break;
             case MirAllocateArray allocation:
                 Emit(new MachineMove(Rax, Use(allocation.Length), Is64Bit: true));
-                Emit(new MachineAllocateArray(allocation.TypeIndex));
+                Emit(new MachineAllocateArray(Use(allocation.TypeIndex)));
                 Emit(new MachineMove(registers[allocation.Destination], Rax, Is64Bit: true));
+                break;
+            case MirSymbolAddress address:
+                Emit(new MachineSymbolAddress(registers[address.Destination], address.Symbol));
                 break;
             case MirSafepoint:
                 Emit(new MachineSafepoint());
@@ -566,8 +577,10 @@ internal sealed class InstructionSelector
             foreach (var (register, value) in location.Registers.Zip(Pack(argument.Type, argument.Values)))
                 moves.Add(new MachineMove(new FixedRegister(register), value, is64Bit));
         }
+        if (call.Hidden is int hidden)
+            moves.Add(new MachineMove(Hidden, Use(hidden), Is64Bit: true));
         EmitParallelMove(moves);
-        Emit(call.IsRuntimeCall ? new MachineRuntimeCall(call.Symbol) : new MachineCall(call.Symbol));
+        Emit(call.IsRuntimeCall ? new MachineRuntimeCall(call.Symbol!) : new MachineCall(call.Symbol));
 
         var destinations = call.Destinations.Select(value => registers[value]).ToArray();
         if (returnsInMemory)
@@ -640,13 +653,20 @@ internal sealed class InstructionSelector
                         registers.Add(destination, CreateRegister(leaf.Type));
                     foreach (var value in call.Arguments.SelectMany(argument => argument.Values))
                         CountUse(value);
+                    if (call.Hidden is int hidden)
+                        CountUse(hidden);
+                    break;
+                case MirSymbolAddress address:
+                    registers.Add(address.Destination, CreateRegister(address.Type));
                     break;
                 case MirAllocateObject allocation:
                     registers.Add(allocation.Destination, CreateRegister(ScalarType.Reference));
+                    CountUse(allocation.TypeIndex);
                     break;
                 case MirAllocateArray allocation:
                     registers.Add(allocation.Destination, CreateRegister(ScalarType.Reference));
                     CountUse(allocation.Length);
+                    CountUse(allocation.TypeIndex);
                     break;
                 case MirBoundsCheck check:
                     CountUse(check.Index);

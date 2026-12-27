@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.23 — high-level design, project identity, and cross-cutting semantics settled (98 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.25 — high-level design, project identity, and cross-cutting semantics settled (115 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-27
@@ -122,6 +122,23 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D96 | Primary parameter scope | Confirms D43: primary constructor parameters are visible **only in field initializers**, not in methods. | 2026-12-27 |
 | D97 | Constructor overload resolution | **An exact type match wins, then the narrower parameter type.** A call that is still ambiguous is an error. | 2026-12-27 |
 | D98 | Constructor visibility | Declared constructors follow D36: **private unless marked `public` or `internal`**. Primary and implicit constructors are public. | 2026-12-27 |
+| D99 | Heap limit | The old generation may grow to **the machine's memory** by default; `AVA_GC_HEAP_LIMIT` lowers that. | 2026-12-27 |
+| D100 | Nursery and promotion | The nursery is **8 MB** by default. **Every survivor of one minor collection is promoted** to the old generation. | 2026-12-27 |
+| D101 | Collector settings | Compiled programs read **environment variables**: `AVA_GC_HEAP_LIMIT`, `AVA_GC_NURSERY`, `AVA_GC_STATS`, and `AVA_GC_STRESS`. | 2026-12-27 |
+| D102 | Initial strings | A minimal immutable UTF-8 **`string`**: literals, equality, and hashing only. Other operations come later. | 2026-12-27 |
+| D103 | Error-formatting interface | The prelude declares **`IError` with `string Message()`**. `Main` prints `Error: ` and the message to stderr (completing D64). | 2026-12-27 |
+| D104 | Interface implementation | Implementing methods must be **`public`**. There is no explicit form that hides them from the type itself. | 2026-12-27 |
+| D105 | Struct-to-interface conversion | **Requires a cast**, because it allocates a box. Classes convert implicitly. | 2026-12-27 |
+| D106 | Downcasts | **Casts cannot go down** from an interface; `is` is the only way. | 2026-12-27 |
+| D107 | Struct methods | `this` is a **readonly copy**, so a method cannot change the struct and returns a changed one instead. | 2026-12-27 |
+| D108 | Scope of `T?` | **Reference types only**, and never a type parameter, even a constrained one. `Option<T>` covers the rest. | 2026-12-27 |
+| D109 | Typing of `None`, `Ok`, and `Err` | They take their type **from the context**, so `var x = None;` is an error. `Some(x)` infers. | 2026-12-27 |
+| D110 | Pattern variable scope | As in C#, those of an `if` belong to the **enclosing block**; those of a `while` belong to the loop. | 2026-12-27 |
+| D111 | Static field initialization | **Before `Main`, in dependency order**: every static of a non-generic type, and those of the generic instantiations in use. Possible cycles are compile errors, even through paths that never run. | 2026-12-27 |
+| D112 | Explicit type arguments | `F<A, B>(x)` as in C#, so `F(a < b, b > (c))` **parses as a generic call**. | 2026-12-27 |
+| D113 | `void` and `()` | **The same type.** The result of calling a function declared to return either one cannot be stored. | 2026-12-27 |
+| D114 | Constructors that become identical | If type arguments make two constructors equally good, the call is **ambiguous**; neither is preferred. | 2026-12-27 |
+| D115 | Arrays and slices | An array does **not convert implicitly** to `Slice<T>`. | 2026-12-27 |
 
 ### 3.1 Accepted outline by area
 
@@ -130,7 +147,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - The language and project are named **Ava**. The command-line tool is `ava`, and source files use `.ava`.
 - Ava is released under the **Apache License 2.0**. The full license text is in `LICENSE` at the repository root; the copyright holder is “The Ava Project Authors.”
 
-**Memory, GC, and low-level control (D6, D7, D19, D23, D44, D47, D48, D60, D61, D63, D69, D71, D75, D79, D82, D87).**
+**Memory, GC, and low-level control (D6, D7, D19, D23, D44, D47, D48, D60, D61, D63, D69, D71, D75, D79, D82, D87, D99–D101).**
 
 - Safe code uses GC-managed references, value types, and slices. `unsafe` provides raw pointers, manual allocation/free, arenas, and FFI.
 - GC target: precise, generational, moving, compacting, high allocation throughput, low pauses; the initial collector is stop-the-world. Stack maps, safepoints, write barriers, and handles/pinning are backend/runtime requirements.
@@ -148,10 +165,10 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Recoverable errors are `Result<T, E>`; bugs panic; no exceptions. `?` unwraps a same-error `Result` or `Option` and returns the failure case early; no implicit error conversion.
 - Reference types are non-nullable unless `T?`, with stable-value flow-sensitive checking and constructor definite-assignment rules. `Option<T>` is the generic/value-type optional representation.
 - A panic aborts immediately; no unwinding, recovery, or cleanup. The built-in `panic()` expression has type `Never`, is bottom-compatible with every expected type, and preserves lazy evaluation (D89).
-- Entry point is a unique static `Main` in a class, with no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, `Task`, `Task<int>`, or `Task<Result<(), E>>`. `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1; `E` implements a standard error-formatting interface.
-- Still open: exact error-formatting interface, panic/cancellation message and exit-code details, and concrete async-entry syntax.
+- Entry point is a unique static `Main` in a class, with no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, `Task`, `Task<int>`, or `Task<Result<(), E>>`. `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1; `E` implements the prelude interface `IError` (D103).
+- Still open: panic/cancellation message and exit-code details, and concrete async-entry syntax.
 
-**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98).**
+**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D115).**
 
 - Classes (GC references, single inheritance), structs (values), interfaces, and enums; no multiple class inheritance.
 - Generic code is specialized for value-type arguments; reference-type arguments share code with minimal type descriptors. Interface constraints are supplemented by built-in `sendable` and `equatable` requirements.
@@ -163,7 +180,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Default equality: primitives/enums/strings by value, classes/arrays/interfaces by reference, eligible structs/tuples field-wise; slices/functions have no default `==`; no user-defined `==` in v1. Hashing follows equality.
 - `()` is the unit type/value. `Never` is the value-less bottom type assigned to panic and other diverging expressions, allowing them in any expression context.
 - Integer types are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, and `ulong`. Widening is implicit, direct `int` literals convert when representable, explicit casts check range, and arithmetic follows D90 promotion/signedness rules.
-- Still open: floating-point types/conversions, generic-requirement and unit/never surface syntax, `using` syntax, built-in attribute list, and layout attribute syntax.
+- Still open: floating-point types/conversions, `never` surface syntax, `using` syntax, built-in attribute list, and layout attribute syntax.
 
 **Platform, backend, and compiler (D4, D11–D13, D24, D31, D41, D51, D62, D75, D83).**
 
@@ -344,7 +361,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D98 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D115 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -357,7 +374,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D98 | See Section 3 | Accepted 2026-12-27 |
+| D1–D115 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

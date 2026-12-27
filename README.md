@@ -19,6 +19,36 @@ echo $?
 
 The CLI emits Intel-syntax x86-64 assembly, assembles it with GNU `as`, and links it with `cc` and the C runtime, which is compiled when the solution is built.
 
+`examples/` holds more programs. Each exits with 42, except `ControlFlow.ava`, which exits with 55. `Generics.ava` shows interfaces, generics, `Option`, and `Result`.
+
+## Generics
+
+```csharp
+class Program
+{
+    static Option<T> Find<T>(T[] items, T wanted) where T : equatable
+    {
+        var i = 0;
+        while (i < items.Length)
+        {
+            if (items[i] == wanted) { return Some(items[i]); }
+            i = i + 1;
+        }
+        return None;
+    }
+
+    static int Main()
+    {
+        if (Find(new int[] { 7, 42 }, 42) is Some(var found)) { return found; }
+        return 1;
+    }
+}
+```
+
+Only the instantiations that a program uses are compiled. Each value-type argument gets code of its own. All reference types share one copy, which receives a hidden pointer, in `r10`, to a dictionary with whatever depends on the actual types: type indexes, dispatch tables, static fields, and the dictionaries of the functions it calls.
+
+An interface call loads the target from a table indexed by the object's type. When a type parameter turns out to be a struct, the call is direct and nothing is boxed.
+
 ## Garbage collection
 
 Objects and arrays are managed by a precise, generational, compacting, stop-the-world collector (`runtime/gc.c`). New objects go in a nursery. Minor collections copy its survivors to the old generation, and full collections also slide the live old objects together.
@@ -42,12 +72,12 @@ benchmarks/run.sh
 ## Current slice
 
 - Any number of top-level classes and structs, in any order. Members are private unless marked `public` or `internal`.
-- Classes with fields, field initializers, instance methods, and static functions, called across types as `Type.F()`.
+- Classes and structs with fields, field initializers, instance methods, and static functions, called across types as `Type.F()`. A struct's methods receive a copy of it and cannot change it.
 - Constructors: overloads, primary constructors, and `: this(...)` chaining, on classes and structs.
 - `readonly` fields, assignable only during construction.
 - Constructors must assign every field that has no zero value, and cannot use `this` before then.
-- Non-nullable references by default. `T?` allows null for class and array types, and must be checked before use. Checks narrow locals and `readonly` fields through `if`, `while`, `&&`, `||`, `!`, and early exits.
-- A unique `static int Main()` or `static void Main()` entry point.
+- Non-nullable references by default. `T?` allows null for any reference type, and must be checked before use. Checks narrow locals and `readonly` fields through `if`, `while`, `&&`, `||`, `!`, and early exits.
+- A unique static `Main()` that returns `int`, `void`, or `Result<(), E>`. An error is printed to stderr as `Error: ` and its message, with exit code 1. `E` must implement `IError`, a built-in interface with the method `string Message()`.
 - `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, and `bool` parameters and locals, including `var`, assignment, and definite-assignment checks.
 - Case-insensitive `U`, `L`, `UL`, and `LU` literal suffixes, implicit widening, representable `int` literal conversion, and checked casts between every numeric type.
 - Numeric promotion, signed/unsigned comparisons and division, and signed/unsigned overflow trapping.
@@ -65,11 +95,19 @@ benchmarks/run.sh
 - Arrays: `new T[n]`, `new T[n](value)` to copy one value into every element, and `new T[] { ... }`. A length alone requires an element type with a zero value.
 - `Slice<T>` views made with `a[start..end]`, where either bound may be omitted.
 - Bounds checks on every element access and slice.
-- Field-wise `==`, `!=`, and `GetHashCode()` for structs and tuples; arrays compare and hash by identity; slices have neither.
+- Field-wise `==`, `!=`, and `GetHashCode()` for structs and tuples; strings compare and hash by value; classes, arrays, and interfaces by identity; slices have neither.
+- Interfaces, which can be generic and inherit others. Implementing methods must be `public`. Classes convert implicitly; a struct needs a cast, such as `(IShape)rectangle`, which copies it into a new object.
+- Generic classes, structs, interfaces, and functions. Type arguments of functions are inferred from the arguments or written out, as in `F<int>(x)`.
+- Constraints: `where T : IShape, equatable, sendable`. `equatable` allows `==` and `GetHashCode()`. `sendable` accepts numbers, `bool`, strings, `()`, and tuples, structs, `Option`, and `Result` made of them.
+- `Option<T>` with `Some(x)` and `None`, and `Result<T, E>` with `Ok(x)` and `Err(e)`. `value?` unwraps either, or returns the `None` or `Err` from the function, which must return the same kind with the same error type.
+- `is` tests: `x is Square`, `x is Square s`, `x is Some(var y)`, and nested forms such as `x is Some((var a, int b))`. Variables are assigned where the test is known to have succeeded.
+- `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
+- `string` literals with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`, equality, and hashing. Strings are immutable UTF-8 and have no other operations yet.
+- The unit type `()`, which is the same type as `void`.
 - System V passing and returning of structs, tuples, and slices.
 - Explicit x86-64 machine IR between MIR and assembly, with φ-nodes lowered to parallel moves.
 - Linear-scan register allocation over 11 registers, with callee-saved registers for values live across calls.
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-Handles and pinning are available only to C code until `unsafe` exists. Struct instance methods, static fields, inheritance, DWARF variable and type information, generics, and concurrency are intentionally left for subsequent slices.
+Handles and pinning are available only to C code until `unsafe` exists. Class inheritance, properties, constant and relational patterns, lambdas, `else if`, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

@@ -1,0 +1,310 @@
+namespace Ava.Compiler;
+
+/// <summary>
+/// Finds every instantiation the program can reach and generates code for it. Value-type arguments
+/// get code of their own. Instantiations that differ only in reference types share code, which
+/// receives a dictionary of whatever depends on the actual types (D8, D73).
+/// </summary>
+internal sealed class Instantiator
+{
+    private readonly HirProgram program;
+    private readonly RuntimeTables tables = new();
+    private readonly ObjectTypeTable objectTypes = new();
+    private readonly Dictionary<MethodReference, string> shapeSymbols = new();
+    private readonly Dictionary<CallableSymbol, int> shapeCounts = new();
+    private readonly Dictionary<MethodReference, FunctionCode> shapes = new();
+    private readonly Dictionary<FunctionSymbol, UnboxingSymbol> unboxingSymbols = new();
+
+    // What the program uses, with actual types. The lists keep the output deterministic.
+    private readonly List<MethodReference> methods = new();
+    private readonly HashSet<MethodReference> knownMethods = new();
+    private readonly Dictionary<MethodReference, ActualUses> uses = new();
+    private readonly HashSet<AvaType> allocatedTypes = new();
+    private readonly Dictionary<InterfaceType, InterfaceUses> interfaces = new();
+    private readonly List<StaticEntity> statics = new();
+    private readonly HashSet<StaticEntity> knownStatics = new();
+
+    private sealed record ActualUses(
+        IReadOnlyList<MethodReference> Methods,
+        IReadOnlyList<DispatchEntity> Dispatches,
+        IReadOnlyList<StaticEntity> StaticReads);
+
+    /// <param name="Types">The allocated types that implement the interface.</param>
+    /// <param name="Methods">The methods that are called through it.</param>
+    private sealed record InterfaceUses(List<AvaType> Types, List<FunctionSymbol> Methods);
+
+    private Instantiator(HirProgram program) => this.program = program;
+
+    public ObjectTypeTable ObjectTypes => objectTypes;
+
+    public RuntimeTables Tables => tables;
+
+    public static MirProgram Instantiate(HirProgram program) => new Instantiator(program).Run();
+
+    public static bool NeedsDictionary(MethodReference method) =>
+        method.Arguments.Any(argument => argument.Contains(part => part.IsReference));
+
+    /// <summary>The symbol of the code for a method, which other instantiations may share.</summary>
+    public string SymbolOf(MethodReference method)
+    {
+        var shape = Share(method, null);
+        if (!shapeSymbols.TryGetValue(shape, out var symbol))
+        {
+            symbol = method.Symbol.AssemblySymbol;
+            if (method.Symbol.AllParameters.Count != 0)
+            {
+                var count = shapeCounts.GetValueOrDefault(method.Symbol);
+                shapeCounts[method.Symbol] = count + 1;
+                symbol += $"_{count}";
+            }
+            shapeSymbols.Add(shape, symbol);
+        }
+        return symbol;
+    }
+
+    private MirProgram Run()
+    {
+        // Code that needs no type arguments is generated whether or not Main can reach it.
+        foreach (var symbol in program.Functions.Keys.Where(symbol => symbol.AllParameters.Count == 0))
+        {
+            var method = new MethodReference(symbol, []);
+            if (symbol is StaticInitializerSymbol initializer)
+                UseStatic(new StaticEntity(symbol.OwnerType, initializer.Index));
+            else
+                Use(method);
+        }
+        for (var index = 0; index < methods.Count; index++)
+            Process(methods[index]);
+
+        var thunks = new List<MirThunk>();
+        var thunkSymbols = new Dictionary<MethodReference, string>();
+        foreach (var (type, used) in interfaces)
+        {
+            foreach (var method in used.Methods)
+            {
+                var row = new SortedDictionary<int, string>();
+                foreach (var implementer in used.Types)
+                    row.Add(objectTypes.IndexOf(implementer), DispatchTarget(FindImplementation(implementer, method)));
+                tables.DefineDispatch(new DispatchEntity(type, method), row);
+            }
+        }
+        return new MirProgram(
+            shapes.Values.Select(shape => shape.Function).ToArray(),
+            thunks,
+            OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray(),
+            objectTypes,
+            tables,
+            SymbolOf(new MethodReference(program.EntryPoint, [])),
+            program.EntryPoint.ReturnType != AvaType.Unit);
+
+        // Callers through an interface do not know the dictionary, so a thunk supplies it.
+        string DispatchTarget(MethodReference method)
+        {
+            var (symbol, dictionary) = DescribeCall(method);
+            if (dictionary is null)
+                return symbol;
+            if (!thunkSymbols.TryGetValue(method, out var thunk))
+            {
+                thunk = $".Lava_thunk{thunks.Count}";
+                thunkSymbols.Add(method, thunk);
+                thunks.Add(new MirThunk(thunk, symbol, dictionary));
+            }
+            return thunk;
+        }
+    }
+
+    private (string Symbol, string? Dictionary) DescribeCall(MethodReference method) =>
+        (SymbolOf(method), NeedsDictionary(method) ? tables.LabelOf(new DictionaryEntity(method)) : null);
+
+    /// <summary>
+    /// Replaces every reference type by a placeholder. If <paramref name="references"/> is given, it
+    /// receives the types that were replaced, in the order of the placeholders' indexes.
+    /// </summary>
+    private static MethodReference Share(MethodReference method, List<AvaType>? references)
+    {
+        var count = 0;
+        return method.Rewrite(type =>
+        {
+            if (!type.IsReference)
+                return null;
+            references?.Add(type);
+            return new SharedReferenceType(count++);
+        });
+    }
+
+    private void Process(MethodReference method)
+    {
+        var references = new List<AvaType>();
+        var shape = Share(method, references);
+        if (!shapes.TryGetValue(shape, out var code))
+        {
+            var function = new HirRewriter(program.Symbols, new Substitution(shape.Symbol.AllParameters, shape.Arguments))
+                .Rewrite(FindFunction(shape.Symbol));
+            code = MirBuilder.Build(function, SymbolOf(method), NeedsDictionary(method), this);
+            shapes.Add(shape, code);
+        }
+
+        AvaType? Actual(AvaType type) => type is SharedReferenceType shared ? references[shared.Index] : null;
+        var actualMethods = code.Methods.Select(used => used.Rewrite(Actual)).ToArray();
+        var entities = code.Entities.Select(entity => entity.Rewrite(Actual)).ToArray();
+        uses.Add(method, new ActualUses(
+            actualMethods,
+            entities.OfType<DispatchEntity>().ToArray(),
+            code.StaticReads.Select(entity => (StaticEntity)entity.Rewrite(Actual)).ToArray()));
+        if (NeedsDictionary(method))
+            tables.DefineDictionary(method, code.DictionarySlots.Select(entity => entity.Rewrite(Actual)).ToArray());
+
+        foreach (var used in actualMethods)
+            Use(used);
+        foreach (var entity in entities)
+        {
+            switch (entity)
+            {
+                case TypeIndexEntity type:
+                    UseType(type.Type);
+                    break;
+                case DispatchEntity dispatch:
+                    UseDispatch(dispatch);
+                    break;
+                case StaticEntity field:
+                    UseStatic(field);
+                    break;
+            }
+        }
+    }
+
+    private void Use(MethodReference method)
+    {
+        if (!knownMethods.Add(method))
+            return;
+        if (method.Arguments.Sum(argument => argument.CountParts()) > AvaType.MaximumParts)
+        {
+            throw new CompilationException(
+                "This needs endlessly many instantiations, because it uses itself with ever larger type arguments.",
+                method.Symbol.Position);
+        }
+        methods.Add(method);
+    }
+
+    private void UseType(AvaType type)
+    {
+        objectTypes.IndexOf(type);
+        if (!allocatedTypes.Add(type))
+            return;
+        foreach (var used in type.FindInterfaces().Select(UsesOf))
+        {
+            used.Types.Add(type);
+            foreach (var method in used.Methods)
+                Use(FindImplementation(type, method));
+        }
+    }
+
+    private void UseDispatch(DispatchEntity dispatch)
+    {
+        var used = UsesOf(dispatch.Interface);
+        if (used.Methods.Contains(dispatch.Method))
+            return;
+        used.Methods.Add(dispatch.Method);
+        foreach (var type in used.Types)
+            Use(FindImplementation(type, dispatch.Method));
+    }
+
+    private InterfaceUses UsesOf(InterfaceType type)
+    {
+        if (!interfaces.TryGetValue(type, out var used))
+        {
+            used = new InterfaceUses([], []);
+            interfaces.Add(type, used);
+        }
+        return used;
+    }
+
+    private void UseStatic(StaticEntity field)
+    {
+        if (knownStatics.Add(field))
+            statics.Add(field);
+        Use(InitializerOf(field));
+    }
+
+    private MethodReference InitializerOf(StaticEntity field) =>
+        new(field.FindInitializer(program.Symbols), ((IDeclaredType)field.Owner).Arguments);
+
+    private MethodReference FindImplementation(AvaType type, FunctionSymbol method)
+    {
+        if (type is not BoxType box)
+            return program.Symbols.FindImplementation(type, method);
+        var target = program.Symbols.FindImplementation(box.ValueType, method);
+        var symbol = (FunctionSymbol)target.Symbol;
+        if (!unboxingSymbols.TryGetValue(symbol, out var unboxing))
+        {
+            unboxing = new UnboxingSymbol(symbol);
+            unboxingSymbols.Add(symbol, unboxing);
+        }
+        return new MethodReference(unboxing, target.Arguments);
+    }
+
+    private HirFunction FindFunction(CallableSymbol symbol) =>
+        symbol is UnboxingSymbol unboxing ? CreateUnboxing(unboxing) : program.Functions[symbol];
+
+    /// <summary>Loads the struct out of its box and calls its own method.</summary>
+    private static HirFunction CreateUnboxing(UnboxingSymbol symbol)
+    {
+        var box = new BoxType(symbol.OwnerType);
+        var self = new VariableSymbol(0, "this", box);
+        var parameters = symbol.ParameterTypes
+            .Select((type, index) => new VariableSymbol(index + 1, $"parameter{index}", type))
+            .ToArray();
+        var call = new HirCall(
+            new MethodReference(symbol.Target, symbol.Owner.Parameters),
+            [new HirObjectField(new HirVariable(self), box.ValueField), .. parameters.Select(parameter => new HirVariable(parameter))],
+            [symbol.OwnerType, .. symbol.ParameterTypes],
+            symbol.ReturnType);
+        return new HirFunction(
+            symbol, symbol.ReturnType, [self, .. parameters], [new HirReturn(call, symbol.Position)], symbol.Position);
+    }
+
+    /// <summary>Puts static fields after those that their initial values are computed from.</summary>
+    private List<StaticEntity> OrderStatics()
+    {
+        var ordered = new List<StaticEntity>();
+        var finished = new HashSet<StaticEntity>();
+        var unfinished = new HashSet<StaticEntity>();
+        foreach (var field in statics)
+            Visit(field);
+        return ordered;
+
+        void Visit(StaticEntity field)
+        {
+            if (finished.Contains(field))
+                return;
+            if (!unfinished.Add(field))
+            {
+                var initializer = field.FindInitializer(program.Symbols);
+                throw new CompilationException(
+                    $"The initial value of static field '{initializer.Syntax.Name}' depends on itself.", initializer.Position);
+            }
+            foreach (var read in FindReads(InitializerOf(field)))
+                Visit(read);
+            finished.Add(field);
+            ordered.Add(field);
+        }
+    }
+
+    /// <summary>The static fields that running a method might read.</summary>
+    private List<StaticEntity> FindReads(MethodReference start)
+    {
+        var reads = new List<StaticEntity>();
+        var visited = new HashSet<MethodReference> { start };
+        var remaining = new Stack<MethodReference>([start]);
+        while (remaining.TryPop(out var method))
+        {
+            var used = uses[method];
+            reads.AddRange(used.StaticReads);
+            var implementations = used.Dispatches.SelectMany(dispatch => UsesOf(dispatch.Interface).Types
+                .Select(type => FindImplementation(type, dispatch.Method)));
+            foreach (var next in used.Methods.Concat(implementations).Where(visited.Add))
+                remaining.Push(next);
+        }
+        return reads;
+    }
+}

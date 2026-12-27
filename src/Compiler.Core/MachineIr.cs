@@ -1,6 +1,6 @@
 namespace Ava.Compiler;
 
-internal enum PhysicalRegister
+public enum PhysicalRegister
 {
     Rax,
     Rcx,
@@ -18,18 +18,18 @@ internal enum PhysicalRegister
     R15,
 }
 
-internal abstract record MachineOperand;
+public abstract record MachineOperand;
 
-internal sealed record VirtualRegister(int Id) : MachineOperand;
+public sealed record VirtualRegister(int Id) : MachineOperand;
 
-internal sealed record FixedRegister(PhysicalRegister Register) : MachineOperand;
+public sealed record FixedRegister(PhysicalRegister Register) : MachineOperand;
 
 /// <summary>32-bit values are stored sign-extended, matching how x86-64 encodes them.</summary>
-internal sealed record Immediate(long Value) : MachineOperand;
+public sealed record Immediate(long Value) : MachineOperand;
 
-internal sealed record SpillSlot(int Index) : MachineOperand;
+public sealed record SpillSlot(int Index) : MachineOperand;
 
-internal enum FrameArea
+public enum FrameArea
 {
     /// <summary>Stack arguments this function received.</summary>
     IncomingArguments,
@@ -42,15 +42,15 @@ internal enum FrameArea
 }
 
 /// <summary>The start of a part of the stack frame. Valid only as the base of an address.</summary>
-internal sealed record FrameBase(FrameArea Area) : MachineOperand;
+public sealed record FrameBase(FrameArea Area) : MachineOperand;
 
 /// <summary>Base + Index * Scale + Displacement, where Scale is 1, 2, 4, or 8.</summary>
-internal sealed record MachineAddress(MachineOperand Base, MachineOperand? Index, int Scale, int Displacement)
+public sealed record MachineAddress(MachineOperand Base, MachineOperand? Index, int Scale, int Displacement)
 {
     public IEnumerable<MachineOperand> Operands => Index is null ? [Base] : [Base, Index];
 }
 
-internal enum MachineCondition
+public enum MachineCondition
 {
     Equal,
     NotEqual,
@@ -67,7 +67,7 @@ internal enum MachineCondition
     Negative,
 }
 
-internal enum PanicKind
+public enum PanicKind
 {
     Explicit,
     Overflow,
@@ -75,7 +75,7 @@ internal enum PanicKind
     IndexOutOfRange,
 }
 
-internal enum MachineBinaryOperator
+public enum MachineBinaryOperator
 {
     Add,
     Subtract,
@@ -87,20 +87,20 @@ internal enum MachineBinaryOperator
     ShiftRightLogical,
 }
 
-internal abstract record MachineInstruction
+public abstract record MachineInstruction
 {
     public virtual IEnumerable<MachineOperand> Uses => [];
     public virtual IEnumerable<MachineOperand> Definitions => [];
 }
 
-internal sealed record MachineMove(MachineOperand Destination, MachineOperand Source, bool Is64Bit) : MachineInstruction
+public sealed record MachineMove(MachineOperand Destination, MachineOperand Source, bool Is64Bit) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Source];
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
 /// <summary>Widens the low 1, 2, or 4 bytes of the source to a full register.</summary>
-internal sealed record MachineExtend(MachineOperand Destination, MachineOperand Source, int SourceSize, bool IsSigned)
+public sealed record MachineExtend(MachineOperand Destination, MachineOperand Source, int SourceSize, bool IsSigned)
     : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Source];
@@ -108,32 +108,38 @@ internal sealed record MachineExtend(MachineOperand Destination, MachineOperand 
 }
 
 /// <summary>Reads memory, extending small types to 32 bits.</summary>
-internal sealed record MachineLoad(MachineOperand Destination, MachineAddress Address, ScalarType Type) : MachineInstruction
+public sealed record MachineLoad(MachineOperand Destination, MachineAddress Address, ScalarType Type) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => Address.Operands;
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
-internal sealed record MachineStore(MachineAddress Address, MachineOperand Source, ScalarType Type) : MachineInstruction
+public sealed record MachineStore(MachineAddress Address, MachineOperand Source, ScalarType Type) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [.. Address.Operands, Source];
 }
 
-internal sealed record MachineLoadAddress(MachineOperand Destination, MachineAddress Address) : MachineInstruction
+/// <summary>The address of static data.</summary>
+public sealed record MachineSymbolAddress(MachineOperand Destination, string Symbol) : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Definitions => [Destination];
+}
+
+public sealed record MachineLoadAddress(MachineOperand Destination, MachineAddress Address) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => Address.Operands;
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
 /// <summary>Moves that all read their sources before any destination is written.</summary>
-internal sealed record MachineParallelMove(IReadOnlyList<MachineMove> Moves) : MachineInstruction
+public sealed record MachineParallelMove(IReadOnlyList<MachineMove> Moves) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => Moves.Select(move => move.Source);
     public override IEnumerable<MachineOperand> Definitions => Moves.Select(move => move.Destination);
 }
 
 /// <summary>Two-address form: the destination is also the left operand.</summary>
-internal sealed record MachineBinary(
+public sealed record MachineBinary(
     MachineBinaryOperator Operator,
     MachineOperand Destination,
     MachineOperand Right,
@@ -143,85 +149,92 @@ internal sealed record MachineBinary(
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
-internal sealed record MachineNegate(MachineOperand Destination, bool Is64Bit) : MachineInstruction
+public sealed record MachineNegate(MachineOperand Destination, bool Is64Bit) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Destination];
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
 /// <summary>rdx:rax = rax * Right.</summary>
-internal sealed record MachineUnsignedMultiply(MachineOperand Right, bool Is64Bit) : MachineInstruction
+public sealed record MachineUnsignedMultiply(MachineOperand Right, bool Is64Bit) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Right];
 }
 
 /// <summary>Extends rax into rdx:rax, then leaves the quotient in rax and the remainder in rdx.</summary>
-internal sealed record MachineDivide(MachineOperand Right, bool IsSigned, bool Is64Bit) : MachineInstruction
+public sealed record MachineDivide(MachineOperand Right, bool IsSigned, bool Is64Bit) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Right];
 }
 
-internal sealed record MachineCompare(MachineOperand Left, MachineOperand Right, bool Is64Bit) : MachineInstruction
+public sealed record MachineCompare(MachineOperand Left, MachineOperand Right, bool Is64Bit) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Left, Right];
 }
 
-internal sealed record MachineSet(MachineCondition Condition, MachineOperand Destination) : MachineInstruction
+public sealed record MachineSet(MachineCondition Condition, MachineOperand Destination) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
-internal sealed record MachinePanicIf(MachineCondition Condition, PanicKind Kind) : MachineInstruction;
+public sealed record MachinePanicIf(MachineCondition Condition, PanicKind Kind) : MachineInstruction;
 
 /// <summary>
 /// An instruction during which the collector may run and move objects. It needs a stack map of
 /// the references that are live after it.
 /// </summary>
-internal interface ISafepoint;
+public interface ISafepoint;
 
 /// <summary>A call into Ava code, which clobbers every caller-saved register.</summary>
-internal sealed record MachineCall(string Symbol) : MachineInstruction, ISafepoint;
+/// <param name="Symbol">The function, or null to call the address in r10.</param>
+public sealed record MachineCall(string? Symbol) : MachineInstruction, ISafepoint;
 
 /// <summary>A call to a C function in the runtime that never collects garbage.</summary>
-internal sealed record MachineRuntimeCall(string Symbol) : MachineInstruction;
+public sealed record MachineRuntimeCall(string Symbol) : MachineInstruction;
 
 /// <summary>Leaves a zeroed object in rax. Changes no other allocatable register.</summary>
-internal sealed record MachineAllocateObject(int TypeIndex, int Size) : MachineInstruction, ISafepoint;
+public sealed record MachineAllocateObject(MachineOperand TypeIndex, int Size) : MachineInstruction, ISafepoint
+{
+    public override IEnumerable<MachineOperand> Uses => [TypeIndex];
+}
 
 /// <summary>Takes the length in rax and leaves a zeroed array there. Changes no other allocatable register.</summary>
-internal sealed record MachineAllocateArray(int TypeIndex) : MachineInstruction, ISafepoint;
+public sealed record MachineAllocateArray(MachineOperand TypeIndex) : MachineInstruction, ISafepoint
+{
+    public override IEnumerable<MachineOperand> Uses => [TypeIndex];
+}
 
 /// <summary>Stops here if another thread is about to collect garbage. Changes no allocatable register.</summary>
-internal sealed record MachineSafepoint : MachineInstruction, ISafepoint;
+public sealed record MachineSafepoint : MachineInstruction, ISafepoint;
 
 /// <summary>Records that a reference was just stored at the address, for the next minor collection.</summary>
-internal sealed record MachineWriteBarrier(MachineAddress Address) : MachineInstruction
+public sealed record MachineWriteBarrier(MachineAddress Address) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => Address.Operands;
 }
 
-internal abstract record MachineTerminator
+public abstract record MachineTerminator
 {
     public virtual IReadOnlyList<int> Successors => [];
 }
 
-internal sealed record MachineJump(int Target) : MachineTerminator
+public sealed record MachineJump(int Target) : MachineTerminator
 {
     public override IReadOnlyList<int> Successors => [Target];
 }
 
-internal sealed record MachineBranch(MachineCondition Condition, int TrueTarget, int FalseTarget) : MachineTerminator
+public sealed record MachineBranch(MachineCondition Condition, int TrueTarget, int FalseTarget) : MachineTerminator
 {
     public override IReadOnlyList<int> Successors => [TrueTarget, FalseTarget];
 }
 
-internal sealed record MachineReturn : MachineTerminator;
+public sealed record MachineReturn : MachineTerminator;
 
-internal sealed record MachinePanic(PanicKind Kind) : MachineTerminator;
+public sealed record MachinePanic(PanicKind Kind) : MachineTerminator;
 
-internal sealed record LocatedMachineInstruction(MachineInstruction Instruction, int SourceOffset);
+public sealed record LocatedMachineInstruction(MachineInstruction Instruction, int SourceOffset);
 
-internal sealed class MachineBlock(int id)
+public sealed class MachineBlock(int id)
 {
     public int Id { get; } = id;
     public List<LocatedMachineInstruction> Instructions { get; } = new();
@@ -233,7 +246,7 @@ internal sealed class MachineBlock(int id)
 /// <param name="RegisterTypes">The type of each virtual register, indexed by its ID.</param>
 /// <param name="OutgoingArgumentSize">Bytes reserved for the stack arguments of any call.</param>
 /// <param name="ReturnBufferSize">Bytes reserved for the largest value returned in memory by any call.</param>
-internal sealed record MachineFunction(
+public sealed record MachineFunction(
     string Symbol,
     IReadOnlyList<MachineBlock> Blocks,
     IReadOnlyList<ScalarType> RegisterTypes,

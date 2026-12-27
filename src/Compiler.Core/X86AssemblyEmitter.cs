@@ -64,6 +64,12 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine("    mov rbp, rsp");
         output.AppendLine("    call ava_thread_register");
         output.AppendLine("    call ava_thread_enter");
+        foreach (var (initializer, dictionary) in program.StaticInitializers)
+        {
+            if (dictionary is not null)
+                output.AppendLine($"    lea r10, {dictionary}[rip]");
+            output.AppendLine($"    call {initializer}");
+        }
         output.AppendLine($"    call {program.EntryPointSymbol}");
         if (!program.EntryPointReturnsValue)
             output.AppendLine("    xor eax, eax");
@@ -80,8 +86,17 @@ internal sealed class X86AssemblyEmitter
             new X86AssemblyEmitter(output, function, allocation, debugSource, metadata).EmitFunction();
         }
 
+        foreach (var thunk in program.Thunks)
+        {
+            output.AppendLine();
+            output.AppendLine($"{thunk.Symbol}:");
+            output.AppendLine($"    lea r10, {thunk.Dictionary}[rip]");
+            output.AppendLine($"    jmp {thunk.Target}");
+        }
+
         output.AppendLine($"{GcMetadata.CodeEnd}:");
         output.AppendLine();
+        program.Tables.Emit(output, program.ObjectTypes);
         metadata.Emit(output, program.ObjectTypes);
         output.AppendLine();
         output.AppendLine(".section .note.GNU-stack,\"\",@progbits");
@@ -209,6 +224,10 @@ internal sealed class X86AssemblyEmitter
                 WithRegisterDestination(Locate(loadAddress.Destination), is64Bit: true, load: false, destination =>
                     Line($"lea {Text(destination, true)}, {AddressText(loadAddress.Address)}"));
                 break;
+            case MachineSymbolAddress address:
+                WithRegisterDestination(Locate(address.Destination), is64Bit: true, load: false, destination =>
+                    Line($"lea {Text(destination, true)}, {address.Symbol}[rip]"));
+                break;
             case MachineBinary binary:
                 EmitBinary(binary);
                 break;
@@ -239,7 +258,7 @@ internal sealed class X86AssemblyEmitter
                 Line($"j{Suffix(panic.Condition)} {PanicLabel(panic.Kind, sourceOffset)}");
                 break;
             case MachineCall call:
-                Line($"call {call.Symbol}");
+                Line($"call {call.Symbol ?? "r10"}");
                 RecordSafepoint(call);
                 break;
             case MachineRuntimeCall call:
@@ -249,7 +268,7 @@ internal sealed class X86AssemblyEmitter
                 EmitAllocateObject(allocate, sourceOffset);
                 break;
             case MachineAllocateArray allocate:
-                Line($"mov r11d, {Number(allocate.TypeIndex)}");
+                Line($"mov r11d, {Text(Locate(allocate.TypeIndex), is64Bit: false)}");
                 Line("call ava_allocate_array");
                 RecordSafepoint(allocate);
                 break;
@@ -275,14 +294,19 @@ internal sealed class X86AssemblyEmitter
     /// </summary>
     private void EmitAllocateObject(MachineAllocateObject allocate, int sourceOffset)
     {
-        var typeIndex = Number(allocate.TypeIndex);
+        var typeIndex = Locate(allocate.TypeIndex);
         Line("mov rax, QWORD PTR fs:ava_thread@tpoff");
         Line($"lea r11, [rax + {Number(allocate.Size)}]");
         Line("cmp r11, QWORD PTR fs:ava_thread@tpoff+8");
-        EmitSlowPath("ja", [$"mov r11d, {typeIndex}", "call ava_allocate_object"], allocate, sourceOffset, () =>
+        EmitSlowPath("ja", [$"mov r11d, {Text(typeIndex, is64Bit: false)}", "call ava_allocate_object"], allocate, sourceOffset, () =>
         {
             Line("mov QWORD PTR fs:ava_thread@tpoff, r11");
-            Line($"mov QWORD PTR [rax], {typeIndex}");
+            if (typeIndex is SpillSlot)
+            {
+                EmitMove(Scratch, typeIndex, is64Bit: true);
+                typeIndex = Scratch;
+            }
+            Line($"mov QWORD PTR [rax], {Text(typeIndex, is64Bit: true)}");
         });
     }
 
@@ -303,6 +327,9 @@ internal sealed class X86AssemblyEmitter
     }
 
     /// <summary>Describes the frame to the collector as of the call just emitted.</summary>
+    /// 
+
+    ///
     private void RecordSafepoint(MachineInstruction safepoint)
     {
         var registers = new List<PhysicalRegister>();

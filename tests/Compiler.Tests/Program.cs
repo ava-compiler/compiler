@@ -130,7 +130,7 @@ internal static class Program
         ("arity diagnostic", () => AssertCompileError(
             "static int One(int value) { return value; } static int Main() { return One(); }", "expects 1 arguments", includeClass: false)),
         ("Main parameter diagnostic", () => AssertCompileError(
-            "static int Main(int value) { return value; }", "Main must be 'static int Main()' or 'static void Main()'", includeClass: false)),
+            "static int Main(int value) { return value; }", "Main must return 'int', 'void', or 'Result<(), E>'", includeClass: false)),
         ("uint product above int range", () => AssertNative("uint a = 65536U; uint b = 32768U; if (a * b == 2147483648U) { return 42; } return 1;", 42)),
         ("uint maximum squared overflow", () => AssertPanic("uint a = 4294967295U; return (int)(a * a);", "integer overflow")),
         ("ulong product above long range", () => AssertNative("ulong a = 4294967296UL; if (a * 2147483648UL == 9223372036854775808UL) { return 42; } return 1;", 42)),
@@ -256,7 +256,7 @@ internal static class Program
         ("nullable to non-nullable diagnostic", () => AssertProgramError("class N { public int V; public N? Next; public N(int v) { V = v; } }", "static int Main() { var n = new N(1); N m = n.Next; return 0; }", "Expected 'N', found 'N?'")),
         ("null inference diagnostic", () => AssertProgramError("", "static int Main() { var n = null; return 0; }", "Cannot infer a type for 'n' from 'null'")),
         ("null check of non-nullable diagnostic", () => AssertProgramError("class N { public int V; public N? Next; public N(int v) { V = v; } }", "static int Main() { var n = new N(1); if (n == null) { return 1; } return 0; }", "is never null")),
-        ("nullable value type diagnostic", () => AssertProgramError("", "static int Main() { int? x = 1; return 0; }", "'?' applies only to class and array types, not 'int'")),
+        ("nullable value type diagnostic", () => AssertProgramError("", "static int Main() { int? x = 1; return 0; }", "'?' applies only to reference types, not 'int'")),
         ("array of classes needs values diagnostic", () => AssertProgramError("class N { public int V; public N? Next; public N(int v) { V = v; } }", "static int Main() { var a = new N[3]; return 0; }", "'N' has no zero value")),
         ("private function diagnostic", () => AssertProgramError("class A { int F() { return 1; } public A() { } }", "static int Main() { return new A().F(); }", "Function 'F' of 'A' is private")),
         ("private constructor diagnostic", () => AssertProgramError("class A { A() { } }", "static int Main() { new A(); return 0; }", "Every constructor of 'A' is private")),
@@ -284,8 +284,8 @@ internal static class Program
         ("static function through object diagnostic", () => AssertProgramError("class A { public static int F() { return 1; } }", "static int Main() { return new A().F(); }", "is static; call it as 'A.F'")),
         ("unassigned object local diagnostic", () => AssertProgramError("class C { public int X; public int Y = 2; public int Sum() { return X + this.Y; } public void Set(int x) { X = x; } }", "static int Main() { C c; c.X = 1; return 0; }", "Variable 'c' might not be assigned")),
         ("assignment to this diagnostic", () => AssertProgramError("class A { void F() { this = new A(); } }", "static int Main() { return 0; }", "'this' cannot be assigned")),
-        ("struct method diagnostic", () => AssertProgramError("struct A { public int F() { return 1; } }", "static int Main() { return 0; }", "Struct instance methods are not supported")),
-        ("static field diagnostic", () => AssertProgramError("class A { static int X; }", "static int Main() { return 0; }", "Static fields are not supported")),
+        ("struct method assigns field diagnostic", () => AssertProgramError("struct A { public int V; public void F() { V = 1; } }", "static int Main() { return 0; }", "A struct's methods cannot change it")),
+        ("static field diagnostic", () => AssertProgramError("class A { static int X; }", "static int Main() { return 0; }", "Static fields must be 'readonly'")),
         ("return value from constructor diagnostic", () => AssertProgramError("class A { public A() { return 1; } }", "static int Main() { return 0; }", "A constructor cannot return a value")),
         ("two entry points diagnostic", () => AssertProgramError("class A { static int Main() { return 0; } }", "static int Main() { return 0; }", "only one static Main")),
         ("GC reclaims garbage", () => AssertHeapLimited(8, """
@@ -380,6 +380,131 @@ internal static class Program
         ("GC unregistered thread", GcUnregisteredThread),
         ("C calling convention", CCallingConvention),
         ("literal range diagnostic", () => AssertCompileError("return 2147483648;", "outside the signed 32-bit range")),
+        ("interface dispatch", () => AssertProgram(ShapeTypes, "static int Total(IShape a, IShape b) { return a.Area() + b.Scale(3); } static int Main() { return Total(new Square(4), (IShape)new Rect(7, 5)); }", 42)),
+        ("interface array", () => AssertProgram(ShapeTypes, "static int Main() { var a = new IShape[] { new Square(2), (IShape)new Rect(3, 4), new Square(5) }; var i = 0; var sum = 0; while (i < a.Length) { sum = sum + a[i].Area(); i = i + 1; } return sum + 1; }", 42)),
+        ("struct instance method", () => AssertProgram(ShapeTypes, "static int Main() { var r = new Rect(6, 6); return r.Area() + new Rect(1, 5).Scale(1); }", 42)),
+        ("boxing copies the struct", () => AssertProgram(ShapeTypes, "static int Main() { var r = new Rect(6, 7); var s = (IShape)r; r.W = 1; return s.Area(); }", 42)),
+        ("interface inheritance", () => AssertProgram("interface A { int F(); } interface B : A { int G(); } class C : B { public int F() { return 40; } public int G() { return 2; } } ", "static int H(A a) { return a.F(); } static int Main() { B b = new C(); return H(b) + b.G() + b.F() - 40; }", 42)),
+        ("interface large arguments", () => AssertProgram("struct Big { public long A; public long B; public long C; } interface I { Big F(Big x, int a, int b, int c, int d, int e, int f); } class C(long k) : I { long k = k; public Big F(Big x, int a, int b, int c, int d, int e, int f) { x.A = x.A + a + f; x.B = x.B + k; return x; } } struct S : I { public long K; public Big F(Big x, int a, int b, int c, int d, int e, int f) { x.C = x.C + K + e; return x; } } ", "static int Main() { var x = new Big(); var s = new S(); s.K = 10; I[] all = new I[] { new C(20), (I)s }; x = all[0].F(x, 1, 2, 3, 4, 5, 6); x = all[1].F(x, 1, 2, 3, 4, 5, 6); return (int)(x.A + x.B + x.C); }", 42)),
+        ("constrained call on struct", () => AssertProgram(ShapeTypes, "static int Twice<T>(T x) where T : IShape { return x.Area() * 2; } static int Main() { return Twice(new Rect(3, 6)) + Twice(new Square(1)) + Twice<IShape>(new Square(1)) + 2; }", 42)),
+        ("generic class over int", () => AssertProgram(ListType, "static int Main() { var l = new List<int>(); var i = 0; while (i < 9) { l.Add(i); i = i + 1; } var sum = 0; i = 0; while (l.Get(i) is Some(var v)) { sum = sum + v; i = i + 1; } if (l.Get(9) is None) { return sum + 6; } return 0; }", 42)),
+        ("generic class over references", () => AssertProgram(ListType + NodeType, """static int Main() { var l = new List<Node>(); var s = new List<string>(); var i = 0; while (i < 9) { l.Add(new Node(i, null)); s.Add("x"); i = i + 1; } var sum = 0; i = 0; while (l.Get(i) is Some(var v)) { sum = sum + v.Value; i = i + 1; } if (s.Get(3) == Some("x")) { return sum + 6; } return 0; }""", 42)),
+        ("generic class over tuples", () => AssertProgram(ListType + NodeType, "static int Main() { var l = new List<(int, Node?, byte)>(); var i = 0; while (i < 9) { l.Add((i, new Node(i, null), (byte)i)); i = i + 1; } var sum = 0; i = 0; while (l.Get(i) is Some((var a, Node n, var b))) { sum = sum + a + n.Value + b; i = i + 1; } return sum - 66; }", 42)),
+        ("generic nested in generic", () => AssertProgram(ListType, "static int Main() { var l = new List<List<int>>(); var i = 0; while (i < 6) { var inner = new List<int>(); inner.Add(i); inner.Add(4); l.Add(inner); i = i + 1; } var sum = 0; i = 0; while (l.Get(i) is Some(var x)) { if (x.Get(0) is Some(var a) && x.Get(1) is Some(var b)) { sum = sum + a + b; } i = i + 1; } return sum + 3; }", 42)),
+        ("generic struct layout", () => AssertProgram("struct Pair<A, B> { public A First; public B Second; public Pair(A a, B b) { First = a; Second = b; } public Pair<B, A> Swap() { return new Pair<B, A>(Second, First); } } ", """static int Main() { var p = new Pair<byte, long>((byte)2, 40L).Swap(); var q = new Pair<string, int>("a", 7).Swap(); if (q.Second != "a") { return 1; } return (int)p.First + p.Second; }""", 42)),
+        ("generic type inference", () => AssertProgram(NodeType, "static T Pick<T>(bool first, T a, T b) { if (first) { return a; } return b; } static T First<T>(T[] items) { return items[0]; } static (B, A) Swap<A, B>(A a, B b) { return (b, a); } static int Main() { var n = Pick(false, new Node(1, null), new Node(20, null)); var (x, y) = Swap(2, First(new long[] { 20L })); return n.Value + (int)x + y; }", 42)),
+        ("shared code calls shared code", () => AssertProgram("class Box<T>(T value) { T value = value; public T Get() { return value; } public Box<Box<T>> Nest() { return new Box<Box<T>>(this); } public static Box<T> Make(T v) { return new Box<T>(v); } } ", """static T Unnest<T>(Box<Box<T>> b) { return b.Get().Get(); } static int Main() { var s = Unnest(Box<string>.Make("hi").Nest()); var i = Unnest(Box<int>.Make(42).Nest()); if (s == "hi") { return i; } return 1; }""", 42)),
+        ("generic interface", () => AssertProgram("interface ISource<T> { T Next(); } class Counter(int n) : ISource<int> { int n = n; public int Next() { n = n + 1; return n; } } class Same<T>(T v) : ISource<T> { T v = v; public T Next() { return v; } } struct One<T> : ISource<T> { public T V; public One(T v) { V = v; } public T Next() { return V; } } ", """static T Second<T>(ISource<T> s) { s.Next(); return s.Next(); } static int Main() { var a = Second(new Counter(10)); var b = Second(new Same<string>("b")); var c = Second((ISource<string>)new One<string>("c")); var d = Second((ISource<int>)new One<int>(30)); if (b == "b" && c == "c") { return a + d; } return 0; }""", 42)),
+        ("thunks receive the right dictionary", () => AssertProgram("interface IMaker { int Kind(); } class Tag<T> { public Tag() { } } class Maker<T> : IMaker { public int Kind() { return Kinds.Of<T>(); } } class A { } class B { } class Kinds { public static int Of<T>() { return Id<T>.Make(); } } class Id<T> { public static int Make() { IAny x = new Holder<T>(); if (x is Holder<A>) { return 1; } if (x is Holder<B>) { return 2; } return 3; } } interface IAny { } class Holder<T> : IAny { } ", "static int Main() { var a = new IMaker[] { new Maker<A>(), new Maker<B>(), new Maker<string>(), new Maker<int>() }; return a[0].Kind() * 10 + a[1].Kind() * 10 + a[2].Kind() * a[3].Kind() + 3; }", 42)),
+        ("equatable requirement", () => AssertProgram("struct P { public int X; public string S; public P(int x, string s) { X = x; S = s; } } class C { } ", """static int Same<T>(T a, T b) where T : equatable { if (a == b && a.GetHashCode() == b.GetHashCode()) { return 1; } return 0; } static int Main() { var c = new C(); var n = Same(1, 1) + Same("ab", "ab") + Same(new P(1, "q"), new P(1, "q")) + Same(c, c) + Same((1L, "z"), (1L, "z")); var z = Same(1, 2) + Same("ab", "ac") + Same(new P(1, "q"), new P(1, "r")) + Same(new C(), new C()) + Same<string>("", "a"); return n * 8 + 2 + z; }""", 42)),
+        ("equality compiled under both shapes", () => AssertProgram("", """static int Same<T>(T a, T b) where T : equatable { if (a == b) { return 1; } return 0; } static int Main() { Option<string> none = None; return Same(Some("a"), Some("a")) * 20 + Same(none, Some("a")) + Same(none, none) * 22; }""", 42)),
+        ("string escapes and equality", () => AssertProgram("", "static int Main() { if (\"a\\n\\t\\\\\\\"\" == \"a\\n\\t\\\\\\\"\" && \"é\" != \"e\" && \"\" == \"\") { return 42; } return 1; }", 42)),
+        ("nullable strings", () => AssertProgram("", """static string? Find(int i) { if (i == 0) { return null; } return "yes"; } static int Main() { var a = Find(0); var b = Find(1); if (a == null && b != null && b == "yes" && a != b) { return 42; } return 1; }""", 42)),
+        ("Option of value and reference", () => AssertProgram(NodeType, "static Option<int> Half(int x) { if (x % 2 == 0) { return Some(x / 2); } return None; } static Option<Node> Get(bool b) { if (b) { return Some(new Node(21, null)); } return None; } static int Main() { var sum = 0; if (Half(42) is Some(var h)) { sum = sum + h; } if (Half(3) is Some(var g)) { sum = sum + 100; } if (Get(true) is Some(Node n)) { sum = sum + n.Value; } if (Get(false) is Some(_)) { sum = 0; } return sum; }", 42)),
+        ("Option equality", () => AssertProgram("", "static Option<int> Make(bool some, int v) { var x = Some(v); if (some) { return x; } return None; } static int Main() { if (Make(true, 1) == Some(1) && Make(false, 1) == Make(false, 2) && Make(true, 0) != Make(false, 0)) { return 42; } return 0; }", 42)),
+        ("Option zero value", () => AssertProgram("", "static int Main() { var a = new Option<int>[3]; a[1] = Some(42); if (a[0] is None && a[1] is Some(var x)) { return x; } return 0; }", 42)),
+        ("Result propagation", () => AssertProgram("", """static Result<int, string> Parse(int x) { if (x < 0) { return Err("negative"); } return Ok(x); } static Result<long, string> Add(int a, int b) { var sum = Parse(a)? + Parse(b)?; return Ok(sum); } static int Main() { var n = 0; if (Add(20, 2) is Ok(var v)) { n = n + (int)v; } if (Add(1, -1) is Err(var e) && e == "negative") { n = n + 20; } if (Add(-1, 1) is Ok(_)) { return 0; } return n; }""", 42)),
+        ("Option propagation", () => AssertProgram(NodeType, "static Option<int> First(Option<Node> n) { return Some(n?.Value); } static Option<Node> Bad() { return None; } static int Main() { if (First(Bad()) is None && First(Some(new Node(42, null))) is Some(var x)) { return x; } return 0; }", 42)),
+        ("propagation statement and unit", () => AssertProgram("", "static Result<(), int> Check(int x) { if (x > 3) { return Err(x); } return Ok(()); } static Result<(), int> All() { Check(1)?; Check(42)?; Check(5)?; return Ok(()); } static int Main() { if (Check(1) != Ok(())) { return 1; } if (All() is Err(var e)) { return e; } return 0; }", 42)),
+        ("propagation in generic code", () => AssertProgram("", """static Result<U, E> Second<T, U, E>(Result<T, E> a, Result<U, E> b) { a?; return Ok(b?); } static Result<T, string> Fail<T>(string e) { return Err(e); } static int Main() { var x = Second(Fail<int>("bad"), Fail<string>("worse")); var y = Second<string, long, string>(Ok("a"), Ok(42L)); if (x != Err("bad")) { return 1; } if (y is Ok(var v)) { return (int)v; } return 0; }""", 42)),
+        ("type test on interfaces", () => AssertProgram(ShapeTypes + "interface INamed { int Name(); } class Named : IShape, INamed { public int Area() { return 1; } public int Scale(int by) { return by; } public int Name() { return 30; } } ", "static int Kind(IShape s) { if (s is Square q) { return q.Area(); } if (s is Rect r) { return r.W; } if (s is INamed n) { return n.Name(); } return 100; } static int Main() { return Kind(new Square(3)) + Kind((IShape)new Rect(3, 9)) + Kind(new Named()); }", 42)),
+        ("negated type test narrows", () => AssertProgram(ShapeTypes, "static int F(IShape s) { if (!(s is Square q)) { return 2; } return q.Area(); } static int Main() { return F(new Square(6)) + F((IShape)new Rect(1, 1)) + 4; }", 42)),
+        ("type test on nullable", () => AssertProgram(ShapeTypes + NodeType, "static int F(IShape? s, Node? n) { var r = 0; if (s is Square q) { r = r + q.Area(); } if (n is Node m) { r = r + m.Value; } return r; } static int Main() { return F(null, null) + F(new Square(5), null) + F((IShape)new Rect(1, 1), new Node(17, null)); }", 42)),
+        ("type test for a type parameter", () => AssertProgram(ShapeTypes, "static int Count<T>(IShape[] all) where T : IShape { var i = 0; var n = 0; while (i < all.Length) { if (all[i] is T x) { n = n + x.Area(); } i = i + 1; } return n; } static int Main() { var a = new IShape[] { new Square(2), (IShape)new Rect(2, 3), new Square(3) }; return Count<Square>(a) + Count<Rect>(a) + Count<IShape>(a) + 4; }", 42)),
+        ("while with a pattern", () => AssertProgram(ShapeTypes, "static Option<int> Next(int i) { if (i < 9) { return Some(i); } return None; } static int Main() { var i = 0; var sum = 0; while (Next(i) is Some(var x) && x != 100) { sum = sum + x; i = i + 1; } while (Next(i) is Some(var x)) { return 0; } return sum + 6; }", 42)),
+        ("generic statics are separate", () => AssertProgram("""class S<T> { public static readonly int Id = Ids.Of<T>(); public static readonly (int, string) Pair = (S<T>.Id * 2, "s"); } class A { } interface I { } class H<T> : I { } class Ids { public static int Of<T>() { I h = new H<T>(); if (h is H<A>) { return 1; } if (h is H<int>) { return 2; } return 3; } } """, "static int Read<T>() { return S<T>.Pair.Item1; } static int Main() { return S<A>.Id + Read<A>() + Read<int>() * 4 + Read<string>() * 3 + S<int>.Id + S<string>.Id; }", 42)),
+        ("statics initialize in dependency order", () => AssertProgram("class A { public static readonly int X = B.Y + 1; } class B { public static readonly int Y = F(); static int F() { return C.Z * 2; } } class C { public static readonly int Z = 20; public static readonly Option<string> S; } ", "static readonly int Own = A.X; static int Main() { if (C.S is None) { return Own + 1; } return 0; }", 42)),
+        ("statics through interface calls", () => AssertProgram("interface I { int F(); } class P : I { public int F() { return Q.V; } } class Q { public static readonly int V = 42; } class R { public static readonly int W = Call(new P()); static int Call(I i) { return i.F(); } } ", "static int Main() { return R.W; }", 42)),
+        ("sendable requirement", () => AssertProgram("", """static int F<T>(T x) where T : sendable { return 14; } static int Main() { return F(1) + F("a") + F((1, Some(2L))); }""", 42)),
+        ("interfaces compare by reference", () => AssertProgram(ShapeTypes, "static int Main() { IShape a = new Square(1); IShape b = a; IShape c = (IShape)new Rect(1, 1); if (a == b && a != c && c != (IShape)new Rect(1, 1) && a.GetHashCode() == b.GetHashCode()) { return 42; } return 0; }", 42)),
+        ("comparison is not a type argument", () => AssertProgram("", "static int F(bool a, bool b) { if (a && !b) { return 42; } return 1; } static int Main() { var a = 1; var b = 3; var c = 4; return F(a < b, b > c); }", 42)),
+        ("casts beside parentheses", () => AssertProgram("", "static int Main() { var x = 40; var y = (x) + 2; return (int)(long)(y); }", 42)),
+        ("recursive generic with growing references", () => AssertProgram("class N<T>(T v) { T v = v; } ", "static int F<T>(T x, int depth) { if (depth == 0) { return 42; } return F(x, depth - 1); } static int Main() { return F(new N<int>(1), 3); }", 42)),
+        ("generic object in old heap", () => AssertProgram(ListType + NodeType, "static int Main() { var l = new List<Node>(); var i = 0; while (i < 3000) { l.Add(new Node(i, new Node(1, null))); i = i + 1; } var sum = 0; i = 0; while (l.Get(i) is Some(var n)) { var m = n.Next; if (m != null) { sum = sum + m.Value; } i = i + 1; } return sum - 2958; }", 42)),
+        ("deconstruct generic tuple", () => AssertProgram("", """static (T, (U, T)) Mix<T, U>(T a, U b) { var (x, (y, z)) = (a, (b, a)); return (z, (y, x)); } static int Main() { var (a, (b, c)) = Mix((1, "s"), 40L); if (a == c && a.Item2 == "s") { return (int)b + 2; } return 0; }""", 42)),
+        ("missing interface method diagnostic", () => AssertProgramError("interface I { int F(); } class C : I { }", "static int Main() { return 0; }", "'C' does not implement 'I.F'")),
+        ("private interface method diagnostic", () => AssertProgramError("interface I { int F(); } class C : I { int F() { return 1; } }", "static int Main() { return 0; }", "this must be 'public int F()'")),
+        ("wrong interface signature diagnostic", () => AssertProgramError("interface I<T> { T F(T x); } class C : I<int> { public int F(long x) { return 1; } }", "static int Main() { return 0; }", "this must be 'public int F(int x)'")),
+        ("implicit boxing diagnostic", () => AssertProgramError(ShapeTypes, "static void F() { IShape s = new Rect(1, 2); } static int Main() { return 0; }", "Rect")),
+        ("cast to unimplemented interface diagnostic", () => AssertProgramError("interface I { } class C { }", "static void F() { var i = (I)new C(); } static int Main() { return 0; }", "does not implement 'I'")),
+        ("downcast by cast diagnostic", () => AssertProgramError("interface I { } class C : I { }", "static void F(I i) { var c = (C)i; } static int Main() { return 0; }", "Use 'is'")),
+        ("unsatisfied interface constraint diagnostic", () => AssertProgramError("interface I { }", "static void F<T>(T x) where T : I { } static void G() { F(1); } static int Main() { return 0; }", "'int' does not implement 'I'")),
+        ("unsatisfied constraint in type diagnostic", () => AssertProgramError("interface I { } class C<T> where T : I { }", "static void F(C<string> c) { } static int Main() { return 0; }", "'string' does not implement 'I'")),
+        ("nullable does not satisfy constraint diagnostic", () => AssertProgramError("interface I { } class C : I { }", "static void F<T>(T x) where T : I { } static void G(C? c) { F(c); } static int Main() { return 0; }", "does not implement 'I'")),
+        ("equality without equatable diagnostic", () => AssertProgramError("", "static bool F<T>(T a, T b) { return a == b; } static int Main() { return 0; }", "T")),
+        ("slice is not equatable diagnostic", () => AssertProgramError("", "static void F<T>(T a) where T : equatable { } static void G(Slice<int> s) { F(s); } static int Main() { return 0; }", "has no equality")),
+        ("class is not sendable diagnostic", () => AssertProgramError("class C { }", "static void F<T>(T a) where T : sendable { } static void G() { F(new C()); } static int Main() { return 0; }", "is not sendable")),
+        ("zero value of type parameter diagnostic", () => AssertProgramError("", "static T F<T>() { return new T(); } static int Main() { return 0; }", "T")),
+        ("zero array of type parameter diagnostic", () => AssertProgramError("", "static T[] F<T>() { return new T[3]; } static int Main() { return 0; }", "has no zero value")),
+        ("nullable type parameter diagnostic", () => AssertProgramError("", "static void F<T>(T? x) { } static int Main() { return 0; }", "'?' applies only to reference types, not 'T'")),
+        ("cannot infer type argument diagnostic", () => AssertProgramError("", "static int F<T>() { return 1; } static void G() { F(); } static int Main() { return 0; }", "Cannot infer 'T'")),
+        ("infer from None diagnostic", () => AssertProgramError("", "static void F() { var x = None; } static int Main() { return 0; }", "Cannot infer a type for 'x'")),
+        ("infer from Ok diagnostic", () => AssertProgramError("", "static void F() { var x = Ok(1); } static int Main() { return 0; }", "Cannot infer a type for 'x'")),
+        ("wrong type argument count diagnostic", () => AssertProgramError("class C<T> { }", "static void F(C<int, int> c) { } static int Main() { return 0; }", "takes 1 type argument, not 2")),
+        ("propagation in wrong function diagnostic", () => AssertProgramError("", "static Option<int> F() { return None; } static int G() { return F()?; } static int Main() { return 0; }", "needs a function that returns an Option")),
+        ("propagation across kinds diagnostic", () => AssertProgramError("", "static Option<int> F() { return None; } static Result<int, int> G() { return Ok(F()?); } static int Main() { return 0; }", "needs a function that returns an Option")),
+        ("propagation of another error type diagnostic", () => AssertProgramError("", "static Result<int, int> F() { return Ok(1); } static Result<int, string> G() { return Ok(F()?); } static int Main() { return 0; }", "cannot return an error of type 'int'")),
+        ("propagation of plain value diagnostic", () => AssertProgramError("", "static Option<int> F() { return Some(1?); } static int Main() { return 0; }", "'?' needs an Option or a Result")),
+        ("impossible type test diagnostic", () => AssertProgramError("class A { } class B { }", "static bool F(A a) { return a is B; } static int Main() { return 0; }", "is never 'B'")),
+        ("impossible case diagnostic", () => AssertProgramError("", "static bool F(Option<int> a) { return a is Ok(_); } static int Main() { return 0; }", "is never 'Ok'")),
+        ("pattern variable outside match diagnostic", () => AssertProgramError("", "static int F(Option<int> a) { if (a is Some(var x)) { } return x; } static int Main() { return 0; }", "x")),
+        ("pattern variable after or diagnostic", () => AssertProgramError("", "static int F(Option<int> a, bool b) { if (a is Some(var x) || b) { return x; } return 0; } static int Main() { return 0; }", "x")),
+        ("static of unsafe type diagnostic", () => AssertProgramError("class C { static readonly int[] A = new int[3]; }", "static int Main() { return 0; }", "threads cannot safely share")),
+        ("static cycle diagnostic", () => AssertProgramError("class A { public static readonly int X = B.Y; } class B { public static readonly int Y = A.X; }", "static int Main() { return 0; }", "depends on itself")),
+        ("static reads itself diagnostic", () => AssertProgramError("class A { public static readonly int X = F(); static int F() { return X; } }", "static int Main() { return 0; }", "depends on itself")),
+        ("endless instantiation diagnostic", () => AssertProgramError("struct P<T> { public T A; public P(T a) { A = a; } }", "static int F<T>(T x, int n) { if (n == 0) { return 0; } return F(new P<T>(x), n - 1); } static int G() { return F(1, 3); } static int Main() { return 0; }", "endlessly many")),
+        ("endless shared instantiation diagnostic", () => AssertProgramError("class P<T>(T a) { T a = a; }", "static int F<T>(T x, int n) { if (n == 0) { return 0; } return F(new P<T>(x), n - 1); } static int G() { return F(1, 3); } static int Main() { return 0; }", "endlessly many")),
+        ("growing struct diagnostic", () => AssertProgramError("struct P<T> { public Option<P<P<T>>> A; }", "static int Main() { return 0; }", "contains itself")),
+        ("struct containing itself in Option diagnostic", () => AssertProgramError("struct P { public Option<P> A; }", "static int Main() { return 0; }", "contains itself")),
+        ("interface inherits itself diagnostic", () => AssertProgramError("interface A : B { } interface B : A { }", "static int Main() { return 0; }", "inherits from itself")),
+        ("ambiguous interface method diagnostic", () => AssertProgramError("interface A { int F(); } interface B { int F(); }", "static int G<T>(T x) where T : A, B { return x.F(); } static int Main() { return 0; }", "could be from")),
+        ("reserved type name diagnostic", () => AssertProgramError("class Option { }", "static int Main() { return 0; }", "is reserved")),
+        ("reserved function name diagnostic", () => AssertProgramError("", "static int Some(int x) { return x; } static int Main() { return 0; }", "is built in")),
+        ("main error type diagnostic", () => AssertProgramError("", "static Result<(), int> Main() { return Ok(()); }", "must implement 'IError'")),
+        ("generic main class diagnostic", () => AssertProgramError("class P<T> { static int Main() { return 0; } }", "", "cannot be generic")),
+        ("unterminated string diagnostic", () => AssertProgramError("", """static void F() { var s = "abc; } static int Main() { return 0; }""", "Unterminated string")),
+        ("unknown escape diagnostic", () => AssertProgramError("", "static void F() { var s = \"\\q\"; } static int Main() { return 0; }", "Unknown escape")),
+        ("constructor of interface diagnostic", () => AssertProgramError("interface I { }", "static void F() { var i = new I(); } static int Main() { return 0; }", "has no constructors")),
+        ("interface with a field diagnostic", () => AssertProgramError("interface I { int X; }", "static int Main() { return 0; }", "Expected '('")),
+        ("Main returns Ok", () => AssertMainResult("return Ok(());", 0, "")),
+        ("Main returns Err", () => AssertMainResult("return Err(new Bad(\"it broke\"));", 1, "Error: it broke\n")),
+        ("Main propagates Err", () => AssertMainResult("Fail()?; return Ok(());", 1, "Error: é failed\n")),
+        ("Main returns interface error", () => AssertMainResult("return Err(new Bad(\"i\"));", 1, "Error: i\n", "IError")),
+        ("Main returns struct error", () => AssertMainResult("return Err(new Code(7));", 1, "Error: seven\n", "Code")),
+        ("reference instantiations share code", SharedCode),
+        ("overlapping dispatch rows", () => AssertProgram(
+            "interface I { int F(); } interface J { int G(); } class X : I { public int F() { return 1; } } class Y : J { public int G() { return 4; } } class Z : I, J { public int F() { return 10; } public int G() { return 20; } }",
+            "static int F(I i) { return i.F(); } static int G(J j) { return j.G(); } static int Main() { var x = new X(); var y = new Y(); var z = new Z(); return F(x) + F(z) * 2 + G(y) / 4 + G(z); }",
+            42)),
+        ("static order through a later interface call", () => AssertProgram(
+            "interface I { int F(); } class R { public static readonly int W = Call(new P()); static int Call(I i) { return i.F(); } } class P : I { public int F() { return Q.V; } } class Q { public static readonly int V = 42; }",
+            "static int Main() { return R.W; }",
+            42)),
+        ("boxed large struct", () => AssertProgram(
+            NodeType + "interface I { long Sum(); } struct S : I { public byte A; public long B; public Node N; public long C; public long D; public S(Node n) { A = (byte)1; B = 2L; N = n; C = 4L; D = 5L; } public long Sum() { return A + B + N.Value + C + D; } }",
+            "static int Main() { var a = (I)new S(new Node(9, null)); var b = (I)new S(new Node(9, null)); if (a is S s && s.B == 2L && s.D == 5L) { return (int)(a.Sum() + b.Sum()); } return 0; }",
+            42)),
+        ("strings from the host compare by value", HostStrings),
+        ("GC old boxes of pinned references", GcOldBoxes),
+        ("unused None and Ok values", () => AssertProgram("", "static int Main() { var a = 0; (a, _) = (40, None); if ((None, 1) is (_, var b) && None is _) { return a + b + (Ok(2), 1).Item2; } return 0; }", 42)),
+        ("hash of None diagnostic", () => AssertProgramError("", "static int Main() { return None.GetHashCode(); }", "has no equality")),
+        ("equality of None and None diagnostic", () => AssertProgramError("", "static int Main() { if (None == None) { return 1; } return 0; }", "Operator '==' is not defined for 'None'")),
+        ("field named None", () => AssertProgram("class A { public int None = 42; public int G() { return None; } }", "static int Main() { return new A().G(); }", 42)),
+        ("type named None diagnostic", () => AssertProgramError("class None { }", "static int Main() { return 0; }", "is reserved")),
+        ("repeated where clause diagnostic", () => AssertProgramError("interface I { }", "static int F<T>(T a) where T : I where T : equatable { return 0; } static int Main() { return 0; }", "already has a 'where' clause")),
+        ("interface method hides inherited one", () => AssertProgram("interface A { int F(); } interface B : A { int F(); } class X : B { public int F() { return 21; } }", "static int Main() { B b = new X(); A a = b; return b.F() + a.F(); }", 42)),
+        ("patterns in field initializers", () => AssertProgram("class A(Option<int> o) { public bool X = o is Some(var v) && v > 3; public bool Y = o is Some(var v) && v > 4; }", "static int Main() { var a = new A(Some(5)); if (a.X && a.Y) { return 42; } return 0; }", 42)),
+        ("return unit values", () => AssertProgram("", "static T Id<T>(T x) { return x; } static void F() { return Id(()); } static () G() { var u = (); return u; } static int Main() { F(); G(); return 42; }", 42)),
+        ("static field null narrowing", () => AssertProgram("class A<T> { public static readonly string? S = \"q\"; }", "static int F(string s) { return 21; } static int Main() { if (A<int>.S == null || A<string>.S == null) { return 0; } return F(A<int>.S) + F(A<string>.S); }", 42)),
+        ("static field narrowing per instantiation diagnostic", () => AssertProgramError("class A<T> { public static readonly string? S = \"q\"; }", "static int F(string s) { return 21; } static int Main() { if (A<int>.S == null) { return 0; } return F(A<string>.S); }", "Expected 'string', found 'string?'")),
+        ("var pattern keeps narrowing", () => AssertProgram(NodeType, "static int F(Node? a) { var c = 0; while (a != null && a is var m) { c = c + m.Value; a = m.Next; } return c; } static int Main() { return F(new Node(40, new Node(2, null))); }", 42)),
+        ("struct growing exponentially diagnostic", () => AssertProgramError("struct A<T> { Option<A<(T, T)>> X; }", "static int Main() { return 0; }", "Struct 'A' contains itself")),
+        ("unit values", () => AssertProgram("", "static T Id<T>(T x) { return x; } static () F() { return (); } static int Main() { var u = Id(()); F(); if (u == () && Some(()) is Some()) { return 42; } return 1; }", 42)),
+        ("void interface call diagnostic", () => AssertProgramError("interface I { void F(); }", "static void G(I i) { var x = i.F(); } static int Main() { return 0; }", "void call")),
+        ("tuple type pattern", () => AssertProgram("", "static int Main() { if (Some((1, (40, \"s\"))) is Some((var a, (int, string) b))) { return a + b.Item1 + 1; } return 0; }", 42)),
+        ("type test on open interface", () => AssertProgram("interface I<T> { } class A<T> : I<T> { }", "static int F<T>() { I<T> x = new A<T>(); if (x is A<int>) { return 40; } if (x is A<string>) { return 2; } return 0; } static int Main() { return F<int>() + F<string>() + F<long>(); }", 42)),
+        ("constructor chain in generic class", () => AssertProgram("class C<T> { public T V; public int N; public C(T v, int n) { V = v; N = n; } public C(T v) : this(v, 40) { } }", "static int Main() { return new C<string>(\"a\").N + (int)new C<long>(2L).V; }", 42)),
+        ("static initializer panics before Main", () => AssertProgramPanic("class A { static readonly int X = 1 % 0; }", "static int Main() { return 0; }", "remainder by zero")),
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -496,6 +621,34 @@ internal static class Program
     }
 
     private const string NodeType = "class Node(int value, Node? next) { public int Value = value; public Node? Next = next; } ";
+
+    private const string ShapeTypes = "interface IShape { int Area(); int Scale(int by); } class Square(int side) : IShape { int side = side; public int Area() { return side * side; } public int Scale(int by) { return side * by; } } struct Rect : IShape { public int W; public int H; public Rect(int w, int h) { W = w; H = h; } public int Area() { return W * H; } public int Scale(int by) { return W * by + H; } } ";
+
+    private const string ListType = "class List<T> { T[]? items; int count; public void Add(T item) { var old = items; if (old == null) { items = new T[4](item); } else { if (count == old.Length) { var larger = new T[count * 2](item); var i = 0; while (i < count) { larger[i] = old[i]; i = i + 1; } items = larger; } else { old[count] = item; } } count = count + 1; } public int Count() { return count; } public Option<T> Get(int i) { var a = items; if (a == null || i < 0 || i >= count) { return None; } return Some(a[i]); } } ";
+
+    private static void AssertMainResult(string body, int expectedExitCode, string expectedError, string errorType = "Bad")
+    {
+        var (exitCode, error) = BuildAndRun($$"""
+            class Bad(string text) : IError { string text = text; public string Message() { return text; } }
+            struct Code : IError { int value; public Code(int v) { value = v; } public string Message() { if (value == 7) { return "seven"; } return "other"; } }
+            class Program { static Result<int, Bad> Fail() { return Err(new Bad("é failed")); } static Result<(), {{errorType}}> Main() { {{body}} } }
+            """);
+        Assert.Equal(expectedExitCode, exitCode);
+        Assert.Equal(expectedError, error);
+    }
+
+    private static void SharedCode()
+    {
+        var assembly = AvaCompiler.CompileToAssembly("""
+            class A { } class B { }
+            class Program {
+                static T Same<T>(T x) { return x; }
+                static int Main() { Same(new A()); Same(new B()); Same("s"); Same(1); Same(2); Same(3L); return 0; }
+            }
+            """);
+        Assert.Contains("\nAva_Program_Same_2:", assembly);
+        Assert.Contains("\nAva_Program_Same_3:", assembly, negate: true);
+    }
 
     /// <summary>Runs a program that allocates far more than the given number of MiB.</summary>
     private static void AssertHeapLimited(int limit, string members)
@@ -744,6 +897,72 @@ internal static class Program
         "void *Ava_Program_Make(void); int main(void) { Ava_Program_Make(); return 0; }",
         ["Ava_Program_Make"],
         result => Assert.Contains("this thread has not entered the runtime", result.Error));
+
+    /// <summary>Equal literals are one object, so only a host can supply equal strings that are distinct.</summary>
+    private static void HostStrings() => RunWithHost(
+        WrapClass("""
+            static bool Same<T>(T a, T b) where T : equatable { return a == b; }
+            static int Hash<T>(T a) where T : equatable { return a.GetHashCode(); }
+            static bool Direct(string a, string b) { return a == b; }
+            static bool Shared(string a, string b) { return Same(a, b) && Same(Some((1, a)), Some((1, b))); }
+            static bool Hashes(string a, string b) { return a.GetHashCode() == b.GetHashCode() && Hash(a) == Hash(b) && Hash(a) == a.GetHashCode(); }
+            static int Main() { return 0; }
+            """),
+        """
+        #include <stdbool.h>
+        #include <stdint.h>
+        struct text { uint64_t header; uint32_t hash; int32_t length; char bytes[8]; };
+        static struct text a = {3, 0, 3, "abc"}, b = {3, 0, 3, "abc"}, c = {3, 0, 3, "abd"}, d = {3, 0, 4, "abcd"};
+        bool Ava_Program_Direct(void *, void *), Ava_Program_Shared(void *, void *), Ava_Program_Hashes(void *, void *);
+        void ava_thread_register(void), ava_thread_enter(void);
+        int main(void) {
+            ava_thread_register();
+            ava_thread_enter();
+            if (!Ava_Program_Direct(&a, &b) || Ava_Program_Direct(&a, &c) || Ava_Program_Direct(&a, &d)) return 1;
+            if (!Ava_Program_Shared(&a, &b) || Ava_Program_Shared(&a, &c) || Ava_Program_Shared(&a, &d)) return 2;
+            if (!Ava_Program_Hashes(&a, &b) || Ava_Program_Hashes(&a, &c)) return 3;
+            return 0;
+        }
+        """,
+        ["Ava_Program_Direct", "Ava_Program_Shared", "Ava_Program_Hashes"],
+        result => Assert.Equal(0, result.ExitCode, $"Host failed: {result}."));
+
+    /// <summary>With the nursery full of pins, new boxes start out old but may refer to a pinned young object.</summary>
+    private static void GcOldBoxes() => RunWithHost(
+        NodeType + "interface I { } struct Holder : I { public Node N; public Holder(Node n) { N = n; } } " + WrapClass("""
+            static Node Make(int v) { return new Node(v, null); }
+            static int[] Block() { return new int[15000]; }
+            static I Wrap(Node n) { return (I)new Holder(n); }
+            static bool Holds(I box, Node n) { return box is Holder h && h.N == n && h.N.Value == 42; }
+            static void Churn() { var i = 0; while (i < 200000) { new Node(i, null); i = i + 1; } }
+            static int Main() { return 0; }
+            """),
+        """
+        #include "ava_runtime.h"
+        typedef struct ava_object object;
+        object *Ava_Program_Make(int), *Ava_Program_Block(void), *Ava_Program_Wrap(object *);
+        bool Ava_Program_Holds(object *, object *);
+        void Ava_Program_Churn(void);
+        enum { BLOCKS = 40, BOXES = 40000 };
+        static struct ava_handle *blocks[BLOCKS], *boxes[BOXES];
+        int main(void) {
+            ava_thread_register();
+            ava_thread_enter();
+            object *node = Ava_Program_Make(42);
+            struct ava_handle *pin = ava_handle_create(node, true), *handle = ava_handle_create(node, false);
+            for (int i = 0; i < BLOCKS; i++) blocks[i] = ava_handle_create(Ava_Program_Block(), true);
+            for (int i = 0; i < BOXES; i++) boxes[i] = ava_handle_create(Ava_Program_Wrap(node), false);
+            ava_handle_free(pin);
+            for (int i = 0; i < BLOCKS; i++) ava_handle_free(blocks[i]);
+            Ava_Program_Churn();
+            if (ava_handle_get(handle) == node) return 1;
+            for (int i = 0; i < BOXES; i++)
+                if (!Ava_Program_Holds(ava_handle_get(boxes[i]), ava_handle_get(handle))) return 2;
+            return 0;
+        }
+        """,
+        ["Ava_Program_Make", "Ava_Program_Block", "Ava_Program_Wrap", "Ava_Program_Holds", "Ava_Program_Churn"],
+        result => Assert.Equal(0, result.ExitCode, $"Host failed: {result}."));
 
     /// <summary>Links Ava functions into a C program, with each set of registers, and checks what it does.</summary>
     private static void RunWithHost(
