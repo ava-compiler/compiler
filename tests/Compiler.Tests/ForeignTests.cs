@@ -83,6 +83,7 @@ internal static partial class Program
         ("overlapping and packed fields through pointers", () => AssertProgram(Union + "[Pack(1)] struct K { public byte A; public long B; public U V; } ", "static int Main() { unsafe { using var a = new Arena(); var p = (U*)a.Allocate(4 * sizeof(U)); var u = p + 1; u->L = 4294967338L; u->B = (byte)1; var k = (K*)a.Allocate(3 * sizeof(K)); k[1].B = -5L; k[1].V = *u; k[1].A = (byte)9; k[2] = k[1]; if (u->I == 42 && k[2].B == -5L && k[2].V.I == 42 && k[0].B == 0L && sizeof(K) == 25) { return k[2].V.I * k[2].V.B; } } return 0; }", 42)),
         ("enum attribute diagnostic", () => AssertProgramError("[Pack(1)] enum E { A }", "static int Main() { return 0; }", "Pack")),
 
+        ("switch on an unnamed enum value from memory", () => AssertProgramPanic("enum E { A = 1, B }", "static int F(E e) => e switch { E.A => 1, E.B => 2 }; static int Main() { unsafe { var p = (E*)Memory.Allocate(sizeof(E)); return F(*p); } }", "Ava panic")),
         ("packed struct", () => AssertProgram("[Pack(1)] struct P { public byte A; public long B; public short C; public int D; } class Box(P p) { public P V = p; }", """
             static P Make(byte a, long b) { var p = new P(); p.A = a; p.B = b; p.C = (short)-2; p.D = 70000; return p; }
             static P Echo(int x, P p) { p.D = p.D + x; return p; }

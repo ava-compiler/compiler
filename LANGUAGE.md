@@ -835,7 +835,7 @@ A `static extern` function with `[Import("name")]` stands for the C function of 
 | `(A, B) -> R`, `((A, B) -> R)?`, only as a parameter | `R (*)(A, B)` |
 
 - **Objects** cannot be passed, because the garbage collector moves them. Pass a pointer to an array with `fixed` instead.
-- **Enums:** a number from C that no member has panics. Inside structs and behind pointers it is not checked.
+- **Enums:** a number from C that no member has panics. Inside structs and behind pointers it is not checked, but a `switch` on it panics if no case matches.
 - **Strings** are copied for the call, with a zero at the end. C must not keep the pointer or free it. A string that itself contains a zero character panics. `null` becomes a null pointer.
 - **Functions:** the argument must be the name of a static function that is not generic, or `null` if the parameter allows it. C may keep the pointer and call it at any time, except in a signal handler. A panic in it ends the program.
 - **`[Blocking]`** is for a C function that may wait or run for long. Other threads can then collect garbage in the meantime. Without it, they wait until the function returns or calls back.

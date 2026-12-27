@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.28 — high-level design, project identity, and cross-cutting semantics settled (151 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.29 — high-level design, project identity, and cross-cutting semantics settled (162 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-27
@@ -155,7 +155,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D129 | `switch` coverage | Numbers, `bool`, null, `Option`, `Result`, and tuples of these can be covered **without `_`**. A `switch` on classes or interfaces always needs `_`. | 2026-12-27 |
 | D130 | Attribute schedule | Built-in attributes (D56) arrive **with the features that use them**: C interop and layout in step 8, tests in step 11. | 2026-12-27 |
 | D131 | Null checks in lambdas | A null check on a field, even a `readonly` one, **does not carry into a lambda**, which may run while the object is still being constructed. | 2026-12-27 |
-| D132 | Sharing classes | A class is `sendable` only if **marked `readonly`** (D69). This is never inferred. | 2026-12-27 |
+| D132 | Sharing classes | A program's class is `sendable` only if **marked `readonly`** (D69). This is never inferred. The library's `synchronized` classes are sendable too (D137). | 2026-12-27 |
 | D133 | Sendable functions | **`sendable (A) -> R`** is a type of its own. A lambda converts to it if every capture is sendable and never assigned after its declaration. It converts to the plain type, not the reverse. | 2026-12-27 |
 | D134 | Readonly interfaces | A **`readonly interface`** can be implemented only by readonly types, and its values are sendable. `IError` is not one. | 2026-12-27 |
 | D135 | Generic readonly types | A field of type `T` in a readonly type needs **`where T : sendable`**. | 2026-12-27 |
@@ -164,17 +164,28 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D138 | C functions | **`[Import("name")] static extern`** declares one, and calling it needs unsafe code. Libraries are named on the command line: `ava build X.ava helper.o -L dir -l m`. Unused imports need no library. | 2026-12-27 |
 | D139 | Strings to C | `string` parameters are passed as a **zero-terminated copy** that is freed after the call. A string that contains a zero character panics. C cannot return strings. | 2026-12-27 |
 | D140 | Callbacks from C | An `extern` parameter can have a function type, and the argument is the **name of a static function** that is not generic. This is an exception to D124. | 2026-12-27 |
-| D141 | Layout attributes | **`[Pack(n)]`** on structs and **`[Offset(n)]`** on all of a struct's fields or none (D48). Fields that overlap can be used only in unsafe code, and such a struct has no `==`. | 2026-12-27 |
+| D141 | Layout attributes | **`[Pack(n)]`** on structs and **`[Offset(n)]`** on all of a struct's fields or none (D48), only for structs that are **not generic and contain no references**. Fields that overlap can be used only in unsafe code, and such a struct has no `==`. | 2026-12-27 |
 | D142 | `using` | **`IDisposable`** with `void Dispose()`, and both `using (var x = e) { }` and `using var x = e;`. | 2026-12-27 |
 | D143 | `using` resources | The variable and a struct's fields **cannot be assigned**, and a nullable resource must be checked against null first. | 2026-12-27 |
 | D144 | Casts to enums | A cast **panics if no member has the number**, as does such a value from C, except inside structs and behind pointers. There is no direct cast between two enums. | 2026-12-27 |
 | D145 | Enum members | Their values are **integer literals and must differ**. An enum needs at least one member. | 2026-12-27 |
 | D146 | Enum zero values | An enum has a zero value **only if a member is 0**. | 2026-12-27 |
-| D147 | Enums in `switch` | Naming every member covers an enum, and a case for `_` after that is **unreachable, so an error**. | 2026-12-27 |
-| D148 | Pointers in declarations | Fields, parameters, and return types can name pointer types anywhere, but **safe code cannot use their values**. | 2026-12-27 |
+| D147 | Enums in `switch` | Naming every member covers an enum, and a case for `_` after that is **unreachable, so an error**. If the value is a number without a member, which D144 allows inside C structs and behind pointers, the `switch` **panics**. | 2026-12-27 |
+| D148 | Pointers in declarations | Fields, parameters, and return types can name pointer types anywhere, but **safe code cannot use their values**. What they point to cannot be or contain a reference or a type parameter. | 2026-12-27 |
 | D149 | Unsafe members and lambdas | Lambdas in unsafe code are unsafe too, but cannot use the pointer of a `fixed`. An `unsafe` method **cannot implement or override** one that is not. | 2026-12-27 |
 | D150 | `unchecked` and `sizeof` | Both **need unsafe code**. `unchecked` does not reach into called functions or lambdas. | 2026-12-27 |
-| D151 | Untyped memory | **`void*`**, `Memory.Allocate(size)`, `Memory.Free(pointer)`, and `Arena` with `Allocate`, `Reset`, and `Dispose` (D61). Memory is zeroed. Safe code can call `Dispose`. | 2026-12-27 |
+| D151 | Untyped memory | **`void*`**, `Memory.Allocate(size)`, `Memory.Free(pointer)`, and `Arena` with `Allocate`, `Reset`, and `Dispose` (D61). Memory is zeroed. Amending D61, **safe code can call `Arena.Dispose`**, but nothing else here. | 2026-12-27 |
+| D152 | Async calls with local values | A call that returns a task can take values that are not sendable, as arguments or receiver, **only if it is awaited at once**, because the caller is then paused. This amends the rule in 3.2 that they must always be sendable. An async lambda that captures such values is accepted only where the parameter is declared to return a task. | 2026-12-27 |
+| D153 | Task groups | **`await TaskGroup.Open(async group => ...)`**. `group.Run(f)` starts work on another thread, and the `await` ends when all of the group's tasks have. | 2026-12-27 |
+| D154 | Locks | **`Mutex<T>`** creates and owns its value, which only the lambda given to **`With`** can reach. Both lambdas and the result must be sendable. The lambda cannot use `await`, and locking the same mutex again inside it panics. | 2026-12-27 |
+| D155 | Channels | **`Channel<T>`** always has a fixed capacity, with `Send`, `Receive`, and `Close`. `Send` returns false once the channel is closed, and `Receive` returns `None` once it is closed and empty. | 2026-12-27 |
+| D156 | Cancellation | **`group.Cancel()`**, without tokens. Every `await` is a point where a canceled task can stop, as is `Task.CheckCanceled()`. `task.Outcome()` and `Task.Timeout(milliseconds, f)` return an `Option`, which is `None` if the task was canceled or took too long. | 2026-12-27 |
+| D157 | Errors across tasks | **`IError` becomes a `readonly interface`**, amending D134, so error types must be readonly. | 2026-12-27 |
+| D158 | Task results | They must be sendable, unless the call is awaited at once. A task that nobody uses, as in `Fetch(1);`, is an **error**. | 2026-12-27 |
+| D159 | Atomic numbers | **`AtomicInt` and `AtomicLong`** with `Load`, `Store`, `Add`, and `CompareExchange`. `Add` panics on overflow. | 2026-12-27 |
+| D160 | Limits of `await` | Async lambdas are allowed. `await` is an error in a `fixed` block and in a function that C calls. `Dispose()` stays synchronous, so there is no `await using`. | 2026-12-27 |
+| D161 | Threads | The pool has **one thread per processor core**, which `AVA_THREADS` changes. Another thread takes over while one is in a `[Blocking]` call. There are no raw threads for now. | 2026-12-27 |
+| D162 | Order of step 10 | **`async` on one thread, then many threads, then waiting for files and sockets.** | 2026-12-27 |
 
 ### 3.1 Accepted outline by area
 
@@ -183,12 +194,12 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - The language and project are named **Ava**. The command-line tool is `ava`, and source files use `.ava`.
 - Ava is released under the **Apache License 2.0**. The full license text is in `LICENSE` at the repository root; the copyright holder is “The Ava Project Authors.”
 
-**Memory, GC, and low-level control (D6, D7, D19, D23, D44, D47, D48, D60, D61, D63, D69, D71, D75, D79, D82, D87, D99–D101).**
+**Memory, GC, and low-level control (D6, D7, D19, D23, D44, D47, D48, D60, D61, D63, D69, D71, D75, D79, D82, D87, D99–D101, D138–D143, D148–D151).**
 
 - Safe code uses GC-managed references, value types, and slices. `unsafe` provides raw pointers, manual allocation/free, arenas, and FFI.
 - GC target: precise, generational, moving, compacting, high allocation throughput, low pauses; the initial collector is stop-the-world. Stack maps, safepoints, write barriers, and handles/pinning are backend/runtime requirements.
 - Managed references cross into unmanaged memory only as opaque GC handles. Lexically scoped pinning yields raw pointers valid only inside the `unsafe` pin scope.
-- `Arena` is an explicit standard-library type used from `unsafe`: create/reset/dispose, raw-pointer allocation, bulk free, no individual free, no special syntax.
+- `Arena` is an explicit standard-library type used from `unsafe`: create/reset/dispose, raw-pointer allocation, bulk free, no individual free, no special syntax. Only `Dispose` can also be called from safe code (D151).
 - Mutable by default, with shallow `readonly` fields/locals, `const`, and class/struct-level `readonly` for verified deep immutability.
 - Safe indexing is always bounds-checked; optimization elides provable checks; unchecked access requires `unsafe`.
 - Safe integer arithmetic and checked conversions trap on overflow; division/remainder/shift edge cases follow D79 and D87. Explicit helpers express wrapping, truncation, or saturation.
@@ -202,7 +213,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Reference types are non-nullable unless `T?`, with stable-value flow-sensitive checking and constructor definite-assignment rules. `Option<T>` is the generic/value-type optional representation.
 - A panic aborts immediately; no unwinding, recovery, or cleanup. The built-in `panic()` expression has type `Never`, is bottom-compatible with every expected type, and preserves lazy evaluation (D89).
 - Entry point is a unique static `Main` in a class, with no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, `Task`, `Task<int>`, or `Task<Result<(), E>>`. `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1; `E` implements the prelude interface `IError` (D103).
-- Still open: panic/cancellation message and exit-code details, and concrete async-entry syntax.
+- Still open: panic/cancellation message and exit-code details.
 
 **Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D151).**
 
@@ -227,14 +238,14 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - C# codebase: layered solution (`Compiler.Core`, `Compiler.Cli`, runtime sources, stdlib sources, test projects). Early native output includes DWARF line/source information.
 - Still open: full variable/type debug information, further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
 
-**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82).**
+**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D162).**
 
 - OS threads plus `async`/`await`; async functions start eagerly and run synchronously until the first incomplete `await`, then return `Task`/`Task<T>`; continuations run on a work-stealing thread pool; Linux I/O uses epoll. No `async void`, no captured synchronization context.
 - Safe code is data-race-free via `Local`/`Sendable` derivation, deep immutability, and trusted synchronized wrappers. Mutable graphs have no exclusive transfer in v1; `unsafe` may implement trusted wrappers.
 - Every task is group-owned and awaited by its group on scope exit. Cancellation is cooperative and explicit; ordinary `Err` values do not cancel siblings. No detached safe tasks.
 - Declared blocking FFI/OS work uses runtime transitions and scheduler offload. No language-level unwinding crosses FFI.
 - Bootstrap runtime is minimal C/assembly linked dynamically against libc; components migrate later.
-- Still open: concrete awaitable/outcome/cancellation-token/task-group APIs, state-machine layout, trusted-wrapper audit process, runtime/stdlib boundary, scheduler tuning, and marshaling API.
+- Still open: state-machine layout, runtime/stdlib boundary, scheduler tuning, and marshaling API.
 
 **Code organization, packaging, and standard library (D20, D25, D30, D49, D52–D53, D57–D58, D65, D77, D78, D81, D84).**
 
@@ -253,7 +264,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 
 ### 3.2 Cross-cutting semantic rules (D68–D90)
 
-**Capabilities, sharing, and immutability (D68, D69).**
+**Capabilities, sharing, and immutability (D68, D69, D131–D137, D152).**
 
 - `Local` is the default capability for mutable object graphs. A `Local` value cannot be captured by a spawned task or safe thread wrapper, sent through a channel, returned as a task result across threads, or stored in a `Sendable` closure.
 - `Sendable` is derived recursively for primitives, enums, strings, tuples, and value types whose fields are all `Sendable`. Copying such a value across a task boundary cannot share mutable state.
@@ -261,7 +272,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Mutable arrays and slices remain `Local` unless enclosed in a deeply immutable or synchronized wrapper. Function values are `Sendable` only when their captured environment is `Sendable`; a by-reference mutable capture normally prevents this.
 - v1 has no exclusive transfer of a mutable object graph. Retaining an alias and sending the same graph to another task is rejected rather than interpreted as a move.
 - Task APIs and generic code that cross a thread boundary require the built-in `sendable` requirement. This is a compiler-derived predicate, not a user-implemented marker interface.
-- Async arguments and an async receiver must be `Sendable` whenever they can be observed after suspension. Private mutable locals wholly confined to one serialized async state machine may remain `Local`; they become subject to boundary checks if passed to children or otherwise shared.
+- Async arguments and an async receiver must be `Sendable` whenever they can be observed after suspension, unless the call is awaited at once (D152). Private mutable locals wholly confined to one serialized async state machine may remain `Local`; they become subject to boundary checks if passed to children or otherwise shared.
 - Type-level `readonly` recursively requires immutable fields and base types. A `readonly` field or local only prevents reassignment of that field or local; it does not freeze the referenced graph.
 - Safe statics must be compile-time constants, readonly value-safe `Sendable` values, deeply immutable objects, or trusted synchronized objects. Interior mutation is exposed only through synchronized/atomic wrappers whose implementations may use `unsafe`.
 - A constructor may not leak `this` or make a virtual/abstract call while doing so could expose unassigned non-nullable state or an incompletely established deeply immutable graph. Direct field reads participate in definite-assignment analysis.
@@ -277,7 +288,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Null-state narrowing follows stable locals that have not been assigned since the check and are not mutably captured, plus readonly fields after construction. Mutable fields, mutable captures, and arbitrary properties are not narrowed across uses.
 - Zero-filled length-only array creation is available only when zero is a valid value of the element type. In particular, a non-nullable reference or a struct containing one has no implicit zero value. Other arrays require an initial value copied to every element or a per-index initializer; reference elements must not accidentally alias unless the same initial reference is explicitly requested.
 
-**Tasks, cancellation, and cleanup (D71, D72, D76).**
+**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D162).**
 
 - The runtime creates a root task group for `Main`. Direct async calls and explicit group spawns create children of the current group; task-group context follows async execution but is not a synchronization context and never implies thread affinity.
 - Leaving a group waits for all descendants, even if their task handles were ignored. Safe v1 has no detached tasks, fire-and-forget API, or general blocking `Task.Wait`; asynchronous entry points provide the synchronous/runtime bridge. Raw OS-thread creation is `unsafe`; any safe thread wrapper must be scoped and enforce the same `Sendable` rules.
@@ -356,8 +367,8 @@ The high-level shape and cross-cutting semantics are settled. The following need
 | ID | Topic | Key questions to settle |
 |----|-------|-------------------------|
 | Q60 | Compiler internals | Exact pass list and ordering; capability/definite-assignment analysis boundaries; split between machine IR, instruction selection, and register allocation; full DWARF variable/type information; optimization priorities; repo/directory layout. |
-| Q61 | Concrete type/declaration specification | Surface syntax for built-in requirements, deep `readonly`, floating-point types/conversions, `using`, per-index array initializers, built-in attributes, and interop layout; exact error-formatting interface; panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
-| Q62 | Runtime and concurrency specification | Concrete awaitable/outcome/cancellation-token/task-group APIs; async state-machine shape; cancellation points; trusted-wrapper audit mechanism; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
+| Q61 | Concrete type/declaration specification | Floating-point types/conversions and attributes for tests; panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
+| Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
 | Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
 | Q64 | Repository layout and first public release | Directory layout for compiler, runtime, stdlib, and tests; conformance-suite organization; first public milestone; quantitative performance/release budgets. (Name and license settled by D66–D67.) |
 
@@ -397,7 +408,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D151 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D162 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -410,7 +421,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D151 | See Section 3 | Accepted 2026-12-27 |
+| D1–D162 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |
