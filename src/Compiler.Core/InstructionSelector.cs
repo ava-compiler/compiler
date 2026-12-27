@@ -232,9 +232,9 @@ internal sealed class InstructionSelector
         foreach (var located in block.Instructions)
         {
             sourceOffset = located.SourceOffset;
-            if (located.Instruction is MirPanic)
+            if (located.Instruction is MirPanic panic)
             {
-                Terminate(new MachinePanic(PanicKind.Explicit));
+                Terminate(new MachinePanic(panic.Kind));
                 return;
             }
             if (!ReferenceEquals(located.Instruction, fused))

@@ -49,7 +49,7 @@ internal sealed record LocatedMirInstruction(MirInstruction Instruction, int Sou
 
 internal abstract record MirInstruction;
 
-internal sealed record MirPanic : MirInstruction;
+internal sealed record MirPanic(PanicKind Kind = PanicKind.Explicit) : MirInstruction;
 
 internal sealed record MirPhi(int Destination, ScalarType Type, Dictionary<int, int> Sources);
 
@@ -458,9 +458,9 @@ internal static class MirBuilder
         {
             switch (expression)
             {
-                case HirPanic:
+                case HirPanic panic:
                     if (current!.Terminator is null)
-                        current.Instructions.Add(new LocatedMirInstruction(new MirPanic(), sourceOffset));
+                        current.Instructions.Add(new LocatedMirInstruction(new MirPanic(panic.Kind), sourceOffset));
                     SetTerminator(current, new MirUnreachable());
                     return [];
                 case HirLiteral literal:

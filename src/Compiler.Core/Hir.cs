@@ -73,7 +73,7 @@ internal sealed record HirReturn(HirExpression? Value, int Position) : HirStatem
 
 internal abstract record HirExpression(AvaType Type);
 
-internal sealed record HirPanic() : HirExpression(AvaType.Never);
+internal sealed record HirPanic(PanicKind Kind = PanicKind.Explicit) : HirExpression(AvaType.Never);
 
 internal sealed record HirLiteral(ulong Value, ScalarType Scalar) : HirExpression(AvaType.FromScalar(Scalar));
 
