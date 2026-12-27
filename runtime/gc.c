@@ -39,6 +39,8 @@ extern const struct ava_safepoint_entry ava_safepoints[];
 extern const uint32_t ava_safepoint_count;
 extern const uint32_t ava_stack_maps[];
 extern const char ava_code_start[], ava_code_end[];
+extern struct ava_object **const ava_static_roots[]; /* The references in static fields. */
+extern const uint32_t ava_static_root_count;
 
 /* Matches the order of PhysicalRegister in MachineIr.cs. */
 enum { REGISTER_COUNT = 14, RAX = 0, R11 = 9 };
@@ -344,6 +346,8 @@ static void visit_stack(struct context *context, visitor visit) {
 static void visit_roots(visitor visit) {
     for (struct ava_handle *handle = handles; handle != NULL; handle = handle->next)
         visit(&handle->object);
+    for (uint32_t index = 0; index < ava_static_root_count; index++)
+        visit(ava_static_roots[index]);
     for (struct ava_thread *thread = threads; thread != NULL; thread = thread->next_thread) {
         if (thread->context != NULL)
             visit_stack(thread->context, visit);

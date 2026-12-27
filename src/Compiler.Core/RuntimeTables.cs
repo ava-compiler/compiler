@@ -131,14 +131,27 @@ internal sealed class RuntimeTables
         }
 
         output.AppendLine(".bss");
+        var roots = new List<string>();
         foreach (var (entity, label) in labels)
         {
             if (entity is StaticEntity { FieldType: var type })
             {
                 output.AppendLine($".balign {Number(type.Alignment)}");
                 output.AppendLine($"{label}: .zero {Number(type.Size)}");
+                roots.AddRange(type.Leaves
+                    .Where(leaf => leaf.Type == ScalarType.Reference)
+                    .Select(leaf => $"    .quad {label} + {Number(leaf.Offset)}"));
             }
         }
+
+        // Where the static fields hold references, for the collector.
+        output.AppendLine(".section .data.rel.ro, \"aw\"");
+        output.AppendLine(".balign 8");
+        output.AppendLine(".globl ava_static_roots, ava_static_root_count");
+        output.AppendLine("ava_static_roots:");
+        foreach (var root in roots)
+            output.AppendLine(root);
+        output.AppendLine($"ava_static_root_count: .long {Number(roots.Count)}");
     }
 
     /// <summary>
