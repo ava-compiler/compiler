@@ -734,6 +734,7 @@ internal static partial class Program
         ("constructor chain in generic class", () => AssertProgram("class C<T> { public T V; public int N; public C(T v, int n) { V = v; N = n; } public C(T v) : this(v, 40) { } }", "static int Main() { return new C<string>(\"a\").N + (int)new C<long>(2L).V; }", 42)),
         ("static initializer panics before Main", () => AssertProgramPanic("class A { static readonly int X = 1 % 0; }", "static int Main() { return 0; }", "remainder by zero")),
         .. EnumTests,
+        .. UsingTests,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.

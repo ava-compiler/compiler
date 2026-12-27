@@ -10,6 +10,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Functions](#functions)
 - [Classes](#classes)
 - [Structs](#structs)
+- [Enums](#enums)
 - [Properties](#properties)
 - [Inheritance](#inheritance)
 - [Interfaces](#interfaces)
@@ -20,12 +21,13 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Option, Result, and errors](#option-result-and-errors)
 - [Patterns and switch](#patterns-and-switch)
 - [Function types and lambdas](#function-types-and-lambdas)
+- [Cleanup with using](#cleanup-with-using)
 - [Panics](#panics)
 - [Not available yet](#not-available-yet)
 
 ## Programs
 
-A program is one `.ava` file of classes, structs, and interfaces, in any order. Exactly one of them has a static `Main` without parameters.
+A program is one `.ava` file of classes, structs, interfaces, and enums, in any order. Exactly one class has a static `Main` without parameters.
 
 ```csharp
 class Program
@@ -71,6 +73,7 @@ There is no input or output yet, so the exit code and that error message are a p
 | `()` or `void` | value | The unit type, whose only value is `()` |
 | `(A, B)` | value | [Tuple](#tuples) |
 | `struct` types | value | [Structs](#structs) |
+| `enum` types | value | [Enums](#enums) |
 | `Option<T>`, `Result<T, E>` | value | [Optional values and errors](#option-result-and-errors) |
 | `Slice<T>` | value | A [view of part of an array](#arrays-and-slices) |
 | `string` | reference | Immutable UTF-8 text |
@@ -83,13 +86,13 @@ Assigning a value type copies it. Assigning a reference type copies the referenc
 
 ### Zero values
 
-Numbers, `bool`, and nullable references have a zero value: `0`, `false`, and `null`. The zero value of an `Option` is `None`, and that of a `Slice` is empty. `Result` has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
+Numbers, `bool`, and nullable references have a zero value: `0`, `false`, and `null`. The zero value of an `Option` is `None`, and that of a `Slice` is empty. An enum has one if a member has the value 0. `Result` has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
 
 ### Equality and hashing
 
 `==`, `!=`, and `value.GetHashCode()` compare or hash:
 
-- numbers, `bool`, and strings by value;
+- numbers, `bool`, enums, and strings by value;
 - structs and tuples field by field;
 - classes, interfaces, and arrays by identity.
 
@@ -105,7 +108,7 @@ These happen implicitly:
 - `T` converts to `T?`.
 - A tuple converts element by element.
 
-A cast such as `(byte)x` converts between any two integer types and panics if the value does not fit. A struct needs a cast to become an interface, as in `(IShape)rectangle`, because that copies it into a new object.
+A cast such as `(byte)x` converts between any two integer types and panics if the value does not fit. Casts also convert between integers and [enums](#enums). A struct needs a cast to become an interface, as in `(IShape)rectangle`, because that copies it into a new object.
 
 ## Variables and statements
 
@@ -260,6 +263,41 @@ class Program
 ```
 
 A struct is copied when assigned, passed, or returned. Its methods work on a copy, so they cannot change its fields; change them from outside, or return a new value. Structs can implement interfaces but have no inheritance and no property setters. `new Point()` gives the zero value if every field has one.
+
+## Enums
+
+```csharp
+enum Color { Red, Green = 5, Blue }
+
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Weight(Color color) => color switch
+    {
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Blue => 3,
+    };
+
+    static int Main()
+    {
+        var color = (Color)5;
+        if (color == Color.Green && Level.Low < Level.High)
+        {
+            return Weight(color) * 18 + (int)Color.Blue;
+        }
+        return 0;
+    }
+}
+```
+
+An enum is a set of named values. Each has a number, which is one more than that of the member before it unless it is written out. The first is 0. Numbers are stored as an `int`, or as the integer type after the colon. They must be literals, and no two members can have the same one.
+
+- Members are written with the name of the enum, as in `Color.Red`.
+- `==` and `!=` compare values of the same enum, and `<`, `<=`, `>`, and `>=` order them by number.
+- Only a cast converts to and from numbers. Casting a number that no member has panics, so every value has a name and a `switch` that names every member is complete.
+- An enum without a member for 0 has no zero value: `new Level[3]` is an error, and `new Level[3](Level.Low)` is not.
 
 ## Properties
 
@@ -467,7 +505,7 @@ Generic types are invariant: `Box<Dog>` is not a `Box<Animal>`.
 | `equatable` | `==`, `!=`, and `GetHashCode()` |
 | `sendable` | Use where a `sendable` type is needed, such as in static fields |
 
-Numbers, `bool`, strings, and `()` are `sendable`, as are tuples, structs, `Option`, and `Result` made of them.
+Numbers, `bool`, enums, strings, and `()` are `sendable`, as are tuples, structs, `Option`, and `Result` made of them.
 
 ## Option, Result, and errors
 
@@ -556,7 +594,8 @@ class Program
 | `_` | Anything |
 | `var x` | Anything, and names it |
 | `Circle`, `Circle c` | Objects of that type, optionally naming them |
-| `5`, `"a"`, `true` | An equal value; only literals are allowed |
+| `5`, `"a"`, `true` | An equal value; only literals and enum members are allowed |
+| `Color.Red` | That member of an [enum](#enums) |
 | `< 5`, `<= 5`, `> 5`, `>= 5` | Numbers in that range |
 | `null`, `not null` | Null, or anything else |
 | `Some(p)`, `None`, `Ok(p)`, `Err(p)` | That case, if its content matches |
@@ -565,7 +604,7 @@ class Program
 
 Variables of a pattern can be used wherever the match is known to have succeeded.
 
-A `switch` must cover every value, and the compiler names one that is missing. It can tell for numbers, `bool`, null, `Option`, `Result`, and tuples of these. Other types, including classes, always need a case that matches anything. A case that can never be reached is an error, and a case with a `when` guard does not count as covering anything.
+A `switch` must cover every value, and the compiler names one that is missing. It can tell for numbers, `bool`, enums, null, `Option`, `Result`, and tuples of these. Other types, including classes, always need a case that matches anything. A case that can never be reached is an error, and a case with a `when` guard does not count as covering anything.
 
 ## Function types and lambdas
 
@@ -605,12 +644,57 @@ class Program
 - The name of a function is not a value. Write `x => F(x)`.
 - Function types are invariant, and functions cannot be compared.
 
+## Cleanup with using
+
+```csharp
+class Log
+{
+    public int Lines { get; private set; }
+    public void Write() { Lines = Lines + 1; }
+}
+
+class Connection(Log log) : IDisposable
+{
+    readonly Log log = log;
+    public Option<int> Read(int x) => x switch { < 0 => None, _ => Some(x) };
+    public void Dispose() { log.Write(); }
+}
+
+class Program
+{
+    static Option<int> Copy(Log log, int x)
+    {
+        using var source = new Connection(log);
+        using (var target = new Connection(log))
+        {
+            target.Read(x)?;
+        }
+        return source.Read(x);
+    }
+
+    static int Main()
+    {
+        var log = new Log();
+        Copy(log, 0 - 1);
+        Copy(log, 1);
+        return log.Lines + 38;
+    }
+}
+```
+
+`using` declares a variable and calls `Dispose()` on its value when the program leaves the block after it. `using var x = e;` without a block lasts until the end of the block that it is in. `var` can be a type instead.
+
+- The type must implement `IDisposable`, a built-in interface with the method `void Dispose()`. It can be a class, a struct, an interface, or a type parameter with that constraint, but it cannot be nullable.
+- Cleanup runs however the block is left: at its end, or by `return`, `break`, `continue`, or `?`. The last resource is cleaned up first. A returned value is evaluated before that.
+- The variable cannot be assigned, and neither can the fields of a struct in it.
+- A panic runs no cleanup. There are no destructors either, so nothing else calls `Dispose()`.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
 
 - `panic()`, which can stand wherever a value is expected;
-- integer overflow and casts that do not fit;
+- integer overflow and casts that do not fit, or that no enum member matches;
 - remainder by zero;
 - an index or range out of bounds;
 - a negative array length;
@@ -622,12 +706,12 @@ Running out of stack, for example through endless recursion, also ends the progr
 
 - Input, output, and a standard library
 - String operations other than `==`, `!=`, and `GetHashCode()`
-- `char`, floating-point numbers, enums, and constants
+- `char`, floating-point numbers, and constants
 - `for`, `foreach`, `do`, and the `switch` statement
 - `?:`, `+=`, `++`, `??`, `?.`, and bitwise operators
 - Hexadecimal literals and digit separators
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
-- `using`, `unsafe`, calling C, and attributes
+- `unsafe`, calling C, and attributes
 - Threads and `async`
 - Programs of more than one file, namespaces, and packages

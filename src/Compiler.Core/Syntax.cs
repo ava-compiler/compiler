@@ -190,6 +190,14 @@ internal sealed record WhileStatement(
     IReadOnlyList<StatementSyntax> Body,
     int Position) : StatementSyntax(Position);
 
+/// <summary>
+/// <c>using (var f = e) { ... }</c>, or <c>using var f = e;</c>, whose body is the rest of the block around it.
+/// </summary>
+internal sealed record UsingStatement(
+    LocalDeclarationStatement Resource,
+    IReadOnlyList<StatementSyntax> Body,
+    int Position) : StatementSyntax(Position);
+
 internal sealed record BreakStatement(int Position) : StatementSyntax(Position);
 
 internal sealed record ContinueStatement(int Position) : StatementSyntax(Position);

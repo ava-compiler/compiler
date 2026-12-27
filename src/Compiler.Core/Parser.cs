@@ -443,6 +443,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     private IReadOnlyList<StatementSyntax> ParseBlock()
     {
         Expect(TokenKind.LeftBrace, "Expected '{'.");
+        var statements = ParseStatements();
+        Expect(TokenKind.RightBrace, "Expected '}'.");
+        return statements;
+    }
+
+    /// <summary>Parses statements up to the end of the block that they are in.</summary>
+    private IReadOnlyList<StatementSyntax> ParseStatements()
+    {
         var statements = new List<StatementSyntax>();
         while (Current.Kind != TokenKind.RightBrace)
         {
@@ -452,7 +460,6 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
                 continue;
             statements.Add(ParseStatement());
         }
-        Expect(TokenKind.RightBrace, "Expected '}'.");
         return statements;
     }
 
@@ -472,6 +479,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             Expect(TokenKind.RightParen, "Expected ')' after condition.");
             return new WhileStatement(condition, ParseBlock(), keyword.Position);
         }
+
+        if (Current.Kind == TokenKind.Using)
+            return ParseUsing();
 
         if (Match(TokenKind.Break))
         {
@@ -496,6 +506,22 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         }
 
         return ParseExpressionStatement();
+    }
+
+    private UsingStatement ParseUsing()
+    {
+        var keyword = Expect(TokenKind.Using, "Expected 'using'.");
+        var isBlock = Match(TokenKind.LeftParen);
+        var start = Current.Position;
+        var type = Match(TokenKind.Var) ? new VarTypeSyntax(start) : ParseType("Expected 'var' or a type.");
+        var name = Expect(TokenKind.Identifier, "Expected a variable name.");
+        Expect(TokenKind.Assign, "Expected '=' and the resource to use.");
+        var resource = new LocalDeclarationStatement(name.Text, type, ParseExpression(), start);
+        if (isBlock)
+            Expect(TokenKind.RightParen, "Expected ')' after the resource.");
+        else
+            Expect(TokenKind.Semicolon, "Expected ';' after local declaration.");
+        return new UsingStatement(resource, isBlock ? ParseBlock() : ParseStatements(), keyword.Position);
     }
 
     /// <summary>Parses a call or an assignment.</summary>

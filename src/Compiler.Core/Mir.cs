@@ -162,10 +162,12 @@ internal static class MirBuilder
     public static FunctionCode Build(HirFunction function, string symbol, bool needsDictionary, Instantiator program) =>
         new FunctionBuilder(function, symbol, needsDictionary, program).Build();
 
-    private sealed class LoopBlocks(int header, int exit)
+    /// <param name="cleanupCount">How many cleanups there were outside the loop.</param>
+    private sealed class LoopBlocks(int header, int exit, int cleanupCount)
     {
         public int Header { get; } = header;
         public int Exit { get; } = exit;
+        public int CleanupCount { get; } = cleanupCount;
     }
 
     private sealed class Block(int id)
@@ -197,6 +199,9 @@ internal static class MirBuilder
         private readonly List<ScalarType> slotTypes = new();
         private readonly Dictionary<(int Slot, int BlockId), int> definitions = new();
         private readonly Stack<LoopBlocks> loops = new();
+
+        // What to run when leaving the code being built, outermost first.
+        private readonly List<HirExpression> cleanups = new();
         private Block? current;
         private int registerCount;
         private int sourceOffset;
@@ -341,7 +346,7 @@ internal static class MirBuilder
                     var values = returnStatement.Value is null
                         ? []
                         : BuildExpression(returnStatement.Value, function.ReturnType);
-                    SetTerminator(current!, new MirReturn(values));
+                    BuildReturn(values);
                     current = null;
                     break;
                 }
@@ -351,17 +356,46 @@ internal static class MirBuilder
                 case HirWhile whileStatement:
                     BuildWhile(whileStatement);
                     break;
+                case HirUsing use:
+                    BuildUsing(use);
+                    break;
                 case HirBreak:
+                    BuildCleanups(loops.Peek().CleanupCount);
                     EmitGoto(current!, blocks[loops.Peek().Exit]);
                     current = null;
                     break;
                 case HirContinue:
+                    BuildCleanups(loops.Peek().CleanupCount);
                     EmitGoto(current!, blocks[loops.Peek().Header]);
                     current = null;
                     break;
                 default:
                     throw new InvalidOperationException($"Unknown HIR statement {statement.GetType().Name}.");
             }
+        }
+
+        private void BuildUsing(HirUsing statement)
+        {
+            cleanups.Add(statement.Cleanup);
+            BuildStatements(statement.Body);
+            sourceOffset = statement.Position;
+            if (current is not null)
+                BuildCleanups(cleanups.Count - 1);
+            cleanups.RemoveAt(cleanups.Count - 1);
+        }
+
+        /// <summary>Runs the innermost cleanups until only the given number would be left.</summary>
+        private void BuildCleanups(int remaining)
+        {
+            for (var index = cleanups.Count - 1; index >= remaining; index--)
+                BuildExpression(cleanups[index], cleanups[index].Type);
+        }
+
+        /// <summary>Leaves the function with values that are already evaluated.</summary>
+        private void BuildReturn(IReadOnlyList<int> values)
+        {
+            BuildCleanups(0);
+            SetTerminator(current!, new MirReturn(values));
         }
 
         private void BuildIf(HirIf statement)
@@ -426,7 +460,7 @@ internal static class MirBuilder
             }
             SealBlock(body);
 
-            loops.Push(new LoopBlocks(header.Id, exit.Id));
+            loops.Push(new LoopBlocks(header.Id, exit.Id, cleanups.Count));
             current = body;
             BuildStatements(statement.Body);
             if (current is not null)
@@ -900,7 +934,7 @@ internal static class MirBuilder
             var result = source.IsOption
                 ? CreateVariant(propagate.ReturnType, VariantCase.None, [])
                 : CreateVariant(propagate.ReturnType, VariantCase.Err, SelectField(source.PayloadOf(VariantCase.Err)!, values).Values);
-            SetTerminator(failure, new MirReturn(result));
+            BuildReturn(result);
             current = next;
             return success;
         }

@@ -57,6 +57,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
             Rewrite(ifStatement.Condition), Rewrite(ifStatement.ThenBody), Rewrite(ifStatement.ElseBody), ifStatement.Position),
         HirWhile whileStatement => new HirWhile(
             Rewrite(whileStatement.Condition), Rewrite(whileStatement.Body), whileStatement.Position),
+        HirUsing use => new HirUsing(Rewrite(use.Body), Rewrite(use.Cleanup), use.Position),
         HirBreak or HirContinue => statement,
         _ => throw new InvalidOperationException($"Unknown HIR statement {statement.GetType().Name}."),
     };

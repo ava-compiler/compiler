@@ -57,6 +57,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     // Variables of irrefutable patterns that were matched against a value known not to be null.
     private readonly HashSet<int> nonNullPatternVariables = [];
 
+    // Variables that a 'using' declares. They must still refer to the same resource when it is cleaned up.
+    private readonly HashSet<int> resourceVariables = [];
+
     private readonly IReadOnlyDictionary<string, TypeParameterType> typeScope =
         TypeResolver.CreateScope(callable.OwnParameters, owner.Scope);
     private readonly List<Dictionary<string, VariableSymbol>> scopes = new();
@@ -541,6 +544,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 output.Add(new HirWhile(condition, body, whileStatement.Position));
                 break;
             }
+            case UsingStatement usingStatement:
+                BindUsing(usingStatement, flow, output);
+                break;
             case BreakStatement breakStatement:
                 if (loops.Count == 0)
                     throw new CompilationException("'break' must be inside a loop.", breakStatement.Position);
@@ -557,6 +563,27 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             default:
                 throw new InvalidOperationException($"Unknown statement {statement.GetType().Name}.");
         }
+    }
+
+    private void BindUsing(UsingStatement syntax, FlowState flow, List<HirStatement> output)
+    {
+        scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+        var declaration = syntax.Resource;
+        BindStatement(declaration, flow, output);
+        if (flow.CanContinue)
+        {
+            var name = new NameExpression(declaration.Name, declaration.Initializer!.Position);
+            var resource = BindExpression(name, flow);
+            RequireNonNull(resource, name);
+            var disposable = symbols.Types.Find(Prelude.DisposableInterface)!.Instantiate([]);
+            if (!resource.Type.FindInterfaces().Contains(disposable))
+                throw new CompilationException($"'using' needs a type that implements '{disposable}', which '{resource.Type}' does not.", name.Position);
+            resourceVariables.Add(Resolve(declaration.Name)!.Id);
+            var dispose = symbols.Find(disposable)!.Functions.Values.Single();
+            var cleanup = new HirDispatchedCall(disposable, dispose, [resource], [resource.Type], AvaType.Unit);
+            output.Add(new HirUsing(BindStatements(syntax.Body, flow), cleanup, syntax.Position));
+        }
+        scopes.RemoveAt(scopes.Count - 1);
     }
 
     private IReadOnlyList<HirStatement> BindScopedStatements(
@@ -581,6 +608,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             AssignmentStatement assignment => TargetNames(assignment.Target),
             IfStatement branch => AssignedNames(branch.ThenBody.Concat(branch.ElseBody ?? [])),
             WhileStatement loop => AssignedNames(loop.Body),
+            UsingStatement use => AssignedNames(use.Body),
             _ => [],
         });
 
@@ -2245,6 +2273,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             container = access.Target;
         if (container is HirVariable { Variable: var assigned })
         {
+            if (resourceVariables.Contains(assigned.Id))
+                throw new CompilationException($"Variable '{assigned.Name}' belongs to a 'using', so it cannot be changed.", syntax.Position);
             Uses.Reassigned.Add(assigned.Position);
             if (variableDepths[assigned.Id] < lambdas.Count)
                 Uses.ReassignedByLambda.Add(assigned.Position);

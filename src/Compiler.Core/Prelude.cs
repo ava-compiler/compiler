@@ -4,6 +4,7 @@ namespace Ava.Compiler;
 internal static class Prelude
 {
     public const string ErrorInterface = "IError";
+    public const string DisposableInterface = "IDisposable";
 
     /// <summary>Names the compiler defines itself, so that programs cannot.</summary>
     public static readonly IReadOnlySet<string> ReservedTypeNames =
@@ -12,11 +13,15 @@ internal static class Prelude
     public static readonly IReadOnlySet<string> ReservedFunctionNames =
         new HashSet<string>(StringComparer.Ordinal) { "Some", "None", "Ok", "Err", "GetHashCode" };
 
-    // An error that Main returns is reported with its message (D64).
+    // An error that Main returns is reported with its message (D64). 'using' calls Dispose (D47).
     private const string Source = """
         public interface IError
         {
             string Message();
+        }
+        public interface IDisposable
+        {
+            void Dispose();
         }
         """;
 
