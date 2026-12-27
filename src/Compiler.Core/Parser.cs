@@ -22,6 +22,18 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         // Every top-level type is visible throughout the package, which is one file for now (D81).
         if (!Match(TokenKind.Public))
             Match(TokenKind.Internal);
+        var isAbstract = false;
+        var isSealed = false;
+        while (Current.Kind is TokenKind.Abstract or TokenKind.Sealed)
+        {
+            isAbstract |= Current.Kind == TokenKind.Abstract;
+            isSealed |= Current.Kind == TokenKind.Sealed;
+            position++;
+        }
+        if ((isAbstract || isSealed) && Current.Kind != TokenKind.Class)
+            throw new CompilationException("Only a class can be 'abstract' or 'sealed'.", Current.Position);
+        if (isAbstract && isSealed)
+            throw new CompilationException("A class cannot be both 'abstract' and 'sealed'.", Current.Position);
         var kind = Current.Kind switch
         {
             TokenKind.Class => DeclarationKind.Class,
@@ -33,10 +45,16 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         var name = Expect(TokenKind.Identifier, $"Expected {(kind == DeclarationKind.Interface ? "an" : "a")} {keyword} name.");
         var parameterNames = ParseTypeParameterNames();
         var primaryParameters = kind != DeclarationKind.Interface && Match(TokenKind.LeftParen) ? ParseParameters() : null;
-        var interfaces = new List<TypeSyntax>();
+        var bases = new List<TypeSyntax>();
+        IReadOnlyList<ExpressionSyntax>? baseArguments = null;
         if (Match(TokenKind.Colon))
         {
-            do interfaces.Add(ParseType("Expected an interface.")); while (Match(TokenKind.Comma));
+            do
+            {
+                bases.Add(ParseType(kind == DeclarationKind.Class ? "Expected a base class or an interface." : "Expected an interface."));
+                if (bases.Count == 1 && kind == DeclarationKind.Class && Match(TokenKind.LeftParen))
+                    baseArguments = ParseArguments();
+            } while (Match(TokenKind.Comma));
         }
         var typeParameters = ParseTypeParameterConstraints(parameterNames);
         Expect(TokenKind.LeftBrace, "Expected '{'.");
@@ -44,24 +62,29 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         var fields = new List<FieldSyntax>();
         var constructors = new List<ConstructorSyntax>();
         var functions = new List<FunctionSyntax>();
+        var properties = new List<PropertySyntax>();
         while (!Match(TokenKind.RightBrace))
         {
             if (Current.Kind == TokenKind.End)
                 throw new CompilationException("Expected '}' after the type's members.", Current.Position);
             if (kind == DeclarationKind.Interface)
-                functions.Add(ParseInterfaceMethod());
+                ParseInterfaceMember(fields, functions, properties);
             else
-                ParseMember(name.Text, fields, constructors, functions);
+                ParseMember(name.Text, fields, constructors, functions, properties);
         }
         return new TypeDeclarationSyntax(
             name.Text,
             kind,
             typeParameters,
             primaryParameters,
-            interfaces,
+            bases,
+            baseArguments,
             fields,
             constructors,
             functions,
+            properties,
+            isAbstract,
+            isSealed,
             name.Position);
     }
 
@@ -117,14 +140,20 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         return parameters;
     }
 
-    private FunctionSyntax ParseInterfaceMethod()
+    private void ParseInterfaceMember(List<FieldSyntax> fields, List<FunctionSyntax> functions, List<PropertySyntax> properties)
     {
         var type = ParseReturnType("Expected an interface method or '}'.");
         var name = Expect(TokenKind.Identifier, "Expected a method name.");
+        if (Current.Kind == TokenKind.LeftBrace)
+        {
+            ParseProperty(type, name, Access.Public, false, MethodModifiers.None, isInterface: true, fields, functions, properties);
+            return;
+        }
         Expect(TokenKind.LeftParen, "Expected '(' after the method name.");
         var parameters = ParseParameters();
         Expect(TokenKind.Semicolon, "Expected ';' after the interface method.");
-        return new FunctionSyntax(name.Text, [], type, parameters, [], IsStatic: false, IsPrivate: false, name.Position);
+        functions.Add(new FunctionSyntax(
+            name.Text, [], type, parameters, [], IsStatic: false, Access.Public, MethodModifiers.None, name.Position));
     }
 
     private TypeSyntax ParseReturnType(string message) => Current.Kind == TokenKind.Void
@@ -135,17 +164,16 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         string typeName,
         List<FieldSyntax> fields,
         List<ConstructorSyntax> constructors,
-        List<FunctionSyntax> functions)
+        List<FunctionSyntax> functions,
+        List<PropertySyntax> properties)
     {
-        var isPrivate = !Match(TokenKind.Public) && !Match(TokenKind.Internal);
-        if (isPrivate)
-            Match(TokenKind.Private);
-        var isStatic = Match(TokenKind.Static);
-        var isReadonly = Match(TokenKind.Readonly);
+        var access = ParseAccess();
+        var modifiersPosition = Current.Position;
+        var (isStatic, isReadonly, modifiers) = ParseModifiers();
 
-        if (!isStatic && !isReadonly && Current.Kind == TokenKind.Identifier && Current.Text == typeName && Next.Kind == TokenKind.LeftParen)
+        if (!isStatic && !isReadonly && modifiers == MethodModifiers.None && Current.Kind == TokenKind.Identifier && Current.Text == typeName && Next.Kind == TokenKind.LeftParen)
         {
-            constructors.Add(ParseConstructor(isPrivate));
+            constructors.Add(ParseConstructor(access));
             return;
         }
 
@@ -158,31 +186,187 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             Expect(TokenKind.LeftParen, "Expected '(' after the type parameters.");
             var parameters = ParseParameters();
             var typeParameters = ParseTypeParameterConstraints(typeParameterNames);
+            IReadOnlyList<StatementSyntax> body = [];
+            if (modifiers.HasFlag(MethodModifiers.Abstract))
+                Expect(TokenKind.Semicolon, "Expected ';', because an abstract method has no body.");
+            else
+                body = ParseBody(isVoid);
             functions.Add(new FunctionSyntax(
-                name.Text, typeParameters, type, parameters, ParseBlock(), isStatic, isPrivate, name.Position));
+                name.Text, typeParameters, type, parameters, body, isStatic, access, modifiers, name.Position));
             return;
         }
+
+        if (Current.Kind is TokenKind.LeftBrace or TokenKind.Arrow)
+        {
+            if (isReadonly)
+                throw new CompilationException("A property is readonly if it has no setter, so it cannot be marked 'readonly'.", name.Position);
+            ParseProperty(type, name, access, isStatic, modifiers, isInterface: false, fields, functions, properties);
+            return;
+        }
+
+        if (modifiers != MethodModifiers.None)
+            throw new CompilationException("Only methods and properties can be 'virtual', 'abstract', 'override', or 'sealed'.", modifiersPosition);
 
         if (isVoid)
             throw new CompilationException("A field cannot have type 'void'.", type.Position);
         var initializer = Match(TokenKind.Assign) ? ParseExpression() : null;
         Expect(TokenKind.Semicolon, "Expected ';' after field.");
-        fields.Add(new FieldSyntax(name.Text, type, initializer, isStatic, isPrivate, isReadonly, name.Position));
+        fields.Add(new FieldSyntax(name.Text, type, initializer, isStatic, access, isReadonly, name.Position));
     }
 
-    private ConstructorSyntax ParseConstructor(bool isPrivate)
+    /// <summary>Parses a block, or an expression after '=>' that is the result or, without one, the only statement.</summary>
+    private IReadOnlyList<StatementSyntax> ParseBody(bool isVoid)
+    {
+        if (!Match(TokenKind.Arrow))
+            return ParseBlock();
+        if (isVoid)
+            return [ParseExpressionStatement()];
+        var value = ParseExpression();
+        Expect(TokenKind.Semicolon, "Expected ';' after the expression.");
+        return [new ReturnStatement(value, value.Position)];
+    }
+
+    /// <summary>
+    /// Parses what follows a property's name: '=>' and its value, or accessors in braces. Accessors
+    /// without bodies are abstract, or belong to an automatic property, which stores its value in a field.
+    /// </summary>
+    private void ParseProperty(
+        TypeSyntax type,
+        Token name,
+        Access access,
+        bool isStatic,
+        MethodModifiers modifiers,
+        bool isInterface,
+        List<FieldSyntax> fields,
+        List<FunctionSyntax> functions,
+        List<PropertySyntax> properties)
+    {
+        if (type is KeywordTypeSyntax { Type: var keyword } && keyword == AvaType.Unit)
+            throw new CompilationException("A property cannot have type 'void'.", type.Position);
+        if (Current.Kind == TokenKind.Arrow)
+        {
+            AddAccessor(isGetter: true, access, ParseBody(isVoid: false));
+            properties.Add(new PropertySyntax(name.Text, IsAutomatic: false, name.Position));
+            return;
+        }
+
+        position++;
+        (Access Access, IReadOnlyList<StatementSyntax>? Body)? getter = null;
+        (Access Access, IReadOnlyList<StatementSyntax>? Body)? setter = null;
+        while (!Match(TokenKind.RightBrace))
+        {
+            var start = Current;
+            var accessorAccess = Current.Kind is TokenKind.Private or TokenKind.Protected ? ParseAccess() : access;
+            if (accessorAccess > access || (isInterface && accessorAccess != access))
+                throw new CompilationException("An accessor cannot be more accessible than its property.", start.Position);
+            if (Current is not { Kind: TokenKind.Identifier, Text: "get" or "set" })
+                throw new CompilationException("Expected 'get', 'set', or '}'.", Current.Position);
+            var isGetter = tokens[position++].Text == "get";
+            if ((isGetter ? getter : setter) is not null)
+                throw new CompilationException($"The property already has a {(isGetter ? "getter" : "setter")}.", start.Position);
+            var body = Match(TokenKind.Semicolon) ? null : ParseBody(isVoid: !isGetter);
+            if (isGetter)
+                getter = (accessorAccess, body);
+            else
+                setter = (accessorAccess, body);
+        }
+
+        var hasBodies = getter?.Body is not null || setter?.Body is not null;
+        var isAbstract = isInterface || modifiers.HasFlag(MethodModifiers.Abstract);
+        if (getter is null && setter is null)
+            throw new CompilationException("A property needs a getter or a setter.", name.Position);
+        if (isAbstract && hasBodies)
+            throw new CompilationException("The accessors of an abstract property have no bodies.", name.Position);
+        if (hasBodies && (getter is { Body: null } || setter is { Body: null }))
+            throw new CompilationException("Either both accessors have bodies or neither does.", name.Position);
+        var isAutomatic = !isAbstract && !hasBodies;
+        if (isAutomatic && getter is null)
+            throw new CompilationException("A property that stores its value needs a getter.", name.Position);
+
+        var field = new NameExpression(PropertyNames.Field(name.Text), name.Position);
+        if (getter is not null)
+            AddAccessor(isGetter: true, getter.Value.Access, getter.Value.Body ?? (isAutomatic ? [new ReturnStatement(field, name.Position)] : []));
+        if (setter is not null)
+        {
+            var value = new NameExpression("value", name.Position);
+            AddAccessor(
+                isGetter: false,
+                setter.Value.Access,
+                setter.Value.Body ?? (isAutomatic ? [new AssignmentStatement(field, value, name.Position)] : []));
+        }
+        if (Match(TokenKind.Assign))
+        {
+            if (!isAutomatic)
+                throw new CompilationException("Only a property that stores its value can have an initial value.", name.Position);
+            var initializer = ParseExpression();
+            Expect(TokenKind.Semicolon, "Expected ';' after the initial value.");
+            AddField(initializer);
+        }
+        else if (isAutomatic)
+        {
+            AddField(null);
+        }
+        properties.Add(new PropertySyntax(name.Text, isAutomatic, name.Position));
+
+        void AddField(ExpressionSyntax? initializer) => fields.Add(new FieldSyntax(
+            field.Name, type, initializer, isStatic, Access.Private, IsReadonly: setter is null, name.Position));
+
+        void AddAccessor(bool isGetter, Access accessorAccess, IReadOnlyList<StatementSyntax> body) => functions.Add(new FunctionSyntax(
+            isGetter ? PropertyNames.Getter(name.Text) : PropertyNames.Setter(name.Text),
+            [],
+            isGetter ? type : new KeywordTypeSyntax(AvaType.Unit, name.Position),
+            isGetter ? [] : [new ParameterSyntax("value", type, name.Position)],
+            body,
+            isStatic,
+            accessorAccess,
+            modifiers,
+            name.Position));
+    }
+
+    private Access ParseAccess()
+    {
+        if (Match(TokenKind.Public) || Match(TokenKind.Internal))
+            return Access.Public;
+        if (Match(TokenKind.Protected))
+            return Access.Protected;
+        Match(TokenKind.Private);
+        return Access.Private;
+    }
+
+    /// <summary>Parses what may come before a member's type, in any order.</summary>
+    private (bool IsStatic, bool IsReadonly, MethodModifiers Modifiers) ParseModifiers()
+    {
+        var seen = new HashSet<TokenKind>();
+        while (Current.Kind is TokenKind.Static or TokenKind.Readonly or TokenKind.Virtual or TokenKind.Abstract
+            or TokenKind.Override or TokenKind.Sealed)
+        {
+            if (!seen.Add(Current.Kind))
+                throw new CompilationException($"'{Current.Text}' is repeated.", Current.Position);
+            position++;
+        }
+        var modifiers = (seen.Contains(TokenKind.Virtual) ? MethodModifiers.Virtual : 0) |
+            (seen.Contains(TokenKind.Abstract) ? MethodModifiers.Abstract : 0) |
+            (seen.Contains(TokenKind.Override) ? MethodModifiers.Override : 0) |
+            (seen.Contains(TokenKind.Sealed) ? MethodModifiers.Sealed : 0);
+        return (seen.Contains(TokenKind.Static), seen.Contains(TokenKind.Readonly), modifiers);
+    }
+
+    private ConstructorSyntax ParseConstructor(Access access)
     {
         var name = tokens[position];
         position += 2;
         var parameters = ParseParameters();
         IReadOnlyList<ExpressionSyntax>? chainedArguments = null;
+        var callsBase = false;
         if (Match(TokenKind.Colon))
         {
-            Expect(TokenKind.This, "Expected 'this' after ':'.");
-            Expect(TokenKind.LeftParen, "Expected '(' after 'this'.");
+            callsBase = Match(TokenKind.Base);
+            if (!callsBase)
+                Expect(TokenKind.This, "Expected 'this' or 'base' after ':'.");
+            Expect(TokenKind.LeftParen, $"Expected '(' after '{(callsBase ? "base" : "this")}'.");
             chainedArguments = ParseArguments();
         }
-        return new ConstructorSyntax(parameters, chainedArguments, ParseBlock(), isPrivate, name.Position);
+        return new ConstructorSyntax(parameters, chainedArguments, callsBase, ParseBody(isVoid: true), access, name.Position);
     }
 
     /// <summary>Parses parameters up to and including the closing parenthesis.</summary>
@@ -223,16 +407,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         if (TryParseDeclaration() is { } declaration)
             return declaration;
 
-        if (Match(TokenKind.If))
-        {
-            var keyword = tokens[position - 1];
-            Expect(TokenKind.LeftParen, "Expected '(' after 'if'.");
-            var condition = ParseExpression();
-            Expect(TokenKind.RightParen, "Expected ')' after condition.");
-            var thenBody = ParseBlock();
-            var elseBody = Match(TokenKind.Else) ? ParseBlock() : null;
-            return new IfStatement(condition, thenBody, elseBody, keyword.Position);
-        }
+        if (Current.Kind == TokenKind.If)
+            return ParseIf();
 
         if (Match(TokenKind.While))
         {
@@ -265,6 +441,12 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             return new ReturnStatement(value, keyword.Position);
         }
 
+        return ParseExpressionStatement();
+    }
+
+    /// <summary>Parses a call or an assignment.</summary>
+    private StatementSyntax ParseExpressionStatement()
+    {
         var expression = ParseExpression();
         if (Match(TokenKind.Assign))
         {
@@ -277,6 +459,20 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             and not PropagateExpression and not PanicExpression)
             throw new CompilationException("Only function calls and panic expressions can be used as statements.", expression.Position);
         return new ExpressionStatement(expression, expression.Position);
+    }
+
+    /// <summary>An 'else if' is an 'else' block that holds only the second 'if'.</summary>
+    private IfStatement ParseIf()
+    {
+        var keyword = Expect(TokenKind.If, "Expected 'if'.");
+        Expect(TokenKind.LeftParen, "Expected '(' after 'if'.");
+        var condition = ParseExpression();
+        Expect(TokenKind.RightParen, "Expected ')' after condition.");
+        var thenBody = ParseBlock();
+        IReadOnlyList<StatementSyntax>? elseBody = null;
+        if (Match(TokenKind.Else))
+            elseBody = Current.Kind == TokenKind.If ? [ParseIf()] : ParseBlock();
+        return new IfStatement(condition, thenBody, elseBody, keyword.Position);
     }
 
     /// <summary>
@@ -833,6 +1029,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
         if (Match(TokenKind.This))
             return new ThisExpression(token.Position);
+        if (Match(TokenKind.Base))
+            return new BaseExpression(token.Position);
         if (Match(TokenKind.Null))
             return new NullExpression(token.Position);
         if (Match(TokenKind.New))

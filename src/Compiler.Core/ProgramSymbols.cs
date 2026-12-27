@@ -31,7 +31,7 @@ internal abstract class CallableSymbol(
     protected abstract string NamePart { get; }
 
     /// <summary>Keeps '_' free as the separator. Identifiers cannot contain '.', but symbols can.</summary>
-    protected static string Mangle(string name) => name.Replace('_', '.');
+    protected static string Mangle(string name) => name.Replace('_', '.').Replace(' ', '_');
 }
 
 internal sealed class FunctionSymbol(
@@ -44,6 +44,28 @@ internal sealed class FunctionSymbol(
 {
     public FunctionSyntax Syntax => syntax;
     public string Name => syntax.Name;
+
+    /// <summary>The name of the property that this is an accessor of, or null.</summary>
+    public string? Property { get; } = syntax.Name.Contains(' ') ? syntax.Name[4..] : null;
+
+    /// <summary>The name to show in messages.</summary>
+    public string Description => Property is null ? Name : $"{Property}.{Name[..3]}";
+
+    public bool IsAbstract => syntax.Modifiers.HasFlag(MethodModifiers.Abstract);
+
+    /// <summary>Whether the method to run depends on the object's class.</summary>
+    public bool IsVirtual =>
+        (syntax.Modifiers & (MethodModifiers.Virtual | MethodModifiers.Abstract | MethodModifiers.Override)) != 0;
+
+    /// <summary>The base class's method that this one overrides, or null.</summary>
+    public FunctionSymbol? Overridden { get; set; }
+
+    /// <summary>Whether a derived class overrides this method.</summary>
+    public bool IsOverridden { get; set; }
+
+    /// <summary>The method that first declared this one, by which calls are dispatched.</summary>
+    public FunctionSymbol Root => Overridden?.Root ?? this;
+
     protected override string NamePart => Mangle(Name);
 }
 
@@ -62,7 +84,7 @@ internal sealed class ConstructorSymbol(
     /// <summary>Syntax of the parameters, matching <see cref="CallableSymbol.ParameterTypes"/>.</summary>
     public IReadOnlyList<ParameterSyntax> Parameters => parameters;
 
-    public bool IsPrivate => syntax?.IsPrivate == true;
+    public Access Access => syntax?.Access ?? Access.Public;
     protected override string NamePart => $"new_{index}";
 }
 
@@ -124,7 +146,15 @@ internal sealed class ProgramSymbols
         }
         Types.FinishDeclarations();
         foreach (var type in members.Values.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
+        {
+            CheckModifiers(type);
+            CheckInheritedMembers(type);
+        }
+        foreach (var type in members.Values.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
+        {
             CheckImplementations(type);
+            CheckAbstractMethods(type);
+        }
     }
 
     public TypeResolver Types { get; }
@@ -134,9 +164,30 @@ internal sealed class ProgramSymbols
     /// <summary>The members of a declared type, or null for any other.</summary>
     public TypeMembers? Find(AvaType type) => type is IDeclaredType declared ? members[declared.Definition] : null;
 
-    /// <summary>The method that a class or struct implements an interface method with.</summary>
-    public MethodReference FindImplementation(AvaType type, FunctionSymbol method) =>
-        new(Find(type)!.Functions[method.Name], ((IDeclaredType)type).Arguments);
+    /// <summary>
+    /// Finds a function that the type declares or inherits, with the type that declares it. Private
+    /// ones of base classes are passed over, unless there is no other or the viewer may use them.
+    /// </summary>
+    public (FunctionSymbol Function, AvaType Owner)? FindFunction(AvaType type, string name, TypeDefinition? viewer = null)
+    {
+        (FunctionSymbol, AvaType)? inaccessible = null;
+        foreach (var owner in type.SelfAndBases())
+        {
+            if (Find(owner)?.Functions.TryGetValue(name, out var function) != true)
+                continue;
+            if (function!.Syntax.Access != Access.Private || function.Owner == viewer || owner == type)
+                return (function, owner);
+            inaccessible ??= (function, owner);
+        }
+        return inaccessible;
+    }
+
+    /// <summary>The method that objects of a class or values of a struct run for an interface or virtual method.</summary>
+    public MethodReference FindImplementation(AvaType type, FunctionSymbol method)
+    {
+        var (function, owner) = FindFunction(type, method.Name)!.Value;
+        return new MethodReference(function, ((IDeclaredType)owner).Arguments);
+    }
 
     private Dictionary<string, FunctionSymbol> CollectFunctions(
         TypeDefinition definition,
@@ -147,6 +198,8 @@ internal sealed class ProgramSymbols
         {
             if (Prelude.ReservedFunctionNames.Contains(function.Name))
                 throw new CompilationException($"{function.Name} is built in and cannot be declared.", function.Position);
+            if (definition.Syntax.Properties.Any(property => property.Name == function.Name))
+                throw new CompilationException($"'{function.Name}' is already declared as a property.", function.Position);
             if (definition.Syntax.Fields.Any(field => field.Name == function.Name))
                 throw new CompilationException($"'{function.Name}' is already declared as a field.", function.Position);
             var parameters = TypeResolver.CreateParameters(function.TypeParameters);
@@ -187,7 +240,7 @@ internal sealed class ProgramSymbols
             var parameterTypes = ResolveParameters(parameters, scope);
             if (constructors.Any(other => other.ParameterTypes.SequenceEqual(parameterTypes)))
                 throw new CompilationException("A constructor with the same parameter types is already declared.", position);
-            if (syntax is { ChainedArguments: null } && declaration.PrimaryParameters is not null)
+            if (syntax is { ChainedArguments: null } or { CallsBase: true } && declaration.PrimaryParameters is not null)
             {
                 throw new CompilationException(
                     "A constructor beside a primary constructor must call another one with ': this(...)'.", position);
@@ -209,6 +262,144 @@ internal sealed class ProgramSymbols
         return parameters.Select(parameter => Types.Resolve(parameter.Type, scope)).ToArray();
     }
 
+    private static void CheckModifiers(TypeMembers type)
+    {
+        var declaration = type.Definition.Syntax;
+        if (declaration.Kind == DeclarationKind.Struct)
+        {
+            var position = declaration.Fields.Where(field => field.Access == Access.Protected).Select(field => (int?)field.Position)
+                .Concat(declaration.Functions.Where(function => function.Access == Access.Protected).Select(function => (int?)function.Position))
+                .Concat(declaration.Constructors.Where(constructor => constructor.Access == Access.Protected).Select(constructor => (int?)constructor.Position))
+                .FirstOrDefault();
+            if (position is not null)
+                throw new CompilationException("Nothing can derive from a struct, so its members cannot be 'protected'.", position.Value);
+        }
+        foreach (var function in type.Functions.Values)
+        {
+            if (declaration.Kind == DeclarationKind.Struct && function.Property is not null && function.ReturnType == AvaType.Unit)
+            {
+                throw new CompilationException(
+                    $"A struct's members cannot change it, so property '{function.Property}' cannot have a setter.", function.Position);
+            }
+            var modifiers = function.Syntax.Modifiers;
+            if (modifiers == MethodModifiers.None)
+                continue;
+            var problem = declaration.Kind == DeclarationKind.Struct ? "The methods of a struct cannot be virtual, because nothing can derive from it."
+                : function.Syntax.IsStatic ? "A static function cannot be virtual."
+                : function.OwnParameters.Count != 0 ? "A virtual method cannot have type parameters of its own."
+                : function.Syntax.Access == Access.Private ? "A virtual method cannot be private, because derived classes could not override it."
+                : modifiers is not (MethodModifiers.Virtual or MethodModifiers.Abstract or MethodModifiers.Override
+                    or (MethodModifiers.Override | MethodModifiers.Sealed))
+                    ? "A method is 'virtual', 'abstract', 'override', or 'sealed override'."
+                : function.IsAbstract && !declaration.IsAbstract ? $"Class '{type.Type}' must be 'abstract' to have an abstract method."
+                : declaration.IsSealed && modifiers == MethodModifiers.Virtual ? $"Class '{type.Type}' is sealed, so nothing could override this."
+                : null;
+            if (problem is not null)
+                throw new CompilationException(problem, function.Position);
+        }
+    }
+
+    /// <summary>Links overrides to what they override. No other member may reuse an inherited name.</summary>
+    private void CheckInheritedMembers(TypeMembers type)
+    {
+        var baseType = (type.Type as ClassType)?.BaseType;
+        foreach (var field in type.Definition.Syntax.Fields)
+        {
+            CheckNotInherited(baseType, field.Name, field.Position);
+            CheckNotInherited(baseType, PropertyNames.Getter(field.Name), field.Position);
+            CheckNotInherited(baseType, PropertyNames.Setter(field.Name), field.Position);
+        }
+        foreach (var function in type.Functions.Values)
+        {
+            var isOverride = function.Syntax.Modifiers.HasFlag(MethodModifiers.Override);
+            var inherited = baseType is null ? null : FindFunction(baseType, function.Name);
+            if (inherited is not var (overridden, owner) || overridden.Syntax.Access == Access.Private)
+            {
+                CheckNotInherited(baseType, function.Name, function.Position);
+                CheckNotInherited(baseType, PropertyNames.Getter(function.Name), function.Position);
+                CheckNotInherited(baseType, PropertyNames.Setter(function.Name), function.Position);
+                if (isOverride)
+                    throw new CompilationException($"No base class has '{function.Description}' to override.", function.Position);
+                continue;
+            }
+            if (!overridden.IsVirtual)
+            {
+                throw new CompilationException(isOverride
+                    ? $"'{owner}.{function.Description}' is not virtual, so it cannot be overridden."
+                    : $"'{function.Description}' is already declared in base class '{owner}'.", function.Position);
+            }
+            if (!isOverride)
+                throw new CompilationException($"This must be marked 'override', because '{owner}.{function.Description}' is virtual.", function.Position);
+            if (overridden.Syntax.Modifiers.HasFlag(MethodModifiers.Sealed))
+                throw new CompilationException($"'{owner}.{function.Description}' is sealed, so it cannot be overridden.", function.Position);
+
+            var substitution = ((IDeclaredType)owner).Substitution();
+            if (function.Syntax.Access != overridden.Syntax.Access ||
+                function.ReturnType != substitution.Apply(overridden.ReturnType) ||
+                !function.ParameterTypes.SequenceEqual(substitution.Apply(overridden.ParameterTypes)))
+            {
+                var access = overridden.Syntax.Access.ToString().ToLowerInvariant();
+                throw new CompilationException(
+                    $"To override '{owner}.{function.Description}', this must be '{access} override {DescribeSignature(overridden, substitution)}'.",
+                    function.Position);
+            }
+            function.Overridden = overridden;
+            overridden.IsOverridden = true;
+        }
+        foreach (var property in type.Definition.Syntax.Properties)
+        {
+            CheckNotInherited(baseType, property.Name, property.Position);
+            foreach (var accessor in new[] { PropertyNames.Getter(property.Name), PropertyNames.Setter(property.Name) })
+            {
+                // Overriding one accessor and inheriting the other is fine. Declaring an unrelated one is not.
+                var isOverride = type.Functions.Values.Any(function => function.Property == property.Name && function.Overridden is not null);
+                if (!isOverride)
+                    CheckNotInherited(baseType, accessor, property.Position);
+            }
+        }
+    }
+
+    private void CheckNotInherited(ClassType? baseType, string name, int position)
+    {
+        if (baseType is null)
+            return;
+        foreach (var owner in baseType.SelfAndBases())
+        {
+            var members = Find(owner)!;
+            if (members.Definition.Syntax.Fields.Any(field => field.Name == name && field.Access != Access.Private) ||
+                (members.Functions.TryGetValue(name, out var function) && function.Syntax.Access != Access.Private))
+                throw new CompilationException($"'{PropertyNames.DescribeField(name)}' is already declared in base class '{owner}'.", position);
+        }
+    }
+
+    private void CheckAbstractMethods(TypeMembers type)
+    {
+        if (type.Definition.Syntax.IsAbstract)
+            return;
+        foreach (var owner in type.Type.SelfAndBases().Skip(1))
+        {
+            foreach (var method in Find(owner)!.Functions.Values.Where(method => method.IsAbstract))
+            {
+                if (FindFunction(type.Type, method.Name)!.Value.Function.IsAbstract)
+                {
+                    throw new CompilationException(
+                        $"'{type.Type}' must override '{owner}.{method.Description}' or be abstract.", type.Definition.Syntax.Position);
+                }
+            }
+        }
+    }
+
+    private static string DescribeSignature(FunctionSymbol method, Substitution substitution)
+    {
+        var parameters = string.Join(", ", substitution.Apply(method.ParameterTypes)
+            .Zip(method.Syntax.Parameters, (parameterType, parameter) => $"{parameterType} {parameter.Name}"));
+        if (method.Property is null)
+            return $"{substitution.Apply(method.ReturnType)} {method.Name}({parameters})";
+        return method.ReturnType == AvaType.Unit
+            ? $"{substitution.Apply(method.ParameterTypes[0])} {method.Property} {{ set; }}"
+            : $"{substitution.Apply(method.ReturnType)} {method.Property} {{ get; }}";
+    }
+
     private void CheckImplementations(TypeMembers type)
     {
         foreach (var implemented in type.Type.FindInterfaces())
@@ -217,16 +408,16 @@ internal sealed class ProgramSymbols
             foreach (var method in members[implemented.Definition].Functions.Values)
             {
                 var position = type.Definition.Syntax.Position;
-                if (!type.Functions.TryGetValue(method.Name, out var function))
-                    throw new CompilationException($"'{type.Type}' does not implement '{implemented}.{method.Name}'.", position);
-                if (function.Syntax.IsStatic || function.Syntax.IsPrivate || function.OwnParameters.Count != 0 ||
-                    function.ReturnType != substitution.Apply(method.ReturnType) ||
-                    !function.ParameterTypes.SequenceEqual(substitution.Apply(method.ParameterTypes)))
+                if (FindFunction(type.Type, method.Name) is not var (function, owner) ||
+                    (function.Syntax.Access == Access.Private && owner != type.Type))
+                    throw new CompilationException($"'{type.Type}' does not implement '{implemented}.{method.Description}'.", position);
+                var inherited = ((IDeclaredType)owner).Substitution();
+                if (function.Syntax.IsStatic || function.Syntax.Access != Access.Public || function.OwnParameters.Count != 0 ||
+                    inherited.Apply(function.ReturnType) != substitution.Apply(method.ReturnType) ||
+                    !inherited.Apply(function.ParameterTypes).SequenceEqual(substitution.Apply(method.ParameterTypes)))
                 {
-                    var parameters = string.Join(", ", substitution.Apply(method.ParameterTypes)
-                        .Zip(method.Syntax.Parameters, (parameterType, parameter) => $"{parameterType} {parameter.Name}"));
                     throw new CompilationException(
-                        $"To implement '{implemented}', this must be 'public {substitution.Apply(method.ReturnType)} {method.Name}({parameters})'.",
+                        $"To implement '{implemented}', this must be 'public {DescribeSignature(method, substitution)}'.",
                         function.Position);
                 }
             }

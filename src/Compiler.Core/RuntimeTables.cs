@@ -24,11 +24,11 @@ internal sealed record DictionaryEntity(MethodReference Method) : RuntimeEntity
     public override RuntimeEntity Rewrite(Func<AvaType, AvaType?> replace) => new DictionaryEntity(Method.Rewrite(replace));
 }
 
-/// <summary>An array, indexed by type index, of the functions that implement an interface method.</summary>
-internal sealed record DispatchEntity(InterfaceType Interface, FunctionSymbol Method) : RuntimeEntity
+/// <summary>An array, indexed by type index, of the functions that implement an interface or virtual method.</summary>
+internal sealed record DispatchEntity(AvaType Owner, FunctionSymbol Method) : RuntimeEntity
 {
     public override RuntimeEntity Rewrite(Func<AvaType, AvaType?> replace) =>
-        new DispatchEntity((InterfaceType)Interface.Rewrite(replace), Method);
+        new DispatchEntity(Owner.Rewrite(replace), Method);
 }
 
 /// <summary>An array, indexed by type index, of bytes that tell whether such objects have the type.</summary>
@@ -39,7 +39,7 @@ internal sealed record TypeTestEntity(AvaType Type) : RuntimeEntity
     public bool Matches(AvaType objectType)
     {
         var wanted = Type is NullableType nullable ? nullable.Element : Type;
-        return objectType == wanted || objectType.FindInterfaces().Contains(wanted);
+        return objectType.SelfAndBases().Contains(wanted) || objectType.FindInterfaces().Contains(wanted);
     }
 }
 

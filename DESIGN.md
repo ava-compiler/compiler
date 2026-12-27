@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.25 — high-level design, project identity, and cross-cutting semantics settled (115 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.26 — high-level design, project identity, and cross-cutting semantics settled (122 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-27
@@ -139,6 +139,13 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D113 | `void` and `()` | **The same type.** The result of calling a function declared to return either one cannot be stored. | 2026-12-27 |
 | D114 | Constructors that become identical | If type arguments make two constructors equally good, the call is **ambiguous**; neither is preferred. | 2026-12-27 |
 | D115 | Arrays and slices | An array does **not convert implicitly** to `Slice<T>`. | 2026-12-27 |
+| D116 | `this` in base constructors | If a base constructor uses `this` as a whole object, a derived class must give its fields without a zero value **initializers**, which run first. Otherwise an override could see an unset field (D74). | 2026-12-27 |
+| D117 | Reuse of inherited names | A derived class **cannot reuse an inherited member's name**, except to override it. Private names can repeat. | 2026-12-27 |
+| D118 | Generic virtual methods | A virtual method **cannot have type parameters of its own**. | 2026-12-27 |
+| D119 | Struct properties | **No setters**, because struct methods cannot change the struct (D107). | 2026-12-27 |
+| D120 | Automatic properties in constructors | A type's own constructor reads and writes an automatic property's **storage directly**, even if the property is virtual. | 2026-12-27 |
+| D121 | Type tests on classes | As in C#, `is` can test **any non-sealed class against any interface**, because a derived class could implement it. | 2026-12-27 |
+| D122 | `switch` expression | A C#-style **`switch` expression** with `when` guards (D37), which **must cover every case**. The `switch` statement is deferred. | 2026-12-27 |
 
 ### 3.1 Accepted outline by area
 
@@ -168,7 +175,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Entry point is a unique static `Main` in a class, with no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, `Task`, `Task<int>`, or `Task<Result<(), E>>`. `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1; `E` implements the prelude interface `IError` (D103).
 - Still open: panic/cancellation message and exit-code details, and concrete async-entry syntax.
 
-**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D115).**
+**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D122).**
 
 - Classes (GC references, single inheritance), structs (values), interfaces, and enums; no multiple class inheritance.
 - Generic code is specialized for value-type arguments; reference-type arguments share code with minimal type descriptors. Interface constraints are supplemented by built-in `sendable` and `equatable` requirements.
@@ -361,7 +368,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D115 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D122 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -374,7 +381,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D115 | See Section 3 | Accepted 2026-12-27 |
+| D1–D122 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

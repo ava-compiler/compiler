@@ -20,7 +20,7 @@ internal sealed class Instantiator
     private readonly HashSet<MethodReference> knownMethods = new();
     private readonly Dictionary<MethodReference, ActualUses> uses = new();
     private readonly HashSet<AvaType> allocatedTypes = new();
-    private readonly Dictionary<InterfaceType, InterfaceUses> interfaces = new();
+    private readonly Dictionary<AvaType, DispatchUses> dispatchers = new();
     private readonly List<StaticEntity> statics = new();
     private readonly HashSet<StaticEntity> knownStatics = new();
 
@@ -29,9 +29,10 @@ internal sealed class Instantiator
         IReadOnlyList<DispatchEntity> Dispatches,
         IReadOnlyList<StaticEntity> StaticReads);
 
-    /// <param name="Types">The allocated types that implement the interface.</param>
+    /// <summary>How the program uses an interface, or a class with virtual methods.</summary>
+    /// <param name="Types">The allocated types that implement it or derive from it.</param>
     /// <param name="Methods">The methods that are called through it.</param>
-    private sealed record InterfaceUses(List<AvaType> Types, List<FunctionSymbol> Methods);
+    private sealed record DispatchUses(List<AvaType> Types, List<FunctionSymbol> Methods);
 
     private Instantiator(HirProgram program) => this.program = program;
 
@@ -81,7 +82,7 @@ internal sealed class Instantiator
 
         var thunks = new List<MirThunk>();
         var thunkSymbols = new Dictionary<MethodReference, string>();
-        foreach (var (type, used) in interfaces)
+        foreach (var (type, used) in dispatchers)
         {
             foreach (var method in used.Methods)
             {
@@ -194,7 +195,7 @@ internal sealed class Instantiator
         objectTypes.IndexOf(type);
         if (!allocatedTypes.Add(type))
             return;
-        foreach (var used in type.FindInterfaces().Select(UsesOf))
+        foreach (var used in type.FindInterfaces().Concat(type.SelfAndBases().Where(owner => owner is ClassType)).Select(UsesOf))
         {
             used.Types.Add(type);
             foreach (var method in used.Methods)
@@ -204,7 +205,7 @@ internal sealed class Instantiator
 
     private void UseDispatch(DispatchEntity dispatch)
     {
-        var used = UsesOf(dispatch.Interface);
+        var used = UsesOf(dispatch.Owner);
         if (used.Methods.Contains(dispatch.Method))
             return;
         used.Methods.Add(dispatch.Method);
@@ -212,12 +213,12 @@ internal sealed class Instantiator
             Use(FindImplementation(type, dispatch.Method));
     }
 
-    private InterfaceUses UsesOf(InterfaceType type)
+    private DispatchUses UsesOf(AvaType type)
     {
-        if (!interfaces.TryGetValue(type, out var used))
+        if (!dispatchers.TryGetValue(type, out var used))
         {
-            used = new InterfaceUses([], []);
-            interfaces.Add(type, used);
+            used = new DispatchUses([], []);
+            dispatchers.Add(type, used);
         }
         return used;
     }
@@ -284,7 +285,7 @@ internal sealed class Instantiator
             {
                 var initializer = field.FindInitializer(program.Symbols);
                 throw new CompilationException(
-                    $"The initial value of static field '{initializer.Syntax.Name}' depends on itself.", initializer.Position);
+                    $"The initial value of static field '{PropertyNames.DescribeField(initializer.Syntax.Name)}' depends on itself.", initializer.Position);
             }
             foreach (var read in FindReads(InitializerOf(field)))
                 Visit(read);
@@ -303,7 +304,7 @@ internal sealed class Instantiator
         {
             var used = uses[method];
             reads.AddRange(used.StaticReads);
-            var implementations = used.Dispatches.SelectMany(dispatch => UsesOf(dispatch.Interface).Types
+            var implementations = used.Dispatches.SelectMany(dispatch => UsesOf(dispatch.Owner).Types
                 .Select(type => FindImplementation(type, dispatch.Method)));
             foreach (var next in used.Methods.Concat(implementations).Where(visited.Add))
                 remaining.Push(next);

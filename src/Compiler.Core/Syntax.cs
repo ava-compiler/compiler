@@ -33,38 +33,79 @@ internal sealed record TypeParameterSyntax(
     bool IsSendable,
     int Position);
 
+/// <summary>Who may use a member. 'internal' means public for now, because a package is one file (D81).</summary>
+internal enum Access
+{
+    Private,
+    Protected,
+    Public,
+}
+
+[Flags]
+internal enum MethodModifiers
+{
+    None = 0,
+    Virtual = 1,
+    Abstract = 2,
+    Override = 4,
+    Sealed = 8,
+}
+
+/// <param name="BaseArguments">The arguments of the primary constructor's call to the base class, or null.</param>
 /// <param name="PrimaryParameters">The parameters after the type name, or null if there are none.</param>
 internal sealed record TypeDeclarationSyntax(
     string Name,
     DeclarationKind Kind,
     IReadOnlyList<TypeParameterSyntax> TypeParameters,
     IReadOnlyList<ParameterSyntax>? PrimaryParameters,
-    IReadOnlyList<TypeSyntax> Interfaces,
+    IReadOnlyList<TypeSyntax> Bases,
+    IReadOnlyList<ExpressionSyntax>? BaseArguments,
     IReadOnlyList<FieldSyntax> Fields,
     IReadOnlyList<ConstructorSyntax> Constructors,
     IReadOnlyList<FunctionSyntax> Functions,
+    IReadOnlyList<PropertySyntax> Properties,
+    bool IsAbstract,
+    bool IsSealed,
     int Position);
+
+/// <summary>
+/// Names of the members that a property consists of. Its accessors are functions, and an automatic one
+/// has a field. Their names contain a space, so programs cannot use them.
+/// </summary>
+internal static class PropertyNames
+{
+    public static string Getter(string property) => $"get {property}";
+    public static string Setter(string property) => $"set {property}";
+    public static string Field(string property) => $"field {property}";
+
+    /// <summary>The name to show for a member, which is the property's for its field.</summary>
+    public static string DescribeField(string name) => name[(name.LastIndexOf(' ') + 1)..];
+}
+
+/// <summary>The accessors are among the type's functions, and the field of an automatic property among its fields.</summary>
+internal sealed record PropertySyntax(string Name, bool IsAutomatic, int Position);
 
 internal sealed record FieldSyntax(
     string Name,
     TypeSyntax Type,
     ExpressionSyntax? Initializer,
     bool IsStatic,
-    bool IsPrivate,
+    Access Access,
     bool IsReadonly,
     int Position);
 
-/// <param name="ChainedArguments">The arguments of <c>: this(...)</c>, or null without one.</param>
+/// <param name="ChainedArguments">The arguments of <c>: this(...)</c> or <c>: base(...)</c>, or null without one.</param>
 internal sealed record ConstructorSyntax(
     IReadOnlyList<ParameterSyntax> Parameters,
     IReadOnlyList<ExpressionSyntax>? ChainedArguments,
+    bool CallsBase,
     IReadOnlyList<StatementSyntax> Body,
-    bool IsPrivate,
+    Access Access,
     int Position);
 
 internal sealed record ParameterSyntax(string Name, TypeSyntax Type, int Position);
 
-/// <param name="Body">Empty for an interface method.</param>
+/// <param name="Body">Empty for an interface method or an abstract one.</param>
 internal sealed record FunctionSyntax(
     string Name,
     IReadOnlyList<TypeParameterSyntax> TypeParameters,
@@ -72,7 +113,8 @@ internal sealed record FunctionSyntax(
     IReadOnlyList<ParameterSyntax> Parameters,
     IReadOnlyList<StatementSyntax> Body,
     bool IsStatic,
-    bool IsPrivate,
+    Access Access,
+    MethodModifiers Modifiers,
     int Position);
 
 internal abstract record StatementSyntax(int Position);
@@ -147,6 +189,9 @@ internal sealed record IsExpression(ExpressionSyntax Operand, PatternSyntax Patt
     : ExpressionSyntax(Position);
 
 internal sealed record NullExpression(int Position) : ExpressionSyntax(Position);
+
+/// <summary><c>base</c>, which can only be used to call the base class's version of a method.</summary>
+internal sealed record BaseExpression(int Position) : ExpressionSyntax(Position);
 
 internal sealed record ThisExpression(int Position) : ExpressionSyntax(Position);
 

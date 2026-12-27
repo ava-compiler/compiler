@@ -23,6 +23,13 @@ internal enum TokenKind
     Internal,
     Readonly,
     This,
+    Arrow,
+    Abstract,
+    Base,
+    Override,
+    Protected,
+    Sealed,
+    Virtual,
     Null,
     SByte,
     Byte,
@@ -159,6 +166,12 @@ internal static class Lexer
                     "internal" => TokenKind.Internal,
                     "readonly" => TokenKind.Readonly,
                     "this" => TokenKind.This,
+                    "abstract" => TokenKind.Abstract,
+                    "base" => TokenKind.Base,
+                    "override" => TokenKind.Override,
+                    "protected" => TokenKind.Protected,
+                    "sealed" => TokenKind.Sealed,
+                    "virtual" => TokenKind.Virtual,
                     "null" => TokenKind.Null,
                     "sbyte" => TokenKind.SByte,
                     "byte" => TokenKind.Byte,
@@ -254,6 +267,7 @@ internal static class Lexer
                 '*' => Single(TokenKind.Star),
                 '/' => Single(TokenKind.Slash),
                 '%' => Single(TokenKind.Percent),
+                '=' when position + 1 < source.Length && source[position + 1] == '>' => Double(TokenKind.Arrow),
                 '=' => MatchNext('=') ? TokenKind.Equal : TokenKind.Assign,
                 '!' => MatchNext('=') ? TokenKind.NotEqual : TokenKind.Bang,
                 '<' => MatchNext('=') ? TokenKind.LessEqual : TokenKind.Less,
@@ -271,6 +285,12 @@ internal static class Lexer
             {
                 position++;
                 return singleKind;
+            }
+
+            TokenKind Double(TokenKind doubleKind)
+            {
+                position += 2;
+                return doubleKind;
             }
 
             bool MatchNext(char expected)

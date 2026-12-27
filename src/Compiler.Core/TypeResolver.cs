@@ -23,12 +23,28 @@ internal sealed class TypeResolver
         {
             var scope = CreateScope(definition.Parameters, null);
             ResolveConstraints(definition.Syntax.TypeParameters, definition.Parameters, scope);
-            foreach (var syntax in definition.Syntax.Interfaces)
+            foreach (var (index, syntax) in definition.Syntax.Bases.Index())
             {
+                if (definition.Syntax.Kind == DeclarationKind.Class && Resolve(syntax, scope) is ClassType baseClass)
+                {
+                    SetBaseClass(definition, baseClass, index, syntax.Position);
+                    continue;
+                }
                 var resolved = ResolveInterface(syntax, scope);
                 if (definition.Interfaces.Contains(resolved))
                     throw new CompilationException($"'{resolved}' is listed twice.", syntax.Position);
                 definition.Interfaces.Add(resolved);
+            }
+            if (definition.Syntax.BaseArguments is not null)
+            {
+                if (definition.BaseClass is null)
+                    throw new CompilationException("An interface has no constructor to pass arguments to.", definition.Syntax.Position);
+                if (definition.Syntax.PrimaryParameters is null)
+                {
+                    throw new CompilationException(
+                        $"Arguments for the base class need a primary constructor: 'class {definition.Name}(...) : {definition.BaseClass}(...)'.",
+                        definition.Syntax.Position);
+                }
             }
         }
         foreach (var definition in Definitions)
@@ -47,7 +63,7 @@ internal sealed class TypeResolver
                 if (!field.Type.IsSendable)
                 {
                     throw new CompilationException(
-                        $"Static field '{field.Name}' has type '{field.Type}', which threads cannot safely share.", syntax.Position);
+                        $"Static field '{field.Description}' has type '{field.Type}', which threads cannot safely share.", syntax.Position);
                 }
             }
         }
@@ -181,6 +197,20 @@ internal sealed class TypeResolver
             ? resolved
             : throw new CompilationException($"'{type}' is not an interface.", syntax.Position);
 
+    private static void SetBaseClass(TypeDefinition definition, ClassType baseClass, int index, int position)
+    {
+        if (index != 0)
+        {
+            throw new CompilationException(
+                definition.BaseClass is null ? "The base class must come before the interfaces." : "A class can have only one base class.",
+                position);
+        }
+        if (baseClass.Definition.Syntax.IsSealed)
+            throw new CompilationException($"Class '{baseClass}' is sealed, so nothing can derive from it.", position);
+        definition.BaseClass = baseClass;
+        baseClass.Definition.HasDerived = true;
+    }
+
     private NullableType ResolveNullable(NullableTypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope)
     {
         var element = Resolve(syntax.Element, scope);
@@ -196,21 +226,30 @@ internal sealed class TypeResolver
     {
         var scope = CreateScope(definition.Parameters, null);
         var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in definition.Syntax.Properties)
+        {
+            if (property.Name == "None")
+                throw new CompilationException("A property cannot be named 'None'.", property.Position);
+            if (!names.Add(property.Name))
+                throw new CompilationException($"Property '{property.Name}' is already declared.", property.Position);
+        }
         foreach (var field in definition.Syntax.Fields)
         {
             if (!names.Add(field.Name))
                 throw new CompilationException($"Field '{field.Name}' is already declared.", field.Position);
             (field.IsStatic ? definition.StaticFields : definition.Fields)
-                .Add(new FieldDeclaration(field.Name, Resolve(field.Type, scope), field.IsPrivate, field.IsReadonly));
+                .Add(new FieldDeclaration(field.Name, Resolve(field.Type, scope), field.Access, field.IsReadonly, definition));
         }
     }
 
     private static void CheckInheritance(TypeDefinition definition, HashSet<TypeDefinition> path, int position)
     {
         if (!path.Add(definition))
-            throw new CompilationException($"Interface '{definition.Name}' inherits from itself.", position);
+            throw new CompilationException($"'{definition.Name}' inherits from itself.", position);
         foreach (var inherited in definition.Interfaces)
             CheckInheritance(inherited.Definition, path, position);
+        if (definition.BaseClass is not null)
+            CheckInheritance(definition.BaseClass.Definition, path, position);
         path.Remove(definition);
     }
 

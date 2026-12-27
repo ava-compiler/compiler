@@ -8,21 +8,24 @@ internal static class Binder
         var functions = new Dictionary<CallableSymbol, HirFunction>();
         var main = FindMain(symbols);
         var chains = new Dictionary<ConstructorSymbol, ConstructorSymbol>();
+        var binders = new Dictionary<ConstructorSymbol, FunctionBinder>();
         foreach (var type in symbols.Members.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
         {
             foreach (var constructor in type.Constructors)
             {
                 var binder = new FunctionBinder(symbols, type, constructor);
                 functions.Add(constructor, binder.BindConstructor(constructor));
+                binders.Add(constructor, binder);
                 if (binder.ChainedConstructor is not null)
                     chains.Add(constructor, binder.ChainedConstructor);
             }
-            foreach (var function in type.Functions.Values)
+            foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract))
                 functions.Add(function, new FunctionBinder(symbols, type, function).BindFunction(function));
             foreach (var initializer in type.StaticInitializers)
                 functions.Add(initializer, new FunctionBinder(symbols, type, initializer).BindStaticInitializer(initializer));
         }
         CheckChains(chains);
+        CheckBaseCalls(binders);
         CallableSymbol entryPoint = main;
         if (main.ReturnType is VariantType resultType)
         {
@@ -73,10 +76,7 @@ internal static class Binder
             new HirCall(new MethodReference(main, []), [], [], resultType),
             new HirCasePattern(resultType, VariantCase.Err, new HirAnyPattern(error)));
 
-        // The method of a class is known here. Instantiation makes the call direct for a struct too.
-        HirExpression text = errorType is ClassType
-            ? new HirCall(symbols.FindImplementation(errorType, message), [new HirVariable(error)], [errorType], AvaType.String)
-            : new HirInterfaceCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
+        var text = new HirDispatchedCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
         var position = main.Position;
         return new HirFunction(
             new ResultMainSymbol(main),
@@ -94,6 +94,36 @@ internal static class Binder
                 new HirReturn(new HirLiteral(0, ScalarType.Int), position),
             ],
             position);
+    }
+
+    /// <summary>
+    /// A base constructor that uses 'this' as a whole might reach methods of the derived class. Every
+    /// field that has no zero value must then be assigned before the base constructor runs (D74).
+    /// </summary>
+    private static void CheckBaseCalls(Dictionary<ConstructorSymbol, FunctionBinder> binders)
+    {
+        var exposesThis = new Dictionary<ConstructorSymbol, bool>();
+        foreach (var (constructor, binder) in binders)
+        {
+            if (binder is { BaseConstructor: { } target, UnassignedAtBaseCall: { } field } && ExposesThis(target))
+            {
+                throw new CompilationException(
+                    $"Field '{field.Declaration.Description}' needs an initializer, because the constructor of '{target.OwnerType}' uses 'this' before this constructor's body runs.",
+                    constructor.Position);
+            }
+        }
+
+        bool ExposesThis(ConstructorSymbol constructor)
+        {
+            if (!exposesThis.TryGetValue(constructor, out var result))
+            {
+                var binder = binders[constructor];
+                var called = binder.ChainedConstructor ?? binder.BaseConstructor;
+                result = binder.UsesWholeThis || (called is not null && ExposesThis(called));
+                exposesThis.Add(constructor, result);
+            }
+            return result;
+        }
     }
 
     private static void CheckChains(Dictionary<ConstructorSymbol, ConstructorSymbol> chains)

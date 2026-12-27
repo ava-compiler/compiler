@@ -26,7 +26,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private const int StaticFieldsId = -2;
 
     // Variables of irrefutable patterns that were matched against a value known not to be null.
-    private readonly HashSet<int> nonNullPatternVariables = new();
+    private readonly HashSet<int> nonNullPatternVariables = [];
 
     private readonly IReadOnlyDictionary<string, TypeParameterType> typeScope =
         TypeResolver.CreateScope(callable.OwnParameters, owner.Scope);
@@ -42,7 +42,19 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// <summary>The constructor that the bound constructor calls through ': this(...)'.</summary>
     public ConstructorSymbol? ChainedConstructor { get; private set; }
 
+    /// <summary>The base class's constructor that the bound constructor calls.</summary>
+    public ConstructorSymbol? BaseConstructor { get; private set; }
+
+    /// <summary>A field that is not assigned yet when the base class's constructor runs, if any.</summary>
+    public Field? UnassignedAtBaseCall { get; private set; }
+
+    /// <summary>Whether the bound constructor uses 'this' other than to access its fields.</summary>
+    public bool UsesWholeThis { get; private set; }
+
     private bool IsClass => owner.Type is ClassType;
+
+    /// <summary>How many of the type's fields come from its base class. They come first.</summary>
+    private int InheritedFieldCount => (owner.Type as ClassType)?.BaseType?.Fields.Count ?? 0;
 
     private AvaType ResolveType(TypeSyntax syntax) => symbols.Types.Resolve(syntax, typeScope);
 
@@ -50,11 +62,44 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private AvaType? FindType(ExpressionSyntax syntax) => syntax switch
     {
         TypeExpression type => ResolveType(type.Type),
-        NameExpression name when Resolve(name.Name) is null && FindField(owner.Type, name.Name) is null &&
-            FindStaticField(owner.Type, name.Name) is null && symbols.Types.Find(name.Name) is not null =>
+        NameExpression name when Resolve(name.Name) is null && !HasField(name.Name) && symbols.Types.Find(name.Name) is not null =>
             ResolveType(new NamedTypeSyntax(name.Name, [], name.Position)),
         _ => null,
     };
+
+    /// <summary>Whether a name alone refers to a field or property of this type.</summary>
+    private bool HasField(string name) =>
+        FindProperty(owner.Type, name, 0) is not (null, null) || HasOwnField(name);
+
+    private bool HasOwnField(string name) =>
+        (FindField(owner.Type, name) is { } field && CanAccess(field.Declaration.Owner, field.Declaration.Access, null)) ||
+        (FindStaticField(owner.Type, name) is { } staticField && CanAccess(staticField));
+
+    /// <summary>Whether code in this type may use a member of another.</summary>
+    /// <param name="receiver">The type of the object whose member it is, or null if static or 'this'.</param>
+    private bool CanAccess(TypeDefinition? declaring, Access access, AvaType? receiver) => access switch
+    {
+        Access.Private => declaring == owner.Definition,
+
+        // As in C#, a derived class may use protected members only of its own kind of objects.
+        Access.Protected => Derives(owner.Type, declaring!) && (receiver is null || Derives(receiver, owner.Definition)),
+        _ => true,
+    };
+
+    private bool CanAccess(HirStaticField field)
+    {
+        var declaring = ((IDeclaredType)field.Owner).Definition;
+        return CanAccess(declaring, declaring.StaticFields[field.Index].Access, null);
+    }
+
+    private static bool Derives(AvaType type, TypeDefinition definition) =>
+        type.SelfAndBases().Any(candidate => ((IDeclaredType)candidate).Definition == definition);
+
+    private void RequireAccess(string member, TypeDefinition? declaring, Access access, AvaType? receiver, AvaType shown, int position)
+    {
+        if (!CanAccess(declaring, access, receiver))
+            throw new CompilationException($"{member} of '{shown}' is {access.ToString().ToLowerInvariant()}.", position);
+    }
 
     public HirFunction BindFunction(FunctionSymbol function)
     {
@@ -69,7 +114,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         var body = BindStatements(function.Syntax.Body, flow);
         if (flow.CanContinue && returnType != AvaType.Unit)
-            throw new CompilationException($"Function '{function.Name}' does not return on every path.", function.Syntax.Position);
+            throw new CompilationException($"Function '{function.Description}' does not return on every path.", function.Syntax.Position);
         return new HirFunction(function, returnType, parameters, body, function.Syntax.Position);
     }
 
@@ -114,10 +159,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
 
         thisAccess = ThisAccess.TooEarly;
-        if (constructor.Syntax?.ChainedArguments is { } chainedArguments)
+        if (constructor.Syntax is { CallsBase: false, ChainedArguments: { } chainedArguments })
         {
             scopes.Add(parameterScope);
-            BindChainedCall(constructor, chainedArguments, flow, body);
+            ChainedConstructor = BindChainedCall(owner.Type, constructor, chainedArguments, flow, body);
         }
         else
         {
@@ -125,6 +170,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             scopes.Add(constructor.Syntax is null ? parameterScope : new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
             BindInitializers(constructor.Position, flow, body);
             scopes[0] = parameterScope;
+            if (flow.CanContinue)
+                BindBaseCall(constructor, flow, body);
         }
 
         thisAccess = ThisAccess.Allowed;
@@ -136,7 +183,29 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             constructor, isClass ? AvaType.Unit : owner.Type, parameters, body, constructor.Position);
     }
 
-    private void BindChainedCall(
+    private void BindBaseCall(ConstructorSymbol constructor, FlowState flow, List<HirStatement> body)
+    {
+        if ((owner.Type as ClassType)?.BaseType is not { } baseType)
+        {
+            if (constructor.Syntax?.CallsBase == true)
+                throw new CompilationException($"'{owner.Type}' has no base class.", constructor.Position);
+            return;
+        }
+        var arguments = constructor.Syntax is null ? owner.Definition.Syntax.BaseArguments : constructor.Syntax.ChainedArguments;
+        if (arguments is null && symbols.Find(baseType)!.Constructors.All(candidate => candidate.ParameterTypes.Count != 0))
+        {
+            throw new CompilationException(
+                $"Base class '{baseType}' has no constructor without parameters, so this must pass arguments to one.", constructor.Position);
+        }
+        UnassignedAtBaseCall = ((ClassType)owner.Type).Fields
+            .Skip(InheritedFieldCount)
+            .FirstOrDefault(field => !flow.IsAssigned(ConstructedFieldsId, field.FirstLeaf, field.Type));
+        BaseConstructor = BindChainedCall(baseType, constructor, arguments ?? [], flow, body);
+    }
+
+    /// <summary>Calls another constructor of this type or its base class for the object under construction.</summary>
+    private ConstructorSymbol BindChainedCall(
+        AvaType type,
         ConstructorSymbol constructor,
         IReadOnlyList<ExpressionSyntax> argumentSyntax,
         FlowState flow,
@@ -144,21 +213,21 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         var position = constructor.Position;
         var arguments = argumentSyntax.Select(argument => BindValue(argument, flow)).ToArray();
-        var target = ResolveConstructor(owner.Type, arguments, argumentSyntax, position);
-        ChainedConstructor = target;
-        arguments = ConvertArguments(arguments, target.ParameterTypes, argumentSyntax);
-        var method = new MethodReference(target, owner.Definition.Parameters);
+        var target = ResolveConstructor(type, arguments, argumentSyntax, position, isChained: true);
+        var parameterTypes = ((IDeclaredType)type).Substitution().Apply(target.ParameterTypes);
+        arguments = ConvertArguments(arguments, parameterTypes, argumentSyntax);
+        var method = new MethodReference(target, ((IDeclaredType)type).Arguments);
         if (arguments.Any(Diverges))
             flow.CanContinue = false;
 
         var self = new HirVariable(thisSymbol!);
-        if (owner.Type is ClassType classType)
+        if (type is ClassType classType)
         {
             body.Add(new HirExpressionStatement(
                 new HirCall(
                     method,
                     arguments.Prepend(self).ToArray(),
-                    target.ParameterTypes.Prepend(owner.Type).ToArray(),
+                    parameterTypes.Prepend(owner.Type).ToArray(),
                     AvaType.Unit),
                 position));
             foreach (var field in classType.Fields)
@@ -166,10 +235,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         else
         {
-            var call = new HirCall(method, arguments, target.ParameterTypes, owner.Type);
+            var call = new HirCall(method, arguments, parameterTypes, owner.Type);
             body.Add(new HirAssignment([new HirAssignmentTarget(self, [])], call, position));
             flow.Assign(thisSymbol!.Id, 0, owner.Type);
         }
+        return target;
     }
 
     /// <summary>
@@ -178,7 +248,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// </summary>
     private void BindInitializers(int position, FlowState flow, List<HirStatement> body)
     {
-        foreach (var field in ((IFieldContainer)owner.Type).Fields.Where(field => field.Type.HasZeroValue))
+        var fields = ((IFieldContainer)owner.Type).Fields.Skip(InheritedFieldCount).ToArray();
+        foreach (var field in fields.Where(field => field.Type.HasZeroValue))
         {
             var place = ThisField(field);
             if (owner.Type is StructType)
@@ -186,7 +257,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             MarkAssigned(place, flow);
         }
 
-        foreach (var (syntax, field) in owner.Definition.Syntax.Fields.Where(field => !field.IsStatic).Zip(((IFieldContainer)owner.Type).Fields))
+        foreach (var (syntax, field) in owner.Definition.Syntax.Fields.Where(field => !field.IsStatic).Zip(fields))
         {
             if (syntax.Initializer is null || !flow.CanContinue)
                 continue;
@@ -203,7 +274,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         var unassigned = FindUnassignedField(flow);
         if (unassigned is not null)
-            throw new CompilationException($"Field '{unassigned.Name}' must be assigned before the constructor returns.", position);
+            throw new CompilationException($"Field '{unassigned.Declaration.Description}' must be assigned before the constructor returns.", position);
         return new HirReturn(owner.Type is ClassType ? null : new HirVariable(thisSymbol!), position);
     }
 
@@ -517,7 +588,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         StablePath? Extend(HirExpression target, Field field)
         {
-            if (isConstructor && target.Type == owner.Type)
+            if (isConstructor && field.Declaration.Owner == owner.Definition)
                 return null;
             return FindStablePath(target) is { } path ? path with { Fields = $"{path.Fields}.{field.Name}" } : null;
         }
@@ -544,7 +615,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             Diverges(binary.Left) || (IsFalse(binary.Left) && Diverges(binary.Right)),
         HirBinary binary => Diverges(binary.Left) || Diverges(binary.Right),
         HirCall call => call.Arguments.Any(Diverges),
-        HirInterfaceCall call => call.Arguments.Any(Diverges),
+        HirDispatchedCall call => call.Arguments.Any(Diverges),
+        HirProperty property => Diverges(property.Call),
         HirBox box => Diverges(box.Operand),
         HirVariant { Payload: { } payload } => Diverges(payload),
         HirPropagate propagate => Diverges(propagate.Operand),
@@ -586,6 +658,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 return new HirUnit();
             case NullExpression:
                 return new HirNull();
+            case BaseExpression:
+                throw new CompilationException("'base' can only be used to call a method or use a property.", expression.Position);
             case TypeExpression type:
                 throw new CompilationException("Expected '.' and a static member after the type.", type.Position);
             case PropagateExpression propagate:
@@ -705,10 +779,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             {
                 if (call.Name is "Some" or "Ok" or "Err")
                     return BindVariant(call, flow);
-                if (!owner.Functions.TryGetValue(call.Name, out var target))
+                if (symbols.FindFunction(owner.Type, call.Name, owner.Definition) is not var (target, targetOwner))
                     throw new CompilationException($"Unknown function '{call.Name}'.", call.Position);
                 var self = target.Syntax.IsStatic ? null : BindThis(call.Position, flow, $"Function '{call.Name}'");
-                return BindCall(target, owner.Type, self, call.TypeArguments, call.Arguments, call.Position, flow);
+                return BindCall(target, targetOwner, self, call.TypeArguments, call.Arguments, call.Position, flow);
             }
             default:
                 throw new InvalidOperationException($"Unknown expression {expression.GetType().Name}.");
@@ -835,14 +909,25 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (target is NullableType)
             throw new CompilationException($"Test for '{((NullableType)target).Element}' instead; a type test never matches null.", position);
         var source = valueType is NullableType nullable ? nullable.Element : valueType;
-        var isPossible = source == target || (source is InterfaceType && target switch
+        var isKnown = source != target && (source.SelfAndBases().Contains(target) || source.FindInterfaces().Contains(target));
+        var isPossible = source == target || (!isKnown && (source, target) switch
         {
             // An object of some class could implement both, and a type parameter could stand for anything.
-            InterfaceType or TypeParameterType => true,
-            ClassType or StructType => target.FindInterfaces().Any(candidate => CouldBeSame(candidate, (InterfaceType)source)),
+            (InterfaceType, InterfaceType or TypeParameterType) => true,
+
+            // A class derived from the one that is known could implement the interface.
+            (InterfaceType, ClassType { Definition.Syntax.IsSealed: false }) => true,
+            (ClassType { Definition.Syntax.IsSealed: false }, InterfaceType or TypeParameterType) => true,
+            (InterfaceType, ClassType or StructType) => target.FindInterfaces().Any(candidate => CouldBeSame(candidate, source)),
+            (ClassType, ClassType) => target.SelfAndBases().Any(candidate => CouldBeSame(candidate, source)),
             _ => false,
         });
-        if (!isPossible && source.FindInterfaces().Contains(target))
+        if (isKnown && target is ClassType)
+        {
+            throw new CompilationException(
+                $"Class '{source}' always derives from '{target}', so there is nothing to test. Convert the value instead.", position);
+        }
+        if (isKnown)
         {
             throw new CompilationException(
                 $"Type '{source}' always implements '{target}', so there is nothing to test. Convert the value instead.", position);
@@ -853,8 +938,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             throw new CompilationException($"A value of type '{valueType}' is never '{target}'.", position);
 
         // Type arguments that differ here may turn out the same once type parameters are known.
-        static bool CouldBeSame(InterfaceType left, InterfaceType right) => left == right ||
-            (left.Definition == right.Definition && (IsOpen(left) || IsOpen(right)));
+        static bool CouldBeSame(AvaType left, AvaType right) => left == right ||
+            (((IDeclaredType)left).Definition == ((IDeclaredType)right).Definition && (IsOpen(left) || IsOpen(right)));
 
         static bool IsOpen(AvaType type) => type.Contains(part => part is TypeParameterType);
     }
@@ -864,13 +949,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         // A type before the dot selects a static function, unless a variable or field hides it.
         if (FindType(call.Target) is { } type)
         {
-            if (symbols.Find(type)?.Functions.TryGetValue(call.Name, out var function) != true)
+            if (symbols.FindFunction(type, call.Name, owner.Definition) is not var (function, functionOwner))
                 throw new CompilationException($"Type '{type}' has no function '{call.Name}'.", call.Position);
-            if (!function!.Syntax.IsStatic)
+            if (!function.Syntax.IsStatic)
                 throw new CompilationException($"Function '{call.Name}' needs an instance of '{type}'.", call.Position);
-            return BindCall(function, type, null, call.TypeArguments, call.Arguments, call.Position, flow);
+            return BindCall(function, functionOwner, null, call.TypeArguments, call.Arguments, call.Position, flow);
         }
 
+        if (call.Target is BaseExpression)
+            return BindBaseMethodCall(call, flow);
         var target = BindExpression(call.Target, flow);
         if (target.Type == AvaType.Never)
             return target;
@@ -893,13 +980,85 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         return BindCall(method, methodOwner, target, call.TypeArguments, call.Arguments, call.Position, flow);
     }
 
-    /// <summary>Finds a method on a declared type, or on the interfaces a value is known to implement.</summary>
-    private (FunctionSymbol Method, AvaType Owner) FindMethod(AvaType type, string name, int position)
+    /// <summary>Calls the version of a method that the base class has, whatever overrides it.</summary>
+    private HirExpression BindBaseMethodCall(MethodCallExpression call, FlowState flow)
+    {
+        var self = BindThis(call.Position, flow, "'base'");
+        if ((owner.Type as ClassType)?.BaseType is not { } baseType)
+            throw new CompilationException($"'{owner.Type}' has no base class.", call.Position);
+        if (symbols.FindFunction(baseType, call.Name, owner.Definition) is not var (method, methodOwner))
+            throw new CompilationException($"Type '{baseType}' has no method '{call.Name}'.", call.Position);
+        if (method.Syntax.IsStatic)
+            throw new CompilationException($"Function '{call.Name}' is static; call it as '{methodOwner}.{call.Name}'.", call.Position);
+        if (method.IsAbstract)
+            throw new CompilationException($"'{methodOwner}.{call.Name}' is abstract, so there is nothing to call.", call.Position);
+        return BindCall(method, methodOwner, self, call.TypeArguments, call.Arguments, call.Position, flow, isBaseCall: true);
+    }
+
+    private (FunctionSymbol Method, AvaType Owner) FindMethod(AvaType type, string name, int position) =>
+        TryFindMethod(type, name, position) ?? throw new CompilationException($"Type '{type}' has no method '{name}'.", position);
+
+    private ((FunctionSymbol Method, AvaType Owner)? Getter, (FunctionSymbol Method, AvaType Owner)? Setter) FindProperty(
+        AvaType type, string name, int position) =>
+        (TryFindMethod(type, PropertyNames.Getter(name), position), TryFindMethod(type, PropertyNames.Setter(name), position));
+
+    /// <summary>
+    /// Binds a read of a property, or designates one to be assigned. Returns null if there is no such property.
+    /// </summary>
+    /// <param name="self">The object, or null for the current one or a static property.</param>
+    private HirExpression? BindProperty(
+        AvaType type, string name, HirExpression? self, bool isStatic, bool isTarget, int position, FlowState flow, bool isBaseCall = false)
+    {
+        var (getter, setter) = FindProperty(type, name, position);
+        if ((getter ?? setter) is not var (any, _))
+            return null;
+        if (any.Syntax.IsStatic && self is not null)
+            throw new CompilationException($"Property '{name}' is static; use it as '{type}.{name}'.", position);
+        if (!any.Syntax.IsStatic && isStatic)
+            throw new CompilationException($"Property '{name}' needs an instance of '{type}'.", position);
+
+        // A constructor uses the field of an automatic property itself, so it can assign one that has no setter.
+        var isThis = !any.Syntax.IsStatic && !isBaseCall && (self is null || (self is HirVariable variable && variable.Variable == thisSymbol));
+        var isAutomatic = any.Owner.Syntax.Properties.Any(property => property.Name == name && property.IsAutomatic);
+        if (isThis && isConstructor && isAutomatic && any.Owner == owner.Definition)
+        {
+            RequireThisAccess(position, $"Property '{name}'");
+            return ThisField(FindField(owner.Type, PropertyNames.Field(name))!);
+        }
+        if ((isTarget ? setter : getter) is not var (accessor, accessorOwner))
+        {
+            throw new CompilationException(isTarget
+                ? $"Property '{name}' of '{type}' has no setter{(isAutomatic ? ", so only its constructor can assign it" : "")}."
+                : $"Property '{name}' of '{type}' has no getter.", position);
+        }
+        if (isThis)
+            self = BindThis(position, flow, $"Property '{name}'");
+        if (!isTarget)
+            return BindCall(accessor, accessorOwner, self, [], [], position, flow, isBaseCall);
+
+        RequireAccess($"The setter of property '{name}'", accessor.Owner, accessor.Syntax.Access, self?.Type, accessorOwner, position);
+        var declared = (IDeclaredType)accessorOwner;
+        var propertyType = declared.Substitution().Apply(accessor.ParameterTypes[0]);
+        var call = CreateCall(
+            new MethodReference(accessor, declared.Arguments),
+            accessorOwner,
+            self is null ? [] : [self],
+            self is null ? [propertyType] : [self.Type, propertyType],
+            AvaType.Unit,
+            isBaseCall);
+        return new HirProperty(call, propertyType);
+    }
+
+    /// <summary>
+    /// Finds a method on a declared type, or on the interfaces a value is known to implement. Returns
+    /// null if there is none.
+    /// </summary>
+    private (FunctionSymbol Method, AvaType Owner)? TryFindMethod(AvaType type, string name, int position)
     {
         if (type is ClassType or StructType)
         {
-            if (symbols.Find(type)!.Functions.TryGetValue(name, out var method))
-                return (method, type);
+            if (symbols.FindFunction(type, name, owner.Definition) is { } found)
+                return found;
         }
         else
         {
@@ -914,12 +1073,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             if (candidates.Length > 1)
             {
                 throw new CompilationException(
-                    $"'{name}' could be from '{candidates[0]}' or '{candidates[1]}'. Cast to one of them.", position);
+                    $"'{PropertyNames.DescribeField(name)}' could be from '{candidates[0]}' or '{candidates[1]}'. Cast to one of them.", position);
             }
             if (candidates.Length == 1)
                 return (symbols.Find(candidates[0])!.Functions[name], candidates[0]);
         }
-        throw new CompilationException($"Type '{type}' has no method '{name}'.", position);
+        return null;
     }
 
     private HirExpression BindCall(
@@ -929,10 +1088,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         IReadOnlyList<TypeSyntax> typeArgumentSyntax,
         IReadOnlyList<ExpressionSyntax> argumentSyntax,
         int position,
-        FlowState flow)
+        FlowState flow,
+        bool isBaseCall = false)
     {
-        if (function.Syntax.IsPrivate && function.Owner != owner.Definition)
-            throw new CompilationException($"Function '{function.Name}' of '{functionOwner}' is private.", position);
+        RequireAccess(
+            function.Property is null ? $"Function '{function.Name}'" : $"Property '{function.Property}'",
+            function.Owner, function.Syntax.Access, self?.Type, functionOwner, position);
         if (argumentSyntax.Count != function.ParameterTypes.Count)
         {
             throw new CompilationException(
@@ -962,9 +1123,30 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             arguments = [self, .. arguments];
             parameterTypes = [self.Type, .. parameterTypes];
         }
-        return functionOwner is InterfaceType calledInterface
-            ? new HirInterfaceCall(calledInterface, function, arguments, parameterTypes, type)
-            : new HirCall(method, arguments, parameterTypes, type);
+        return CreateCall(method, functionOwner, arguments, parameterTypes, type, isBaseCall);
+    }
+
+    /// <summary>Calls a method directly, or by the class of the object if that can make a difference.</summary>
+    private static HirExpression CreateCall(
+        MethodReference method,
+        AvaType functionOwner,
+        IReadOnlyList<HirExpression> arguments,
+        IReadOnlyList<AvaType> parameterTypes,
+        AvaType type,
+        bool isBaseCall)
+    {
+        var function = (FunctionSymbol)method.Symbol;
+        if (functionOwner is InterfaceType)
+            return new HirDispatchedCall(functionOwner, function, arguments, parameterTypes, type);
+
+        // Only a method that something overrides can turn out to be another one.
+        if (!isBaseCall && (function.IsAbstract || function.IsOverridden))
+        {
+            var root = function.Root;
+            var rootOwner = functionOwner.SelfAndBases().First(candidate => ((IDeclaredType)candidate).Definition == root.Owner);
+            return new HirDispatchedCall(rootOwner, root, arguments, parameterTypes, type);
+        }
+        return new HirCall(method, arguments, parameterTypes, type);
     }
 
     /// <summary>Binds an argument, which may be '()' but not a void call.</summary>
@@ -1022,8 +1204,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                         MatchAll(wanted.Arguments, candidates[0].Arguments);
                     break;
                 }
-                case IDeclaredType declared when type is IDeclaredType other && other.Definition == declared.Definition:
-                    MatchAll(declared.Arguments, other.Arguments);
+                case IDeclaredType declared:
+                    foreach (var other in type.SelfAndBases().OfType<IDeclaredType>().Where(other => other.Definition == declared.Definition))
+                        MatchAll(declared.Arguments, other.Arguments);
                     break;
             }
         }
@@ -1054,6 +1237,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         if (members is null || type is InterfaceType)
             throw new CompilationException($"Type '{type}' has no constructors.", creation.Position);
+        if (members.Definition.Syntax.IsAbstract)
+            throw new CompilationException($"Class '{type}' is abstract. Create an object of a class that derives from it.", creation.Position);
 
         var arguments = creation.Arguments.Select(argument => BindArgument(argument, flow)).ToArray();
         var target = ResolveConstructor(type, arguments, creation.Arguments, creation.Position);
@@ -1073,16 +1258,21 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         AvaType type,
         IReadOnlyList<HirExpression> arguments,
         IReadOnlyList<ExpressionSyntax> syntax,
-        int position)
+        int position,
+        bool isChained = false)
     {
         var members = symbols.Find(type)!;
         var substitution = ((IDeclaredType)type).Substitution();
         var accessible = members.Constructors
-            .Where(constructor => !constructor.IsPrivate || members == owner)
+            .Where(constructor => members == owner || constructor.Access == Access.Public ||
+                (isChained && constructor.Access == Access.Protected))
             .Select(constructor => (Symbol: constructor, ParameterTypes: substitution.Apply(constructor.ParameterTypes)))
             .ToArray();
         if (accessible.Length == 0)
-            throw new CompilationException($"Every constructor of '{type}' is private.", position);
+        {
+            var access = members.Constructors.Any(constructor => constructor.Access == Access.Protected) ? "protected or private" : "private";
+            throw new CompilationException($"Every constructor of '{type}' is {access}.", position);
+        }
         if (accessible.Length == 1 && accessible[0].ParameterTypes.Length == arguments.Count)
         {
             // With one candidate, converting reports exactly which argument is wrong.
@@ -1144,18 +1334,31 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
     }
 
-    private static HirStaticField? FindStaticField(AvaType type, string name)
+    /// <summary>Finds a static field of the type or its base classes, preferring one that may be used here.</summary>
+    private HirStaticField? FindStaticField(AvaType type, string name)
     {
-        if (type is not IDeclaredType declared)
-            return null;
-        var index = declared.Definition.StaticFields.FindIndex(field => field.Name == name);
-        return index < 0
-            ? null
-            : new HirStaticField(type, index, declared.Substitution().Apply(declared.Definition.StaticFields[index].Type));
+        var candidates = new List<HirStaticField>();
+        foreach (var declaring in type.SelfAndBases().OfType<IDeclaredType>())
+        {
+            var index = declaring.Definition.StaticFields.FindIndex(field => field.Name == name);
+            if (index >= 0)
+            {
+                var fieldType = declaring.Substitution().Apply(declaring.Definition.StaticFields[index].Type);
+                candidates.Add(new HirStaticField((AvaType)declaring, index, fieldType));
+            }
+        }
+        return candidates.FirstOrDefault(CanAccess) ?? candidates.FirstOrDefault();
     }
 
-    private static Field? FindField(AvaType type, string name) =>
-        (type is VariantType ? null : type as IFieldContainer)?.Fields.FirstOrDefault(field => field.Name == name);
+    /// <summary>Finds a field of the type or its base classes, preferring one that may be used here.</summary>
+    private Field? FindField(AvaType type, string name)
+    {
+        if (type is VariantType or not IFieldContainer)
+            return null;
+        var candidates = ((IFieldContainer)type).Fields.Where(field => field.Name == name).Reverse().ToArray();
+        return candidates.FirstOrDefault(field => CanAccess(field.Declaration.Owner, field.Declaration.Access, type))
+            ?? candidates.FirstOrDefault();
+    }
 
     private static void RequireNonNull(HirExpression value, ExpressionSyntax syntax)
     {
@@ -1286,6 +1489,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 CanConvert(source is NullableType sourceNullable ? sourceNullable.Element : source, nullable.Element);
         }
 
+        if (target is ClassType)
+            return source.SelfAndBases().Contains(target);
+
         // Converting a struct to an interface allocates, so that takes a cast.
         if (target is InterfaceType)
             return source is ClassType or InterfaceType && source.FindInterfaces().Contains(target);
@@ -1349,7 +1555,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// Binds a variable or a chain of fields without requiring it to be assigned. Everything the
     /// chain is read from, such as an array, is still checked.
     /// </summary>
-    private HirExpression BindUnchecked(ExpressionSyntax syntax, FlowState flow)
+    /// <param name="isTarget">Whether the result is to be assigned, which for a property means calling its setter.</param>
+    private HirExpression BindUnchecked(ExpressionSyntax syntax, FlowState flow, bool isTarget = false)
     {
         switch (syntax)
         {
@@ -1360,23 +1567,44 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             {
                 if (Resolve(name.Name) is { } variable)
                     return Narrow(new HirVariable(variable), flow);
+                if (!HasOwnField(name.Name) &&
+                    BindProperty(owner.Type, name.Name, null, isStatic: false, isTarget, name.Position, flow) is { } property)
+                    return property;
                 if (FindStaticField(owner.Type, name.Name) is { } staticField)
+                {
+                    RequireStaticAccess(staticField, name.Name, name.Position);
                     return Narrow(staticField, flow);
+                }
                 if (FindField(owner.Type, name.Name) is not { } field)
                 {
                     if (name.Name == "None")
                         return new HirVariant(new UnresolvedVariantType(VariantCase.None, null), VariantCase.None, null);
                     throw new CompilationException($"Unknown variable '{name.Name}'.", name.Position);
                 }
+                RequireAccess($"Field '{name.Name}'", field.Declaration.Owner, field.Declaration.Access, null, owner.Type, name.Position);
                 RequireThisAccess(name.Position, $"Field '{name.Name}'");
                 return Narrow(ThisField(field), flow);
             }
+            case MemberExpression { Target: BaseExpression } member:
+            {
+                var self = BindThis(member.Position, flow, "'base'");
+                var baseType = (owner.Type as ClassType)?.BaseType
+                    ?? throw new CompilationException($"'{owner.Type}' has no base class.", member.Position);
+                var (getter, setter) = FindProperty(baseType, member.Name, member.Position);
+                if ((isTarget ? setter : getter) is { Method.IsAbstract: true })
+                    throw new CompilationException($"'{baseType}.{member.Name}' is abstract, so there is nothing to call.", member.Position);
+                return BindProperty(baseType, member.Name, self, isStatic: false, isTarget, member.Position, flow, isBaseCall: true)
+                    ?? throw new CompilationException($"Type '{baseType}' has no property '{member.Name}'.", member.Position);
+            }
             case MemberExpression member when FindType(member.Target) is { } type:
             {
-                var staticField = FindStaticField(type, member.Name)
-                    ?? throw new CompilationException($"Type '{type}' has no static field '{member.Name}'.", member.Position);
-                if (symbols.Find(type) != owner && ((IDeclaredType)type).Definition.StaticFields[staticField.Index].IsPrivate)
-                    throw new CompilationException($"Field '{member.Name}' of '{type}' is private.", member.Position);
+                var staticField = FindStaticField(type, member.Name);
+                if ((staticField is null || !CanAccess(staticField)) &&
+                    BindProperty(type, member.Name, null, isStatic: true, isTarget, member.Position, flow) is { } property)
+                    return property;
+                if (staticField is null)
+                    throw new CompilationException($"Type '{type}' has no static field or property '{member.Name}'.", member.Position);
+                RequireStaticAccess(staticField, member.Name, member.Position);
                 return Narrow(staticField, flow);
             }
             case MemberExpression member:
@@ -1391,10 +1619,19 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 if (member.Name == "Length" && ElementType(target.Type) is not null)
                     return new HirLength(target);
 
-                var field = FindField(target.Type, member.Name)
-                    ?? throw new CompilationException($"Type '{target.Type}' has no field '{member.Name}'.", member.Position);
-                if (field.Declaration.IsPrivate && symbols.Find(target.Type) != owner)
-                    throw new CompilationException($"Field '{field.Name}' of '{target.Type}' is private.", member.Position);
+                var field = FindField(target.Type, member.Name);
+                if (field is null || !CanAccess(field.Declaration.Owner, field.Declaration.Access, target.Type))
+                {
+                    if (target.Type is AggregateType && FindProperty(target.Type, member.Name, member.Position) is not (null, null) &&
+                        !(isThis && isConstructor))
+                        RequireAssigned(target, member.Target, flow);
+                    if (BindProperty(target.Type, member.Name, target, isStatic: false, isTarget, member.Position, flow) is { } property)
+                        return property;
+                }
+                if (field is null)
+                    throw new CompilationException($"Type '{target.Type}' has no field or property '{member.Name}'.", member.Position);
+                RequireAccess(
+                    $"Field '{field.Name}'", field.Declaration.Owner, field.Declaration.Access, target.Type, target.Type, member.Position);
                 return Narrow(
                     target.Type is ClassType ? new HirObjectField(target, field) : new HirFieldAccess(target, field),
                     flow);
@@ -1402,6 +1639,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             default:
                 return BindExpression(syntax, flow);
         }
+    }
+
+    private void RequireStaticAccess(HirStaticField field, string name, int position)
+    {
+        var declaring = ((IDeclaredType)field.Owner).Definition;
+        RequireAccess($"Field '{name}'", declaring, declaring.StaticFields[field.Index].Access, null, field.Owner, position);
     }
 
     /// <summary>Gives a nullable value its non-null type where the flow state proves it.</summary>
@@ -1416,10 +1659,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             value = nonNull.Operand;
         if (isConstructor && value is HirVariable self && self.Variable == thisSymbol)
         {
+            UsesWholeThis = true;
             if (FindUnassignedField(flow) is { } unassigned)
             {
                 throw new CompilationException(
-                    $"'this' cannot be used before field '{unassigned.Name}' is assigned.", syntax.Position);
+                    $"'this' cannot be used before field '{unassigned.Declaration.Description}' is assigned.", syntax.Position);
             }
             return;
         }
@@ -1514,7 +1758,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 .ToArray());
         }
 
-        var place = BindUnchecked(syntax, flow);
+        var place = BindUnchecked(syntax, flow, isTarget: true);
         if (place is HirNonNull narrowed)
             place = narrowed.Operand;
         if (syntax is ThisExpression)
@@ -1533,7 +1777,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 HirObjectField access => (access.Target, access.Field),
                 _ => (null, null),
             };
-            var isOwnField = isConstructor && target is HirVariable self && self.Variable == thisSymbol;
+            var isOwnField = isConstructor && field?.Declaration.Owner == owner.Definition &&
+                target is HirVariable self && self.Variable == thisSymbol;
             if (field?.Declaration.IsReadonly == true && !isOwnField)
             {
                 throw new CompilationException(
@@ -1543,7 +1788,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException("A struct's methods cannot change it. Return a changed copy instead.", position);
             if (place is HirStaticField)
                 throw new CompilationException("Static fields are readonly.", position);
-            if (place is HirVariable or HirElementAccess or HirObjectField)
+            if (place is HirVariable or HirElementAccess or HirObjectField or HirProperty)
                 return;
             place = target ?? throw new CompilationException(
                 "Only variables, fields, and elements can be assigned.", position);
@@ -1676,7 +1921,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         expression.Type == AvaType.Unit && expression switch
         {
             HirCall call => call.Method.Symbol.ReturnType == AvaType.Unit,
-            HirInterfaceCall call => call.Method.ReturnType == AvaType.Unit,
+            HirDispatchedCall call => call.Method.ReturnType == AvaType.Unit,
             _ => false,
         };
 

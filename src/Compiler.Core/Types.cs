@@ -51,7 +51,16 @@ public static class ScalarTypeExtensions
 /// <param name="MayBeString">Whether equality must look at the object, because strings compare by value.</param>
 internal readonly record struct Leaf(ScalarType Type, int Offset, bool MayBeString = false);
 
-internal sealed record FieldDeclaration(string Name, AvaType Type, bool IsPrivate = false, bool IsReadonly = false);
+/// <param name="Owner">The type that declares the field, or null for the parts of a built-in type.</param>
+internal sealed record FieldDeclaration(
+    string Name,
+    AvaType Type,
+    Access Access = Access.Public,
+    bool IsReadonly = false,
+    TypeDefinition? Owner = null)
+{
+    public string Description => PropertyNames.DescribeField(Name);
+}
 
 /// <param name="FirstLeaf">Index of the field's first scalar within the containing layout's leaves.</param>
 /// <param name="Index">Position in declaration order, which is the same for every instantiation of a generic type.</param>
@@ -296,6 +305,10 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
     public List<FieldDeclaration> Fields { get; } = new();
     public List<FieldDeclaration> StaticFields { get; } = new();
     public List<InterfaceType> Interfaces { get; } = new();
+    public ClassType? BaseClass { get; set; }
+
+    /// <summary>Whether any class in the program derives from this one.</summary>
+    public bool HasDerived { get; set; }
 
     public AvaType Instantiate(IReadOnlyList<AvaType> arguments) =>
         arguments.Count == 0 ? onlyInstance ??= Create(arguments) : Create(arguments);
@@ -354,6 +367,13 @@ internal static class DeclaredTypeExtensions
         ? type.Definition.Name
         : $"{type.Definition.Name}<{string.Join(", ", type.Arguments)}>";
 
+    /// <summary>The type, then the class it derives from, and so on.</summary>
+    public static IEnumerable<AvaType> SelfAndBases(this AvaType type)
+    {
+        for (var current = type; current is not null; current = (current as ClassType)?.BaseType)
+            yield return current;
+    }
+
     /// <summary>Every interface a value of the type implements, including inherited ones.</summary>
     public static IEnumerable<InterfaceType> FindInterfaces(this AvaType type)
     {
@@ -365,6 +385,8 @@ internal static class DeclaredTypeExtensions
             _ => [],
         };
         var all = direct.SelectMany(FindInterfaces);
+        if (type is ClassType { BaseType: { } baseType })
+            all = all.Concat(baseType.FindInterfaces());
         return (type is InterfaceType self ? all.Prepend(self) : all).Distinct().Cast<InterfaceType>();
     }
 }
@@ -579,9 +601,19 @@ internal abstract class ObjectType : AvaType, IFieldContainer
 internal sealed class ClassType(TypeDefinition definition, IReadOnlyList<AvaType> arguments)
     : ObjectType, IDeclaredType
 {
+    private ClassType? baseType;
+
     public TypeDefinition Definition => definition;
     public IReadOnlyList<AvaType> Arguments => arguments;
-    protected override IEnumerable<FieldDeclaration> FieldDeclarations => this.SubstituteFields();
+
+    /// <summary>The class this one derives from, or null.</summary>
+    public ClassType? BaseType => definition.BaseClass is null
+        ? null
+        : baseType ??= (ClassType)this.Substitution().Apply(definition.BaseClass);
+
+    // Inherited fields come first, so an object can be used as if it were of its base class.
+    protected override IEnumerable<FieldDeclaration> FieldDeclarations =>
+        BaseType is null ? this.SubstituteFields() : BaseType.FieldDeclarations.Concat(this.SubstituteFields());
 
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
         arguments.Count == 0 ? this : new ClassType(definition, RewriteAll(arguments, replace));

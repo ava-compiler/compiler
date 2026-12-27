@@ -163,15 +163,20 @@ internal sealed record HirRuntimeCall(
     AvaType ReturnType) : HirExpression(ReturnType);
 
 /// <summary>
-/// Calls an interface method. The receiver, which is the first argument, is an interface value or
-/// has a type parameter's type. Instantiation makes the call direct if that turns out to be a struct.
+/// Calls the method that the class of the receiver, which is the first argument, has for an interface
+/// or virtual method. Instantiation makes the call direct if the receiver turns out to be a struct.
 /// </summary>
-internal sealed record HirInterfaceCall(
-    InterfaceType Interface,
+/// <param name="Owner">The interface or class that declares the method.</param>
+internal sealed record HirDispatchedCall(
+    AvaType Owner,
     FunctionSymbol Method,
     IReadOnlyList<HirExpression> Arguments,
     IReadOnlyList<AvaType> ParameterTypes,
     AvaType ReturnType) : HirExpression(ReturnType);
+
+/// <summary>Designates a property, which can only be assigned.</summary>
+/// <param name="Call">The call of its setter, without the last argument, which is the assigned value.</param>
+internal sealed record HirProperty(HirExpression Call, AvaType PropertyType) : HirExpression(PropertyType);
 
 /// <summary>Converts to an interface, which moves a struct into a new object.</summary>
 internal sealed record HirBox(HirExpression Operand, InterfaceType Interface) : HirExpression(Interface);

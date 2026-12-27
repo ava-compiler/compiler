@@ -869,7 +869,12 @@ static size_t size_setting(const char *name, size_t fallback) {
 
 static char *reserve(size_t size) {
     char *memory = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    return memory == MAP_FAILED ? NULL : memory;
+    if (memory == MAP_FAILED)
+        return NULL;
+    /* Writing out a core dump would otherwise walk all of this address space, which takes close to
+       a minute. It is only an optimization, so failure does not matter. */
+    madvise(memory, size, MADV_DONTDUMP);
+    return memory;
 }
 
 static void initialize(void) {

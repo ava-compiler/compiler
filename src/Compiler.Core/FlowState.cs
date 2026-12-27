@@ -23,7 +23,7 @@ internal sealed class FlowState
 
     public bool CanContinue { get; set; } = true;
 
-    public FlowState Clone() => new() { assigned = new(assigned), nonNull = new(nonNull), CanContinue = CanContinue };
+    public FlowState Clone() => new() { assigned = [.. assigned], nonNull = [.. nonNull], CanContinue = CanContinue };
 
     /// <summary>Assignment is tracked per scalar, so a struct can be initialized one field at a time.</summary>
     public void Assign(int variableId, int firstLeaf, AvaType type)

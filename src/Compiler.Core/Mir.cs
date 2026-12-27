@@ -483,10 +483,8 @@ internal static class MirBuilder
                     var right = BuildScalar(binary.Right);
                     return [EmitBinary(ConvertOperator(binary.Operator), left, right, type)];
                 }
-                case HirCall call:
-                    return BuildCall(call);
-                case HirInterfaceCall call:
-                    return BuildInterfaceCall(call);
+                case HirCall or HirDispatchedCall:
+                    return EmitCall(expression, BuildArguments(expression));
                 case HirRuntimeCall call:
                     return Emit(new MirCall(
                         call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
@@ -527,6 +525,9 @@ internal static class MirBuilder
         /// <param name="Address">The value that holds the field's address.</param>
         private sealed record StaticPlace(StaticEntity Entity, int Address, int Offset) : Place;
 
+        /// <param name="Receiver">The arguments for the setter that are already evaluated.</param>
+        private sealed record PropertyPlace(HirExpression Call, IReadOnlyList<MirArgument> Receiver) : Place;
+
         /// <param name="Container">The scalars of the array or slice.</param>
         /// <param name="FirstLeaf">The first scalar designated within the element.</param>
         private sealed record ElementPlace(
@@ -560,6 +561,8 @@ internal static class MirBuilder
                     return new ObjectPlace(
                         BuildExpression(access.Target, access.Target.Type)[0],
                         ObjectType.FieldsOffset + access.Field.Offset);
+                case HirProperty property:
+                    return new PropertyPlace(property.Call, BuildArguments(property.Call));
                 case HirStaticField field:
                 {
                     var entity = new StaticEntity(field.Owner, field.Index);
@@ -604,6 +607,11 @@ internal static class MirBuilder
             if (place is SlotPlace slots)
             {
                 WriteSlots(slots.FirstSlot, values);
+                return;
+            }
+            if (place is PropertyPlace property)
+            {
+                EmitCall(property.Call, [.. property.Receiver, new MirArgument(type, values)]);
                 return;
             }
             foreach (var ((address, leafType), value) in LocateLeaves(place, type).Zip(values))
@@ -755,12 +763,21 @@ internal static class MirBuilder
                 hidden)).Destinations;
         }
 
-        private IReadOnlyList<int> BuildInterfaceCall(HirInterfaceCall call)
+        private MirArgument[] BuildArguments(HirExpression call)
         {
-            var arguments = call.Arguments
-                .Zip(call.ParameterTypes, (argument, type) => new MirArgument(type, BuildExpression(argument, type)))
-                .ToArray();
-            var row = BuildEntity(new DispatchEntity(call.Interface, call.Method));
+            var (arguments, parameterTypes) = call is HirCall direct
+                ? (direct.Arguments, direct.ParameterTypes)
+                : (((HirDispatchedCall)call).Arguments, ((HirDispatchedCall)call).ParameterTypes);
+            return arguments.Zip(parameterTypes, (argument, type) => new MirArgument(type, BuildExpression(argument, type))).ToArray();
+        }
+
+        private IReadOnlyList<int> EmitCall(HirExpression call, IReadOnlyList<MirArgument> arguments) => call is HirCall direct
+            ? EmitCall(direct.Method, arguments, direct.ReturnType)
+            : EmitDispatchedCall((HirDispatchedCall)call, arguments);
+
+        private IReadOnlyList<int> EmitDispatchedCall(HirDispatchedCall call, IReadOnlyList<MirArgument> arguments)
+        {
+            var row = BuildEntity(new DispatchEntity(call.Owner, call.Method));
             var typeIndex = LoadTypeIndex(arguments[0].Values[0]);
             var target = Emit(new MirLoad(NextRegister(), new MirAddress(row, typeIndex, 8, 0), ScalarType.Long)).Destination;
             return Emit(new MirCall(
@@ -927,8 +944,8 @@ internal static class MirBuilder
                 return;
             }
 
-            // The objects of a class or of a boxed struct share one index. Anything else needs a table.
-            var objectType = target is ClassType ? target : target.IsReference ? null : new BoxType(target);
+            // A class that nothing derives from, or a boxed struct, has one index. Anything else needs a table.
+            var objectType = target is ClassType { Definition.HasDerived: false } ? target : target.IsReference ? null : new BoxType(target);
             var typeIndex = LoadTypeIndex(reference);
             var isMatch = objectType is null
                 ? Emit(new MirLoad(
@@ -1108,14 +1125,6 @@ internal static class MirBuilder
                 symbol,
                 arguments.Select(argument => new MirArgument(AvaType.FromScalar(argument.Type), [argument.Value])).ToArray(),
                 AvaType.FromScalar(returnType))).Destinations[0];
-
-        private IReadOnlyList<int> BuildCall(HirCall call)
-        {
-            var arguments = call.Arguments
-                .Zip(call.ParameterTypes, (argument, type) => new MirArgument(type, BuildExpression(argument, type)))
-                .ToArray();
-            return EmitCall(call.Method, arguments, call.ReturnType);
-        }
 
         private static ScalarType ScalarOf(AvaType type) => type.Primitive ?? ScalarType.Int;
 

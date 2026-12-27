@@ -12,8 +12,8 @@ internal sealed class GcMetadata
     public const string CodeEnd = "ava_code_end";
 
     // Safepoints are numbered in emission order, so their return addresses are already sorted.
-    private readonly List<int> safepoints = new();
-    private readonly List<string> maps = new();
+    private readonly List<int> safepoints = [];
+    private readonly List<string> maps = [];
     private readonly Dictionary<string, int> mapOffsets = new(StringComparer.Ordinal);
     private int mapSize;
 

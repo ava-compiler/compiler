@@ -94,7 +94,8 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirCall call => new HirCall(
             Rewrite(call.Method), Rewrite(call.Arguments), Rewrite(call.ParameterTypes), Rewrite(call.ReturnType)),
         HirRuntimeCall call => new HirRuntimeCall(call.Symbol, Rewrite(call.Arguments), Rewrite(call.ReturnType)),
-        HirInterfaceCall call => RewriteInterfaceCall(call),
+        HirDispatchedCall call => RewriteDispatchedCall(call),
+        HirProperty property => new HirProperty(Rewrite(property.Call), Rewrite(property.PropertyType)),
         HirBox box => new HirBox(Rewrite(box.Operand), (InterfaceType)Rewrite(box.Interface)),
         HirVariant variant => new HirVariant(Rewrite(variant.ValueType), variant.Case, RewriteOptional(variant.Payload)),
         HirPropagate propagate => new HirPropagate(
@@ -111,14 +112,14 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
     }
 
     /// <summary>A receiver that turns out to be a struct is called directly and without boxing (D73).</summary>
-    private HirExpression RewriteInterfaceCall(HirInterfaceCall call)
+    private HirExpression RewriteDispatchedCall(HirDispatchedCall call)
     {
         var arguments = Rewrite(call.Arguments);
         var parameterTypes = Rewrite(call.ParameterTypes);
         var returnType = Rewrite(call.ReturnType);
         return parameterTypes[0] is StructType receiver
             ? new HirCall(symbols.FindImplementation(receiver, call.Method), arguments, parameterTypes, returnType)
-            : new HirInterfaceCall((InterfaceType)Rewrite(call.Interface), call.Method, arguments, parameterTypes, returnType);
+            : new HirDispatchedCall(Rewrite(call.Owner), call.Method, arguments, parameterTypes, returnType);
     }
 
     private HirPattern Rewrite(HirPattern pattern) => pattern switch
