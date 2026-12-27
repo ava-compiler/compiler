@@ -764,6 +764,7 @@ internal static partial class Program
         ("static initializer panics before Main", () => AssertProgramPanic("class A { static readonly int X = 1 % 0; }", "static int Main() { return 0; }", "remainder by zero")),
         .. EnumTests,
         .. UsingTests,
+        .. UnsafeTests,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.

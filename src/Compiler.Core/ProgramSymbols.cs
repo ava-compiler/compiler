@@ -24,6 +24,9 @@ internal abstract class CallableSymbol(
 
     public int Position => position;
 
+    /// <summary>Whether only unsafe code may call it.</summary>
+    public virtual bool IsUnsafe => false;
+
     /// <summary>Unique among symbols. Instantiations of generic code add a number.</summary>
     public string AssemblySymbol => $"Ava_{Mangle(owner.Name)}_{NamePart}";
 
@@ -50,6 +53,8 @@ internal sealed class FunctionSymbol(
 
     /// <summary>The name to show in messages.</summary>
     public string Description => Property is null ? Name : $"{Property}.{Name[..3]}";
+
+    public override bool IsUnsafe => syntax.Modifiers.HasFlag(MethodModifiers.Unsafe);
 
     public bool IsAbstract => syntax.Modifiers.HasFlag(MethodModifiers.Abstract);
 
@@ -85,6 +90,7 @@ internal sealed class ConstructorSymbol(
     public IReadOnlyList<ParameterSyntax> Parameters => parameters;
 
     public Access Access => syntax?.Access ?? Access.Public;
+    public override bool IsUnsafe => syntax?.IsUnsafe == true;
     protected internal override string NamePart => $"new_{index}";
 }
 
@@ -293,7 +299,7 @@ internal sealed class ProgramSymbols
                 throw new CompilationException(
                     $"A struct's members cannot change it, so property '{function.Property}' cannot have a setter.", function.Position);
             }
-            var modifiers = function.Syntax.Modifiers;
+            var modifiers = function.Syntax.Modifiers & ~MethodModifiers.Unsafe;
             if (modifiers == MethodModifiers.None)
                 continue;
             var problem = declaration.Kind == DeclarationKind.Struct ? "The methods of a struct cannot be virtual, because nothing can derive from it."
@@ -355,6 +361,8 @@ internal sealed class ProgramSymbols
                     $"To override '{owner}.{function.Description}', this must be '{access} override {DescribeSignature(overridden, substitution)}'.",
                     function.Position);
             }
+            if (function.IsUnsafe && !overridden.IsUnsafe)
+                throw new CompilationException($"This cannot be 'unsafe', because safe code can call it as '{owner}.{function.Description}'.", function.Position);
             function.Overridden = overridden;
             overridden.IsOverridden = true;
         }
@@ -432,6 +440,8 @@ internal sealed class ProgramSymbols
                         $"To implement '{implemented}', this must be 'public {DescribeSignature(method, substitution)}'.",
                         function.Position);
                 }
+                if (function.IsUnsafe)
+                    throw new CompilationException($"This cannot be 'unsafe', because safe code can call it as '{implemented}.{method.Description}'.", function.Position);
             }
         }
     }

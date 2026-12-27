@@ -125,6 +125,7 @@ internal sealed class TypeResolver
         NamedTypeSyntax name => ResolveNamed(name, scope),
         ArrayTypeSyntax array => new ArrayType(Resolve(array.Element, scope)),
         NullableTypeSyntax nullable => ResolveNullable(nullable, scope),
+        PointerTypeSyntax pointer => ResolvePointer(pointer, scope),
         FunctionTypeSyntax function => new FunctionType(
             function.Parameters.Select(parameter => Resolve(parameter, scope)).ToArray(), Resolve(function.ReturnType, scope)),
         TupleTypeSyntax tuple => new TupleType(tuple.Elements.Select(element => Resolve(element, scope)).ToArray()),
@@ -222,6 +223,26 @@ internal sealed class TypeResolver
                 $"'?' applies only to reference types, not '{element}'. Use 'Option<{element}>' instead.", syntax.Position);
         }
         return new NullableType(element);
+    }
+
+    private PointerType ResolvePointer(PointerTypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope)
+    {
+        var element = Resolve(syntax.Element, scope);
+        if (delayedChecks is null)
+            RequireUnmanaged(element, "A pointer cannot point to", syntax.Position);
+        else
+            delayedChecks.Add(() => RequireUnmanaged(element, "A pointer cannot point to", syntax.Position));
+        return new PointerType(element);
+    }
+
+    public static void RequireUnmanaged(AvaType type, string problem, int position)
+    {
+        if (type.IsUnmanaged)
+            return;
+        var reason = type is TypeParameterType ? "it could stand for a managed reference"
+            : type.IsReference ? "it is a managed reference"
+            : "it contains or could contain managed references";
+        throw new CompilationException($"{problem} '{type}', because {reason}.", position);
     }
 
     private void ResolveFields(TypeDefinition definition)

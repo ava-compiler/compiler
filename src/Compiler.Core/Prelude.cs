@@ -23,7 +23,44 @@ internal static class Prelude
         {
             void Dispose();
         }
+
+        sealed class Memory
+        {
+            Memory() { }
+            public static unsafe void* Allocate(long size) => ava_memory_allocate(size);
+            public static unsafe void Free(void* memory) => ava_memory_free(memory);
+        }
+
+        sealed class Arena : IDisposable
+        {
+            void* state;
+            public unsafe Arena() => state = ava_arena_create();
+            public unsafe void* Allocate(long size) => ava_arena_allocate(state, size);
+            public unsafe void Reset() => ava_arena_reset(state);
+
+            public void Dispose()
+            {
+                unsafe
+                {
+                    ava_arena_dispose(state);
+                    state = null;
+                }
+            }
+        }
         """;
+
+    private static readonly AvaType VoidPointer = new PointerType(AvaType.Unit);
+
+    /// <summary>What the functions of the C runtime return that the declarations above call.</summary>
+    public static readonly IReadOnlyDictionary<string, AvaType> RuntimeFunctions = new Dictionary<string, AvaType>(StringComparer.Ordinal)
+    {
+        ["ava_memory_allocate"] = VoidPointer,
+        ["ava_memory_free"] = AvaType.Unit,
+        ["ava_arena_create"] = VoidPointer,
+        ["ava_arena_allocate"] = VoidPointer,
+        ["ava_arena_reset"] = AvaType.Unit,
+        ["ava_arena_dispose"] = AvaType.Unit,
+    };
 
     /// <summary>
     /// Stands for the only method of every function type, which calls the function. The parameters and
@@ -37,5 +74,9 @@ internal static class Prelude
         return new FunctionSymbol(new TypeDefinition(syntax, []), syntax.Functions[0], [], AvaType.Unit, []);
     }
 
-    public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } = Parser.Parse(Lexer.Tokenize(Source)).Types;
+    // Positions refer to the program's source, so everything here counts as being at its start.
+    public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } =
+        Parser.Parse(Lexer.Tokenize(Source).Select(token => token with { Position = 0 }).ToArray()).Types;
+
+    public static bool Declares(TypeDefinition definition) => Declarations.Contains(definition.Syntax);
 }

@@ -58,6 +58,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirWhile whileStatement => new HirWhile(
             Rewrite(whileStatement.Condition), Rewrite(whileStatement.Body), whileStatement.Position),
         HirUsing use => new HirUsing(Rewrite(use.Body), Rewrite(use.Cleanup), use.Position),
+        HirFixed pin => new HirFixed(Rewrite(pin.Pointer), Rewrite(pin.Target), Rewrite(pin.Body), pin.Position),
         HirBreak or HirContinue => statement,
         _ => throw new InvalidOperationException($"Unknown HIR statement {statement.GetType().Name}."),
     };
@@ -71,7 +72,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
     {
         HirPanic or HirLiteral or HirNull or HirString or HirUnit => expression,
         HirVariable variable => new HirVariable(Rewrite(variable.Variable)),
-        HirConversion conversion => new HirConversion(Rewrite(conversion.Operand), Rewrite(conversion.TargetType)),
+        HirConversion conversion => new HirConversion(Rewrite(conversion.Operand), Rewrite(conversion.TargetType), conversion.IsUnchecked),
         HirTuple tuple => new HirTuple(Rewrite(tuple.Elements), (TupleType)Rewrite(tuple.TupleType)),
         HirZeroValue zero => new HirZeroValue(Rewrite(zero.ValueType)),
         HirNonNull nonNull => new HirNonNull(Rewrite(nonNull.Operand), Rewrite(nonNull.ElementType)),
@@ -85,6 +86,8 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirFieldAccess access => RewriteField(access.Target, access.Field, (target, field) => new HirFieldAccess(target, field)),
         HirElementAccess access => new HirElementAccess(
             Rewrite(access.Target), Rewrite(access.Index), Rewrite(access.ElementType)),
+        HirDereference access => new HirDereference(
+            Rewrite(access.Pointer), RewriteOptional(access.Index), Rewrite(access.ElementType)),
         HirSlice slice => new HirSlice(
             Rewrite(slice.Target), RewriteOptional(slice.Start), RewriteOptional(slice.End), (SliceType)Rewrite(slice.SliceType)),
         HirLength length => new HirLength(Rewrite(length.Target)),
@@ -92,9 +95,9 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
             (ArrayType)Rewrite(creation.ArrayType), Rewrite(creation.Length), RewriteOptional(creation.Fill), creation.CallsFill),
         HirArrayLiteral literal => new HirArrayLiteral((ArrayType)Rewrite(literal.ArrayType), Rewrite(literal.Elements)),
         HirHashCode hash => new HirHashCode(Rewrite(hash.Operand)),
-        HirUnary unary => new HirUnary(unary.Operator, Rewrite(unary.Operand)),
+        HirUnary unary => new HirUnary(unary.Operator, Rewrite(unary.Operand), unary.IsUnchecked),
         HirBinary binary => new HirBinary(
-            binary.Operator, Rewrite(binary.Left), Rewrite(binary.Right), Rewrite(binary.ResultType)),
+            binary.Operator, Rewrite(binary.Left), Rewrite(binary.Right), Rewrite(binary.ResultType), binary.IsUnchecked),
         HirCall call => new HirCall(
             Rewrite(call.Method), Rewrite(call.Arguments), Rewrite(call.ParameterTypes), Rewrite(call.ReturnType)),
         HirRuntimeCall call => new HirRuntimeCall(call.Symbol, Rewrite(call.Arguments), Rewrite(call.ReturnType)),

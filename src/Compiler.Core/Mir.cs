@@ -65,13 +65,15 @@ internal sealed record MirUnary(
     int Destination,
     MirUnaryOperator Operator,
     int Operand,
-    ScalarType OperandType) : MirInstruction;
+    ScalarType OperandType,
+    bool IsUnchecked = false) : MirInstruction;
 
 internal sealed record MirConversion(
     int Destination,
     int Operand,
     ScalarType SourceType,
-    ScalarType TargetType) : MirInstruction;
+    ScalarType TargetType,
+    bool IsUnchecked = false) : MirInstruction;
 
 internal enum MirBinaryOperator
 {
@@ -96,12 +98,13 @@ internal sealed record MirBinary(
     MirBinaryOperator Operator,
     int Left,
     int Right,
-    ScalarType OperandType) : MirInstruction;
+    ScalarType OperandType,
+    bool IsUnchecked = false) : MirInstruction;
 
 /// <summary>Panics unless Index is below Limit, or at most Limit if inclusive. Negative indexes fail.</summary>
 internal sealed record MirBoundsCheck(int Index, int Limit, ScalarType Type, bool IsInclusive) : MirInstruction;
 
-/// <summary>Multiplies a checked element index by the element size, which cannot overflow.</summary>
+/// <summary>Multiplies an element index by the element size. It is either checked, so this cannot overflow, or may wrap around.</summary>
 internal sealed record MirScale(int Destination, int Index, int Factor) : MirInstruction;
 
 /// <summary>The address of static data.</summary>
@@ -109,8 +112,8 @@ internal sealed record MirScale(int Destination, int Index, int Factor) : MirIns
 internal sealed record MirSymbolAddress(int Destination, string Symbol, ScalarType Type) : MirInstruction;
 
 /// <summary>
-/// Base + Index * Scale + Displacement. Base is the start of a managed object or of static data, so
-/// no interior pointer outlives the instruction that uses the address.
+/// Base + Index * Scale + Displacement. Base is the start of a managed object or of static data, or a
+/// raw pointer, so no managed interior pointer outlives the instruction that uses the address.
 /// </summary>
 internal sealed record MirAddress(int Base, int? Index, int Scale, int Displacement);
 
@@ -165,9 +168,10 @@ internal static class MirBuilder
     /// <param name="cleanupCount">How many cleanups there were outside the loop.</param>
     private sealed class LoopBlocks(int header, int exit, int cleanupCount)
     {
+        /// <summary>How many cleanups were pending when the loop started, which leaving it does not run.</summary>
+        public int CleanupCount { get; } = cleanupCount;
         public int Header { get; } = header;
         public int Exit { get; } = exit;
-        public int CleanupCount { get; } = cleanupCount;
     }
 
     private sealed class Block(int id)
@@ -201,8 +205,8 @@ internal static class MirBuilder
         private readonly Dictionary<(int Slot, int BlockId), int> definitions = new();
         private readonly Stack<LoopBlocks> loops = new();
 
-        // What to run when leaving the code being built, outermost first.
-        private readonly List<HirExpression> cleanups = new();
+        // Emit what must run on every way out of the statements being built, innermost last.
+        private readonly List<Action> cleanups = new();
         private Block? current;
         private int registerCount;
         private int sourceOffset;
@@ -360,13 +364,16 @@ internal static class MirBuilder
                 case HirUsing use:
                     BuildUsing(use);
                     break;
+                case HirFixed pin:
+                    BuildFixed(pin);
+                    break;
                 case HirBreak:
-                    BuildCleanups(loops.Peek().CleanupCount);
+                    EmitCleanups(loops.Peek().CleanupCount);
                     EmitGoto(current!, blocks[loops.Peek().Exit]);
                     current = null;
                     break;
                 case HirContinue:
-                    BuildCleanups(loops.Peek().CleanupCount);
+                    EmitCleanups(loops.Peek().CleanupCount);
                     EmitGoto(current!, blocks[loops.Peek().Header]);
                     current = null;
                     break;
@@ -377,26 +384,49 @@ internal static class MirBuilder
 
         private void BuildUsing(HirUsing statement)
         {
-            cleanups.Add(statement.Cleanup);
+            cleanups.Add(() => BuildExpression(statement.Cleanup, statement.Cleanup.Type));
             BuildStatements(statement.Body);
             sourceOffset = statement.Position;
             if (current is not null)
-                BuildCleanups(cleanups.Count - 1);
+                EmitCleanups(cleanups.Count - 1);
             cleanups.RemoveAt(cleanups.Count - 1);
-        }
-
-        /// <summary>Runs the innermost cleanups until only the given number would be left.</summary>
-        private void BuildCleanups(int remaining)
-        {
-            for (var index = cleanups.Count - 1; index >= remaining; index--)
-                BuildExpression(cleanups[index], cleanups[index].Type);
         }
 
         /// <summary>Leaves the function with values that are already evaluated.</summary>
         private void BuildReturn(IReadOnlyList<int> values)
         {
-            BuildCleanups(0);
+            EmitCleanups(0);
             SetTerminator(current!, new MirReturn(values));
+        }
+
+        /// <summary>Runs the cleanups after the first ones, innermost first, before control leaves them.</summary>
+        private void EmitCleanups(int firstCount)
+        {
+            for (var index = cleanups.Count - 1; index >= firstCount; index--)
+                cleanups[index]();
+        }
+
+        private void BuildFixed(HirFixed pin)
+        {
+            var container = BuildExpression(pin.Target, pin.Target.Type);
+            var array = container[0];
+            var handle = EmitRuntimeCall(
+                "ava_handle_create", ScalarType.ULong, (array, ScalarType.Reference), (EmitConstant(1, ScalarType.Bool), ScalarType.Bool));
+            var address = EmitRuntimeCall("ava_object_contents", ScalarType.ULong, (array, ScalarType.Reference));
+            if (pin.Target.Type is SliceType)
+            {
+                var start = Convert(container[1], ScalarType.Int, ScalarType.ULong, isUnchecked: true);
+                var offset = Emit(new MirScale(NextRegister(), start, ((PointerType)pin.Pointer.Type).Element.Size)).Destination;
+                address = EmitBinary(MirBinaryOperator.Add, address, offset, ScalarType.ULong, isUnchecked: true);
+            }
+            DeclareVariable(pin.Pointer);
+            Assign(pin.Pointer, [address]);
+
+            cleanups.Add(() => Emit(new MirCall([], "ava_handle_free", [new MirArgument(AvaType.ULong, [handle])], AvaType.Unit)));
+            BuildStatements(pin.Body);
+            if (current is not null)
+                EmitCleanups(cleanups.Count - 1);
+            cleanups.RemoveAt(cleanups.Count - 1);
         }
 
         private void BuildIf(HirIf statement)
@@ -506,7 +536,7 @@ internal static class MirBuilder
                     return [];
                 case HirString text:
                     return [EmitSymbolAddress(program.Tables.LabelOf(text.Text), ScalarType.Reference)];
-                case HirVariable or HirFieldAccess or HirElementAccess or HirObjectField or HirStaticField:
+                case HirVariable or HirFieldAccess or HirElementAccess or HirObjectField or HirStaticField or HirDereference:
                     return Load(BuildPlace(expression), expression.Type);
                 case HirNull:
                     return [EmitConstant(0, ScalarType.Reference)];
@@ -532,7 +562,7 @@ internal static class MirBuilder
                     var operands = BuildExpression(conversion.Operand, conversion.Operand.Type);
                     return conversion.Operand.Type.Leaves
                         .Zip(conversion.TargetType.Leaves)
-                        .Select((leaf, index) => Convert(operands[index], leaf.First.Type, leaf.Second.Type))
+                        .Select((leaf, index) => Convert(operands[index], leaf.First.Type, leaf.Second.Type, conversion.IsUnchecked))
                         .ToArray();
                 }
                 case HirUnary unary:
@@ -541,7 +571,7 @@ internal static class MirBuilder
                     var operation = unary.Operator == HirUnaryOperator.Negate
                         ? MirUnaryOperator.Negate
                         : MirUnaryOperator.Not;
-                    return [Emit(new MirUnary(NextRegister(), operation, operand, ScalarOf(unary.Operand.Type))).Destination];
+                    return [Emit(new MirUnary(NextRegister(), operation, operand, ScalarOf(unary.Operand.Type), unary.IsUnchecked)).Destination];
                 }
                 case HirBinary { Operator: HirBinaryOperator.And or HirBinaryOperator.Or } logical:
                     return [BuildLogical(logical)];
@@ -552,7 +582,7 @@ internal static class MirBuilder
                     var type = ScalarOf(binary.Left.Type == AvaType.Never ? binary.Right.Type : binary.Left.Type);
                     var left = BuildScalar(binary.Left);
                     var right = BuildScalar(binary.Right);
-                    return [EmitBinary(ConvertOperator(binary.Operator), left, right, type)];
+                    return [EmitBinary(ConvertOperator(binary.Operator), left, right, type, binary.IsUnchecked)];
                 }
                 case HirCall or HirDispatchedCall:
                     return EmitCall(expression, BuildArguments(expression));
@@ -597,6 +627,10 @@ internal static class MirBuilder
         /// <param name="Offset">Byte offset from the start of the object, past its header.</param>
         private sealed record ObjectPlace(int Object, int Offset) : Place;
 
+        /// <param name="Index">A long, or null.</param>
+        /// <param name="Offset">Byte offset within the element.</param>
+        private sealed record PointerPlace(int Pointer, int? Index, int ElementSize, int Offset) : Place;
+
         /// <param name="Address">The value that holds the field's address.</param>
         private sealed record StaticPlace(StaticEntity Entity, int Address, int Offset) : Place;
 
@@ -629,6 +663,7 @@ internal static class MirBuilder
                         SlotPlace slots => new SlotPlace(slots.FirstSlot + access.Field.FirstLeaf),
                         ObjectPlace place => place with { Offset = place.Offset + access.Field.Offset },
                         StaticPlace place => place with { Offset = place.Offset + access.Field.Offset },
+                        PointerPlace place => place with { Offset = place.Offset + access.Field.Offset },
                         ElementPlace element => element with { FirstLeaf = element.FirstLeaf + access.Field.FirstLeaf },
                         var place => throw new InvalidOperationException($"Unknown place {place.GetType().Name}."),
                     };
@@ -643,6 +678,12 @@ internal static class MirBuilder
                     var entity = new StaticEntity(field.Owner, field.Index);
                     return new StaticPlace(entity, BuildEntity(entity), Offset: 0);
                 }
+                case HirDereference access:
+                    return new PointerPlace(
+                        BuildScalar(access.Pointer),
+                        access.Index is null ? null : BuildScalar(access.Index),
+                        access.ElementType.Size,
+                        Offset: 0);
                 case HirElementAccess element:
                     return new ElementPlace(
                         element.Target.Type,
@@ -711,6 +752,10 @@ internal static class MirBuilder
             {
                 ObjectPlace field => LocateFrom(field.Object, field.Offset, type),
                 StaticPlace field => LocateFrom(field.Address, field.Offset, type),
+                PointerPlace { Index: null } target => LocateFrom(target.Pointer, target.Offset, type),
+                PointerPlace { Index: int index } target => type.Leaves
+                    .Select(leaf => (IndexedAddress(target.Pointer, index, target.ElementSize, target.Offset + leaf.Offset), leaf.Type))
+                    .ToArray(),
                 _ => LocateElementLeaves((ElementPlace)place, type),
             };
         }
@@ -740,12 +785,15 @@ internal static class MirBuilder
                 .ToArray();
         }
 
-        private MirAddress ElementAddress(int array, int index, int elementSize)
+        private MirAddress ElementAddress(int array, int index, int elementSize) =>
+            IndexedAddress(array, index, elementSize, ArrayType.ElementsOffset);
+
+        private MirAddress IndexedAddress(int start, int index, int elementSize, int displacement)
         {
             if (elementSize is 1 or 2 or 4 or 8)
-                return new MirAddress(array, index, elementSize, ArrayType.ElementsOffset);
+                return new MirAddress(start, index, elementSize, displacement);
             var offset = Emit(new MirScale(NextRegister(), index, elementSize)).Destination;
-            return new MirAddress(array, offset, 1, ArrayType.ElementsOffset);
+            return new MirAddress(start, offset, 1, displacement);
         }
 
         private int BuildLength(IReadOnlyList<int> container, AvaType type) => type is SliceType
@@ -1309,15 +1357,15 @@ internal static class MirBuilder
         private static ScalarType IndexTypeOf(HirExpression index) =>
             index.Type.Primitive == ScalarType.Long ? ScalarType.Long : ScalarType.Int;
 
-        private int Convert(int value, ScalarType source, ScalarType target) => source == target
+        private int Convert(int value, ScalarType source, ScalarType target, bool isUnchecked = false) => source == target
             ? value
-            : Emit(new MirConversion(NextRegister(), value, source, target)).Destination;
+            : Emit(new MirConversion(NextRegister(), value, source, target, isUnchecked)).Destination;
 
         private int EmitConstant(ulong value, ScalarType type) =>
             Emit(new MirConstant(NextRegister(), value, type)).Destination;
 
-        private int EmitBinary(MirBinaryOperator operation, int left, int right, ScalarType type) =>
-            Emit(new MirBinary(NextRegister(), operation, left, right, type)).Destination;
+        private int EmitBinary(MirBinaryOperator operation, int left, int right, ScalarType type, bool isUnchecked = false) =>
+            Emit(new MirBinary(NextRegister(), operation, left, right, type, isUnchecked)).Destination;
 
         private int BuildLogical(HirBinary logical)
         {

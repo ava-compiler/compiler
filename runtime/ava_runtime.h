@@ -25,7 +25,7 @@ struct ava_handle *ava_handle_create(struct ava_object *object, bool pinned);
 struct ava_object *ava_handle_get(const struct ava_handle *handle);
 void ava_handle_free(struct ava_handle *handle);
 
-/* The first field of an object or the first element of an array. */
+/* The first field of an object or the first element of an array. Null for null. */
 void *ava_object_contents(struct ava_object *object);
 
 #endif

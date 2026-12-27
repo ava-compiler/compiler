@@ -210,7 +210,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             name.Text, [], type, parameters, [], IsStatic: false, Access.Public, MethodModifiers.None, name.Position));
     }
 
-    private TypeSyntax ParseReturnType(string message) => Current.Kind == TokenKind.Void
+    /// <summary>Whether 'void' comes next as a type of its own, rather than in 'void*'.</summary>
+    private bool IsVoid => Current.Kind == TokenKind.Void && Next.Kind != TokenKind.Star;
+
+    private TypeSyntax ParseReturnType(string message) => IsVoid
         ? new KeywordTypeSyntax(AvaType.Unit, tokens[position++].Position)
         : ParseType(message);
 
@@ -225,13 +228,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         var modifiersPosition = Current.Position;
         var (isStatic, isReadonly, modifiers) = ParseModifiers();
 
-        if (!isStatic && !isReadonly && modifiers == MethodModifiers.None && Current.Kind == TokenKind.Identifier && Current.Text == typeName && Next.Kind == TokenKind.LeftParen)
+        var isUnsafe = modifiers.HasFlag(MethodModifiers.Unsafe);
+        if (!isStatic && !isReadonly && modifiers is MethodModifiers.None or MethodModifiers.Unsafe && Current.Kind == TokenKind.Identifier && Current.Text == typeName && Next.Kind == TokenKind.LeftParen)
         {
-            constructors.Add(ParseConstructor(access));
+            constructors.Add(ParseConstructor(access) with { IsUnsafe = isUnsafe });
             return;
         }
 
-        var isVoid = Current.Kind == TokenKind.Void;
+        var isVoid = IsVoid;
         var type = ParseReturnType("Expected a member type or '}'.");
         var name = Expect(TokenKind.Identifier, "Expected a member name.");
         if (!isReadonly && Current.Kind is TokenKind.LeftParen or TokenKind.Less)
@@ -258,6 +262,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             return;
         }
 
+        if (modifiers == MethodModifiers.Unsafe)
+            throw new CompilationException("A field cannot be 'unsafe'. Only the code that uses it can.", modifiersPosition);
         if (modifiers != MethodModifiers.None)
             throw new CompilationException("Only methods and properties can be 'virtual', 'abstract', 'override', or 'sealed'.", modifiersPosition);
 
@@ -394,7 +400,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     {
         var seen = new HashSet<TokenKind>();
         while (Current.Kind is TokenKind.Static or TokenKind.Readonly or TokenKind.Virtual or TokenKind.Abstract
-            or TokenKind.Override or TokenKind.Sealed)
+            or TokenKind.Override or TokenKind.Sealed or TokenKind.Unsafe)
         {
             if (!seen.Add(Current.Kind))
                 throw new CompilationException($"'{Current.Text}' is repeated.", Current.Position);
@@ -403,7 +409,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         var modifiers = (seen.Contains(TokenKind.Virtual) ? MethodModifiers.Virtual : 0) |
             (seen.Contains(TokenKind.Abstract) ? MethodModifiers.Abstract : 0) |
             (seen.Contains(TokenKind.Override) ? MethodModifiers.Override : 0) |
-            (seen.Contains(TokenKind.Sealed) ? MethodModifiers.Sealed : 0);
+            (seen.Contains(TokenKind.Sealed) ? MethodModifiers.Sealed : 0) |
+            (seen.Contains(TokenKind.Unsafe) ? MethodModifiers.Unsafe : 0);
         return (seen.Contains(TokenKind.Static), seen.Contains(TokenKind.Readonly), modifiers);
     }
 
@@ -484,6 +491,23 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
         if (Current.Kind == TokenKind.Using)
             return ParseUsing();
+        if (Match(TokenKind.Unsafe))
+        {
+            var keyword = tokens[position - 1];
+            return new UnsafeStatement(ParseBlock(), keyword.Position);
+        }
+
+        if (Match(TokenKind.Fixed))
+        {
+            var keyword = tokens[position - 1];
+            Expect(TokenKind.LeftParen, "Expected '(' after 'fixed'.");
+            var type = ParseType("Expected a pointer type.");
+            var name = Expect(TokenKind.Identifier, "Expected a variable name.");
+            Expect(TokenKind.Assign, "Expected '=' after the variable name.");
+            var target = ParseExpression();
+            Expect(TokenKind.RightParen, "Expected ')' after the array.");
+            return new FixedStatement(type, name.Text, name.Position, target, ParseBlock(), keyword.Position);
+        }
 
         if (Match(TokenKind.Break))
         {
@@ -680,6 +704,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
                 position += 2;
                 type = new ArrayTypeSyntax(type, type.Position);
             }
+            else if (Match(TokenKind.Star))
+            {
+                type = new PointerTypeSyntax(type, type.Position);
+            }
             else
             {
                 break;
@@ -691,7 +719,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     private TypeSyntax? TryParseNonArrayType()
     {
         var token = Current;
-        if (KeywordType(token.Kind) is { } keyword)
+        var isVoidPointer = token.Kind == TokenKind.Void && !IsVoid;
+        if ((isVoidPointer ? AvaType.Unit : KeywordType(token.Kind)) is { } keyword)
         {
             position++;
             return new KeywordTypeSyntax(keyword, token.Position);
@@ -724,7 +753,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
         TypeSyntax? TryParseFunctionType(IReadOnlyList<TypeSyntax> parameters)
         {
-            var returnType = Current.Kind == TokenKind.Void
+            var returnType = IsVoid
                 ? new KeywordTypeSyntax(AvaType.Unit, tokens[position++].Position)
                 : TryParseType();
             return returnType is null ? null : new FunctionTypeSyntax(parameters, returnType, token.Position);
@@ -1069,11 +1098,16 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
                 return new CastExpression(target, ParseUnary(), start);
         }
 
-        if (Current.Kind is TokenKind.Minus or TokenKind.Bang)
+        if (Current.Kind is TokenKind.Minus or TokenKind.Bang or TokenKind.Star)
         {
             var token = Current;
             position++;
-            var operation = token.Kind == TokenKind.Minus ? UnaryOperator.Negate : UnaryOperator.Not;
+            var operation = token.Kind switch
+            {
+                TokenKind.Minus => UnaryOperator.Negate,
+                TokenKind.Bang => UnaryOperator.Not,
+                _ => UnaryOperator.Dereference,
+            };
             return new UnaryExpression(operation, ParseUnary(), token.Position);
         }
         return ParsePostfix();
@@ -1089,7 +1123,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         if (TryParseType() is { } type && Match(TokenKind.RightParen))
         {
             var isNumeric = type is KeywordTypeSyntax { Type.IsNumeric: true };
-            if (isNumeric || type is FunctionTypeSyntax || (type is NamedTypeSyntax && Current.Kind is TokenKind.Identifier or TokenKind.This
+            if (isNumeric || type is FunctionTypeSyntax or PointerTypeSyntax || (type is NamedTypeSyntax && Current.Kind is TokenKind.Identifier or TokenKind.This
                     or TokenKind.New or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer
                     or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger))
                 return type;
@@ -1104,8 +1138,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         while (true)
         {
             var token = Current;
-            if (Match(TokenKind.Dot))
+            if (Match(TokenKind.Dot) || Match(TokenKind.ThinArrow))
             {
+                // p->Member is short for (*p).Member.
+                if (token.Kind == TokenKind.ThinArrow)
+                    expression = new UnaryExpression(UnaryOperator.Dereference, expression, token.Position);
                 var name = Expect(TokenKind.Identifier, "Expected a member name.");
                 var typeArguments = TryParseTypeArgumentsBefore(TokenKind.LeftParen);
                 expression = Match(TokenKind.LeftParen)
@@ -1178,6 +1215,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             {
                 type = new NullableTypeSyntax(type, type.Position);
             }
+            else if (Match(TokenKind.Star))
+            {
+                type = new PointerTypeSyntax(type, type.Position);
+            }
             else if (Current.Kind == TokenKind.LeftBracket && Next.Kind == TokenKind.RightBracket && Second.Kind == TokenKind.Question)
             {
                 position += 2;
@@ -1229,6 +1270,20 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             Expect(TokenKind.LeftParen, "Expected '(' after 'panic'.");
             Expect(TokenKind.RightParen, "panic() does not take arguments in this slice.");
             return new PanicExpression(token.Position);
+        }
+        if (Match(TokenKind.Unchecked))
+        {
+            Expect(TokenKind.LeftParen, "Expected '(' after 'unchecked'.");
+            var operand = ParseExpression();
+            Expect(TokenKind.RightParen, "Expected ')'.");
+            return new UncheckedExpression(operand, token.Position);
+        }
+        if (Match(TokenKind.SizeOf))
+        {
+            Expect(TokenKind.LeftParen, "Expected '(' after 'sizeof'.");
+            var type = ParseType("Expected a type.");
+            Expect(TokenKind.RightParen, "Expected ')' after the type.");
+            return new SizeOfExpression(type, token.Position);
         }
         if (Match(TokenKind.Integer))
             return new LiteralExpression(token.IntegerValue, ScalarType.Int, token.Position);

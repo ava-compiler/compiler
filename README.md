@@ -117,4 +117,4 @@ benchmarks/run.sh
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-Handles and pinning are available only to C code until `unsafe` exists. Attributes, the `switch` statement, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.
+`fixed` pins arrays for unsafe code; handles are available only to C code. Attributes, the `switch` statement, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

@@ -181,6 +181,9 @@ internal abstract class AvaType : IEquatable<AvaType>
 
     public bool IsNumeric => Primitive?.IsNumeric() == true;
 
+    /// <summary>Whether values hold no managed references, so that they can be stored outside the managed heap.</summary>
+    public bool IsUnmanaged => Leaves.All(leaf => leaf.Type != ScalarType.Reference);
+
     public static AvaType FromScalar(ScalarType scalar) => new PrimitiveType(scalar);
 
     public abstract bool Equals(AvaType? other);
@@ -220,6 +223,24 @@ internal sealed class ValuelessType(string name, bool isUnit) : AvaType
     public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
     public override int GetHashCode() => name.GetHashCode(StringComparison.Ordinal);
     public override string ToString() => name;
+}
+
+/// <summary>
+/// An address that the collector knows nothing about, so what it points to must not contain managed
+/// references. The element type is Unit for 'void*'.
+/// </summary>
+internal sealed class PointerType(AvaType element) : AvaType
+{
+    public AvaType Element => element;
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.ULong, 0)];
+    public override bool HasZeroValue => true;
+    public override bool IsEquatable => true;
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new PointerType(element.Rewrite(replace));
+    public override bool Equals(AvaType? other) => other is PointerType pointer && pointer.Element == element;
+    public override int GetHashCode() => HashCode.Combine(12, element);
+    public override string ToString() => $"{element}*";
 }
 
 /// <summary>A managed reference to an array object. Its length and elements live in the object.</summary>

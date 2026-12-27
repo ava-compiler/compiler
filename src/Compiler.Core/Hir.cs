@@ -70,6 +70,10 @@ internal sealed record HirWhile(HirExpression Condition, IReadOnlyList<HirStatem
 internal sealed record HirUsing(IReadOnlyList<HirStatement> Body, HirExpression Cleanup, int Position)
     : HirStatement(Position);
 
+/// <summary>Keeps an array or the array of a slice in place while the body runs, and points to its first element.</summary>
+internal sealed record HirFixed(VariableSymbol Pointer, HirExpression Target, IReadOnlyList<HirStatement> Body, int Position)
+    : HirStatement(Position);
+
 internal sealed record HirBreak(int Position) : HirStatement(Position);
 
 internal sealed record HirContinue(int Position) : HirStatement(Position);
@@ -85,7 +89,8 @@ internal sealed record HirLiteral(ulong Value, ScalarType Scalar) : HirExpressio
 internal sealed record HirVariable(VariableSymbol Variable) : HirExpression(Variable.Type);
 
 /// <summary>Converts each scalar of the operand to the corresponding scalar of the target.</summary>
-internal sealed record HirConversion(HirExpression Operand, AvaType TargetType) : HirExpression(TargetType);
+/// <param name="IsUnchecked">Whether to drop bits that do not fit instead of panicking.</param>
+internal sealed record HirConversion(HirExpression Operand, AvaType TargetType, bool IsUnchecked = false) : HirExpression(TargetType);
 
 internal sealed record HirTuple(IReadOnlyList<HirExpression> Elements, TupleType TupleType) : HirExpression(TupleType);
 
@@ -115,6 +120,11 @@ internal sealed record HirFieldAccess(HirExpression Target, Field Field) : HirEx
 internal sealed record HirElementAccess(HirExpression Target, HirExpression Index, AvaType ElementType)
     : HirExpression(ElementType);
 
+/// <summary>Reads or designates what a pointer points to, or an element at an index from there.</summary>
+/// <param name="Index">A long, or null for the first element. It is not checked.</param>
+internal sealed record HirDereference(HirExpression Pointer, HirExpression? Index, AvaType ElementType)
+    : HirExpression(ElementType);
+
 internal sealed record HirSlice(HirExpression Target, HirExpression? Start, HirExpression? End, SliceType SliceType)
     : HirExpression(SliceType);
 
@@ -136,7 +146,8 @@ internal enum HirUnaryOperator
     Not,
 }
 
-internal sealed record HirUnary(HirUnaryOperator Operator, HirExpression Operand)
+/// <param name="IsUnchecked">Whether the result wraps around instead of panicking.</param>
+internal sealed record HirUnary(HirUnaryOperator Operator, HirExpression Operand, bool IsUnchecked = false)
     : HirExpression(Operand.Type);
 
 internal enum HirBinaryOperator
@@ -156,11 +167,13 @@ internal enum HirBinaryOperator
     Or,
 }
 
+/// <param name="IsUnchecked">Whether a sum, difference, or product wraps around instead of panicking.</param>
 internal sealed record HirBinary(
     HirBinaryOperator Operator,
     HirExpression Left,
     HirExpression Right,
-    AvaType ResultType) : HirExpression(ResultType);
+    AvaType ResultType,
+    bool IsUnchecked = false) : HirExpression(ResultType);
 
 internal sealed record HirCall(
     MethodReference Method,
