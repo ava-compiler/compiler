@@ -1,6 +1,6 @@
 # Ava compiler
 
-This repository contains the first native vertical slice described in `DESIGN.md`.
+This repository contains the first native vertical slice described in `DESIGN.md`. `LANGUAGE.md` documents the language as it works today.
 
 ## Build and test
 

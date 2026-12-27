@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Ava.Compiler;
 using CliProgram = Ava.Cli.Program;
 
@@ -745,7 +746,7 @@ internal static class Program
     public static int Main(string[] arguments)
     {
         var failures = 0;
-        var tests = Tests.Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
+        var tests = Tests.Concat(FindDocumentExamples()).Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
         Parallel.ForEach(tests, options, test =>
         {
@@ -763,6 +764,32 @@ internal static class Program
 
         Console.WriteLine($"{tests.Length - failures}/{tests.Length} tests passed");
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The examples in LANGUAGE.md. Those with a Main exit with 42, or print an error. The others are
+    /// types or statements, which only have to compile and run.
+    /// </summary>
+    private static IEnumerable<(string Name, Action Body)> FindDocumentExamples()
+    {
+        var document = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LANGUAGE.md"));
+        var examples = Regex.Matches(document, @"^```csharp\r?\n(.*?)^```", RegexOptions.Multiline | RegexOptions.Singleline);
+        return examples.Select((example, index) => ($"document example {index + 1}", (Action)(() => AssertExample(example.Groups[1].Value))));
+    }
+
+    private static void AssertExample(string example)
+    {
+        var hasTypes = Regex.IsMatch(example, @"^(abstract |sealed )?(class|struct|interface) ", RegexOptions.Multiline);
+        var hasMain = example.Contains(" Main()", StringComparison.Ordinal);
+        var source = hasMain ? example
+            : !hasTypes ? $"class Program {{ static void Use(int x) {{ }} static void Main() {{ {example} }} }}"
+            : example.Contains("class Program\n{", StringComparison.Ordinal)
+                ? example.Replace("class Program\n{", "class Program\n{ static void Main() { }", StringComparison.Ordinal)
+                : $"{example} class Program {{ static void Main() {{ }} }}";
+        var (exitCode, error) = BuildAndRun(source);
+        var expected = !hasMain ? 0 : example.Contains("> Main()", StringComparison.Ordinal) ? 1 : 42;
+        Assert.Equal(expected, exitCode, $"Expected '{expected}', got '{exitCode}'. {error}\n{example}");
+        Assert.Equal(expected == 1, error.StartsWith("Error: ", StringComparison.Ordinal), error);
     }
 
     private static void AssemblyPipeline()

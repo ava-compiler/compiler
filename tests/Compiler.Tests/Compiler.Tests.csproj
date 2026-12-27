@@ -7,4 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Compiler.Cli/Compiler.Cli.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../../LANGUAGE.md" Link="LANGUAGE.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
