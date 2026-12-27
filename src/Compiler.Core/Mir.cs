@@ -208,7 +208,7 @@ internal static class MirBuilder
             this.program = program;
             sourceOffset = function.Position;
             foreach (var parameter in function.Parameters)
-                DeclareVariable(parameter);
+                firstSlots.Add(parameter.Id, AddSlots(parameter.Type));
             registerCount = slotTypes.Count;
             if (needsDictionary)
                 dictionary = NextRegister();
@@ -220,6 +220,14 @@ internal static class MirBuilder
             for (var slot = 0; slot < slotTypes.Count; slot++)
                 WriteSlot(slot, current, slot);
             SealBlock(current);
+            foreach (var parameter in function.Parameters.Where(parameter => parameter.IsHoisted))
+            {
+                var values = ReadSlots(firstSlots[parameter.Id], parameter.Type);
+                firstSlots.Remove(parameter.Id);
+                DeclareVariable(parameter);
+                Assign(parameter, values);
+            }
+            LoadCaptures();
             BuildStatements(function.Body);
 
             if (current is not null)
@@ -254,6 +262,34 @@ internal static class MirBuilder
             return new FunctionCode(code, dictionarySlots, entities, methods, staticReads);
         }
 
+        /// <summary>Makes the variables that a lambda captured available under their own names.</summary>
+        private void LoadCaptures()
+        {
+            if (function.Captures.Count == 0)
+                return;
+            var closure = function.Parameters[0];
+            var self = ReadSlots(firstSlots[closure.Id], closure.Type)[0];
+            foreach (var (variable, field) in function.Captures.Zip(((ClosureType)closure.Type).Fields))
+            {
+                var firstSlot = AddSlots(field.Type);
+                firstSlots.Add(variable.Id, firstSlot);
+                WriteSlots(firstSlot, Load(new ObjectPlace(self, ObjectType.FieldsOffset + field.Offset), field.Type));
+            }
+        }
+
+        /// <summary>Creates a closure, which shares the variables that change and copies the others.</summary>
+        private int BuildLambda(HirLambda lambda)
+        {
+            var type = new ClosureType((LambdaSymbol)lambda.Method.Symbol, lambda.Method.Arguments);
+            var created = AllocateObject(type);
+            foreach (var (variable, field) in lambda.Captures.Zip(type.Fields))
+            {
+                var values = ReadSlots(firstSlots[variable.Id], field.Type);
+                Store(new ObjectPlace(created, ObjectType.FieldsOffset + field.Offset), field.Type, values);
+            }
+            return created;
+        }
+
         private static bool MayRecurse(LocatedMirInstruction located) =>
             located.Instruction is MirCall { IsRuntimeCall: false };
 
@@ -279,7 +315,7 @@ internal static class MirBuilder
                     if (declaration.Initializer is not null)
                     {
                         var values = BuildExpression(declaration.Initializer, declaration.Variable.Type);
-                        WriteSlots(firstSlots[declaration.Variable.Id], values);
+                        Assign(declaration.Variable, values);
                     }
                     break;
                 case HirAssignment assignment:
@@ -499,6 +535,10 @@ internal static class MirBuilder
                     return BuildPropagate(propagate);
                 case HirIs test:
                     return [BuildIs(test)];
+                case HirLambda lambda:
+                    return [BuildLambda(lambda)];
+                case HirSwitch choice:
+                    return BuildSwitch(choice);
                 case HirLength length:
                     return [BuildLength(BuildExpression(length.Target, length.Target.Type), length.Target.Type)];
                 case HirSlice slice:
@@ -547,7 +587,7 @@ internal static class MirBuilder
             switch (expression)
             {
                 case HirVariable variable:
-                    return new SlotPlace(firstSlots[variable.Variable.Id]);
+                    return PlaceOf(variable.Variable);
                 case HirFieldAccess access:
                     return BuildPlace(access.Target) switch
                     {
@@ -587,13 +627,24 @@ internal static class MirBuilder
             }
         }
 
+        private int[] ReadSlots(int firstSlot, AvaType type) => Enumerable.Range(firstSlot, type.Leaves.Count)
+            .Select(slot => current!.Terminator is null ? ReadSlot(slot, current) : NextRegister())
+            .ToArray();
+
+        private Place PlaceOf(VariableSymbol variable)
+        {
+            var slot = firstSlots[variable.Id];
+            if (!variable.IsHoisted)
+                return new SlotPlace(slot);
+            var cell = new CellType(variable.Type);
+            return new ObjectPlace(ReadSlots(slot, cell)[0], ObjectType.FieldsOffset + cell.ValueField.Offset);
+        }
+
         private IReadOnlyList<int> Load(Place place, AvaType type)
         {
             if (place is SlotPlace slots)
             {
-                return Enumerable.Range(slots.FirstSlot, type.Leaves.Count)
-                    .Select(slot => current!.Terminator is null ? ReadSlot(slot, current) : NextRegister())
-                    .ToArray();
+                return ReadSlots(slots.FirstSlot, type);
             }
             if (place is StaticPlace { Entity: var entity })
                 staticReads.Add(entity);
@@ -900,6 +951,56 @@ internal static class MirBuilder
             return result;
         }
 
+        private IReadOnlyList<int> BuildSwitch(HirSwitch choice)
+        {
+            var operand = BuildExpression(choice.Operand, choice.Operand.Type);
+            var results = new List<(Block Block, IReadOnlyList<int> Values)>();
+            foreach (var arm in choice.Arms)
+            {
+                if (current!.Terminator is MirUnreachable)
+                    break;
+                DeclarePatternVariables(arm.Pattern);
+                var next = CreateBlock();
+                BuildMatch(arm.Pattern, choice.Operand.Type, operand, next);
+                if (arm.Guard is not null)
+                {
+                    var condition = BuildScalar(arm.Guard);
+                    if (current.Terminator is not MirUnreachable)
+                        BranchUnless(condition, true, next);
+                }
+                if (current.Terminator is not MirUnreachable)
+                {
+                    var values = BuildExpression(arm.Value, choice.ResultType);
+                    if (current.Terminator is not MirUnreachable)
+                        results.Add((current, values));
+                }
+                SealBlock(next);
+                current = next;
+                if (next.Predecessors.Count == 0)
+                    SetTerminator(next, new MirUnreachable());
+            }
+
+            // The patterns cover every value, so what follows the last arm never runs.
+            Emit(new MirPanic());
+            SetTerminator(current!, new MirUnreachable());
+            if (results.Count == 0)
+                return choice.ResultType.Leaves.Select(_ => NextRegister()).ToArray();
+
+            var merge = CreateBlock();
+            foreach (var (block, _) in results)
+                EmitGoto(block, merge);
+            var merged = new List<int>();
+            for (var index = 0; index < choice.ResultType.Leaves.Count; index++)
+            {
+                merged.Add(NextRegister());
+                merge.Phis.Add(new MirPhi(
+                    merged[index], choice.ResultType.Leaves[index].Type, results.ToDictionary(result => result.Block.Id, result => result.Values[index])));
+            }
+            SealBlock(merge);
+            current = merge;
+            return merged;
+        }
+
         /// <summary>Goes to the failure block unless the value matches. Otherwise assigns the pattern's variables.</summary>
         private void BuildMatch(HirPattern pattern, AvaType type, IReadOnlyList<int> values, Block failure)
         {
@@ -922,6 +1023,26 @@ internal static class MirBuilder
                     break;
                 case HirTypePattern test:
                     BuildTypeTest(test, values[0], failure);
+                    break;
+                case HirNullPattern test:
+                {
+                    var isNull = EmitBinary(MirBinaryOperator.Equal, values[0], EmitConstant(0, ScalarType.Reference), ScalarType.Reference);
+                    BranchUnless(isNull, test.IsNull, failure);
+                    break;
+                }
+                case HirComparePattern test:
+                {
+                    var constant = BuildScalar(test.Constant);
+                    var isMatch = test.Operator == HirBinaryOperator.Equal
+                        ? EmitLeafEquality(test.Type.Leaves[0], values[0], constant)
+                        : EmitBinary(ConvertOperator(test.Operator), values[0], constant, test.Type.Leaves[0].Type);
+                    BranchUnless(isMatch, true, failure);
+                    break;
+                }
+                case HirMembersPattern members:
+                    BuildMatch(members.Head, type, values, failure);
+                    foreach (var (value, member) in members.Members)
+                        BuildMatch(member, value.Type, BuildExpression(value, value.Type), failure);
                     break;
                 default:
                     throw new InvalidOperationException($"Unknown HIR pattern {pattern.GetType().Name}.");
@@ -960,7 +1081,7 @@ internal static class MirBuilder
         private void Assign(VariableSymbol? variable, IReadOnlyList<int> values)
         {
             if (variable is not null)
-                WriteSlots(firstSlots[variable.Id], values);
+                Store(PlaceOf(variable), variable.Type, values);
         }
 
         /// <summary>
@@ -977,6 +1098,11 @@ internal static class MirBuilder
                 case HirTypePattern { Variable: { } variable }:
                     Declare(variable);
                     break;
+                case HirMembersPattern members:
+                    DeclarePatternVariables(members.Head);
+                    foreach (var (_, member) in members.Members)
+                        DeclarePatternVariables(member);
+                    break;
                 case HirCasePattern { Payload: { } payload }:
                     DeclarePatternVariables(payload);
                     break;
@@ -988,9 +1114,10 @@ internal static class MirBuilder
 
             void Declare(VariableSymbol variable)
             {
-                DeclareVariable(variable);
+                AvaType type = variable.IsHoisted ? new CellType(variable.Type) : variable.Type;
+                firstSlots.Add(variable.Id, AddSlots(type));
                 var count = 0;
-                foreach (var leaf in variable.Type.Leaves)
+                foreach (var leaf in type.Leaves)
                 {
                     var zero = new MirConstant(NextRegister(), 0, leaf.Type);
                     blocks[0].Instructions.Add(new LocatedMirInstruction(zero, sourceOffset));
@@ -998,6 +1125,8 @@ internal static class MirBuilder
                     WriteSlot(slot, blocks[0], zero.Destination);
                     WriteSlot(slot, current!, zero.Destination);
                 }
+                if (variable.IsHoisted)
+                    WriteSlots(firstSlots[variable.Id], [AllocateObject((CellType)type)]);
             }
         }
 
@@ -1007,7 +1136,7 @@ internal static class MirBuilder
             var length = Convert(BuildScalar(creation.Length), IndexTypeOf(creation.Length), ScalarType.Long);
             if (creation.Fill is null)
                 return AllocateArray(length, creation.ArrayType);
-            var values = BuildExpression(creation.Fill, element);
+            var values = BuildExpression(creation.Fill, creation.Fill.Type == AvaType.Never ? element : creation.Fill.Type);
             var array = AllocateArray(length, creation.ArrayType);
             if (current!.Terminator is MirUnreachable)
                 return array;
@@ -1029,6 +1158,12 @@ internal static class MirBuilder
             AddEdge(header, exit);
 
             current = body;
+            if (creation.CallsFill)
+            {
+                var call = new HirDispatchedCall(creation.Fill.Type, Prelude.Invoke, [], [], element);
+                var index = Convert(phi.Destination, ScalarType.Long, ScalarType.Int);
+                values = EmitDispatchedCall(call, [new MirArgument(creation.Fill.Type, values), new MirArgument(AvaType.Int, [index])]);
+            }
             StoreElement(ElementAddress(array, phi.Destination, element.Size), element, values);
             var one = EmitConstant(1, ScalarType.Long);
             phi.Sources.Add(body.Id, EmitBinary(MirBinaryOperator.Add, phi.Destination, one, ScalarType.Long));
@@ -1067,6 +1202,10 @@ internal static class MirBuilder
         }
 
         /// <summary>Compares scalar by scalar, which is field-wise equality for structs and tuples (D54).</summary>
+        private int EmitLeafEquality(Leaf leaf, int left, int right) => leaf.MayBeString
+            ? EmitRuntimeCall("ava_reference_equal", ScalarType.Bool, (left, leaf.Type), (right, leaf.Type))
+            : EmitBinary(MirBinaryOperator.Equal, left, right, leaf.Type);
+
         private int BuildEquality(HirBinary equality)
         {
             var type = equality.Left.Type == AvaType.Never ? equality.Right.Type : equality.Left.Type;
@@ -1083,10 +1222,7 @@ internal static class MirBuilder
             for (var index = 0; index < type.Leaves.Count; index++)
             {
                 var leaf = type.Leaves[index];
-                var same = leaf.MayBeString
-                    ? EmitRuntimeCall(
-                        "ava_reference_equal", ScalarType.Bool, (left[index], leaf.Type), (right[index], leaf.Type))
-                    : EmitBinary(MirBinaryOperator.Equal, left[index], right[index], leaf.Type);
+                var same = EmitLeafEquality(leaf, left[index], right[index]);
                 result = result is null ? same : EmitBinary(MirBinaryOperator.And, result.Value, same, ScalarType.Bool);
             }
             var allSame = result ?? EmitConstant(1, ScalarType.Bool);
@@ -1193,7 +1329,19 @@ internal static class MirBuilder
             return instruction;
         }
 
-        private void DeclareVariable(VariableSymbol variable) => firstSlots.Add(variable.Id, AddSlots(variable.Type));
+        /// <summary>Gives a variable slots, or an object if it is shared with lambdas. Each run of the declaration makes a new one.</summary>
+        private void DeclareVariable(VariableSymbol variable)
+        {
+            if (!variable.IsHoisted)
+            {
+                firstSlots.Add(variable.Id, AddSlots(variable.Type));
+                return;
+            }
+            var cell = new CellType(variable.Type);
+            var slot = AddSlots(cell);
+            firstSlots.Add(variable.Id, slot);
+            WriteSlots(slot, [AllocateObject(cell)]);
+        }
 
         private int AddSlots(AvaType type)
         {

@@ -19,7 +19,7 @@ echo $?
 
 The CLI emits Intel-syntax x86-64 assembly, assembles it with GNU `as`, and links it with `cc` and the C runtime, which is compiled when the solution is built.
 
-`examples/` holds more programs. Each exits with 42, except `ControlFlow.ava`, which exits with 55. `Generics.ava` shows interfaces, generics, `Option`, and `Result`.
+`examples/` holds more programs. Each exits with 42, except `ControlFlow.ava`, which exits with 55. `Generics.ava` shows interfaces, generics, `Option`, and `Result`; `Shapes.ava` shows inheritance, properties, `switch`, and lambdas.
 
 ## Generics
 
@@ -47,7 +47,7 @@ class Program
 
 Only the instantiations that a program uses are compiled. Each value-type argument gets code of its own. All reference types share one copy, which receives a hidden pointer, in `r10`, to a dictionary with whatever depends on the actual types: type indexes, dispatch tables, static fields, and the dictionaries of the functions it calls.
 
-An interface call loads the target from a table indexed by the object's type. When a type parameter turns out to be a struct, the call is direct and nothing is boxed.
+An interface, virtual, or function-value call loads the target from a table indexed by the object's type. When a type parameter turns out to be a struct, the call is direct and nothing is boxed.
 
 ## Garbage collection
 
@@ -82,7 +82,7 @@ benchmarks/run.sh
 - Case-insensitive `U`, `L`, `UL`, and `LU` literal suffixes, implicit widening, representable `int` literal conversion, and checked casts between every numeric type.
 - Numeric promotion, signed/unsigned comparisons and division, and signed/unsigned overflow trapping.
 - Value and bare returns, including implicit return at the end of void functions.
-- Blocks, `if`/`else`, `while`, `break`, `continue`, and multiple returns.
+- Blocks, `if`/`else if`/`else`, `while`, `break`, `continue`, and multiple returns.
 - Integer arithmetic, boolean negation, and short-circuit `&&`/`||`.
 - Direct static calls using System V register and stack argument passing, with aligned outgoing stack areas.
 - Integer division by zero returns `0`; remainder by zero panics.
@@ -97,10 +97,17 @@ benchmarks/run.sh
 - Bounds checks on every element access and slice.
 - Field-wise `==`, `!=`, and `GetHashCode()` for structs and tuples; strings compare and hash by value; classes, arrays, and interfaces by identity; slices have neither.
 - Interfaces, which can be generic and inherit others. Implementing methods must be `public`. Classes convert implicitly; a struct needs a cast, such as `(IShape)rectangle`, which copies it into a new object.
+- Class inheritance with `virtual`, `abstract`, `override`, `sealed`, `protected`, `base.F()`, and `: base(...)`. A derived class cannot reuse an inherited name except to override it.
+- Properties: automatic (`{ get; private set; } = 1`), with accessor bodies, computed (`int X => e;`), static, virtual, and in interfaces. Structs cannot have setters. Null checks do not narrow properties.
+- Expression-bodied methods, constructors, and accessors.
+- Function types such as `(int, int) -> bool` and lambdas such as `(x, y) => x < y`. The context must give a lambda its type. Captured variables are shared, and each run of a declaration makes a new variable.
+- `new T[n](i => e)` calls the lambda with each index.
 - Generic classes, structs, interfaces, and functions. Type arguments of functions are inferred from the arguments or written out, as in `F<int>(x)`.
 - Constraints: `where T : IShape, equatable, sendable`. `equatable` allows `==` and `GetHashCode()`. `sendable` accepts numbers, `bool`, strings, `()`, and tuples, structs, `Option`, and `Result` made of them.
 - `Option<T>` with `Some(x)` and `None`, and `Result<T, E>` with `Ok(x)` and `Err(e)`. `value?` unwraps either, or returns the `None` or `Err` from the function, which must return the same kind with the same error type.
 - `is` tests: `x is Square`, `x is Square s`, `x is Some(var y)`, and nested forms such as `x is Some((var a, int b))`. Variables are assigned where the test is known to have succeeded.
+- Constant, `null`, `not null`, and relational patterns, and member patterns such as `{ Side: > 2 }`, which can follow a type.
+- `switch` expressions with `when` guards. They must cover every value, and unreachable cases are errors.
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
 - `string` literals with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`, equality, and hashing. Strings are immutable UTF-8 and have no other operations yet.
 - The unit type `()`, which is the same type as `void`.
@@ -110,4 +117,4 @@ benchmarks/run.sh
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-Handles and pinning are available only to C code until `unsafe` exists. Class inheritance, properties, constant and relational patterns, lambdas, `else if`, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.
+Handles and pinning are available only to C code until `unsafe` exists. Attributes, the `switch` statement, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

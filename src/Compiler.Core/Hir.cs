@@ -1,6 +1,8 @@
 namespace Ava.Compiler;
 
-internal sealed record VariableSymbol(int Id, string Name, AvaType Type);
+/// <param name="Position">Where it is declared, which identifies it within a function, or -1 for 'this'.</param>
+/// <param name="IsHoisted">Whether it lives in an object, because a lambda captured it and it changes.</param>
+internal sealed record VariableSymbol(int Id, string Name, AvaType Type, int Position = -1, bool IsHoisted = false);
 
 /// <param name="Functions">Every function with a body, checked but not yet instantiated.</param>
 internal sealed record HirProgram(
@@ -13,7 +15,11 @@ internal sealed record HirFunction(
     AvaType ReturnType,
     IReadOnlyList<VariableSymbol> Parameters,
     IReadOnlyList<HirStatement> Body,
-    int Position);
+    int Position)
+{
+    /// <summary>For a lambda, the variables that it captured, in the order of the closure's fields.</summary>
+    public IReadOnlyList<VariableSymbol> Captures { get; init; } = [];
+}
 
 /// <summary>A function together with arguments for its owner's type parameters and then its own.</summary>
 internal sealed class MethodReference(CallableSymbol symbol, IReadOnlyList<AvaType> arguments) : IEquatable<MethodReference>
@@ -110,7 +116,8 @@ internal sealed record HirSlice(HirExpression Target, HirExpression? Start, HirE
 internal sealed record HirLength(HirExpression Target) : HirExpression(AvaType.Int);
 
 /// <param name="Fill">Copied into every element; null leaves them zeroed.</param>
-internal sealed record HirNewArray(ArrayType ArrayType, HirExpression Length, HirExpression? Fill)
+/// <param name="CallsFill">Whether the fill is instead a function that is called with the index of each element.</param>
+internal sealed record HirNewArray(ArrayType ArrayType, HirExpression Length, HirExpression? Fill, bool CallsFill = false)
     : HirExpression(ArrayType);
 
 internal sealed record HirArrayLiteral(ArrayType ArrayType, IReadOnlyList<HirExpression> Elements)
@@ -199,6 +206,22 @@ internal sealed record HirStaticField(AvaType Owner, int Index, AvaType FieldTyp
 /// <summary>Tests the operand against a pattern and, if it matches, assigns the pattern's variables.</summary>
 internal sealed record HirIs(HirExpression Operand, HirPattern Pattern) : HirExpression(AvaType.Bool);
 
+/// <summary>Has the value of the first arm whose pattern and guard match. Some arm always does.</summary>
+/// <param name="ResultType">An <see cref="UnresolvedSwitchType"/> until it is known.</param>
+internal sealed record HirSwitch(HirExpression Operand, IReadOnlyList<HirSwitchArm> Arms, AvaType ResultType) : HirExpression(ResultType);
+
+internal sealed record HirSwitchArm(HirPattern Pattern, HirExpression? Guard, HirExpression Value);
+
+/// <summary>Creates a function value from a lambda, whose variables are captured from the function around it.</summary>
+internal sealed record HirLambda(MethodReference Method, IReadOnlyList<VariableSymbol> Captures, FunctionType FunctionType)
+    : HirExpression(FunctionType);
+
+/// <summary>A lambda whose types are not known yet. Converting it to a function type binds its body.</summary>
+/// <param name="ParameterTypes">The types that the parameters are declared with, if any.</param>
+/// <param name="Flow">What is known where the lambda is.</param>
+internal sealed record HirUnboundLambda(LambdaExpression Syntax, IReadOnlyList<AvaType?> ParameterTypes, FlowState Flow)
+    : HirExpression(new UnresolvedLambdaType());
+
 internal abstract record HirPattern;
 
 /// <summary>Matches everything.</summary>
@@ -208,6 +231,18 @@ internal sealed record HirAnyPattern(VariableSymbol? Variable) : HirPattern;
 /// <summary>Matches a reference that is not null and has the type.</summary>
 /// <param name="SourceType">The static type of the value: an interface, or something nullable.</param>
 internal sealed record HirTypePattern(AvaType SourceType, AvaType TargetType, VariableSymbol? Variable) : HirPattern;
+
+internal sealed record HirNullPattern(bool IsNull) : HirPattern;
+
+/// <summary>Compares a number, bool, or string with a constant.</summary>
+/// <param name="Number">The constant, unless it is a string.</param>
+internal sealed record HirComparePattern(AvaType Type, HirBinaryOperator Operator, HirExpression Constant, Int128? Number) : HirPattern;
+
+/// <summary>Matches the head, which assigns the variable, and then tests members of the variable.</summary>
+internal sealed record HirMembersPattern(
+    HirPattern Head,
+    VariableSymbol Variable,
+    IReadOnlyList<(HirExpression Value, HirPattern Pattern)> Members) : HirPattern;
 
 internal sealed record HirCasePattern(VariantType VariantType, VariantCase Case, HirPattern? Payload) : HirPattern;
 

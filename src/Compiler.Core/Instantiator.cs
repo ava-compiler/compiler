@@ -29,7 +29,7 @@ internal sealed class Instantiator
         IReadOnlyList<DispatchEntity> Dispatches,
         IReadOnlyList<StaticEntity> StaticReads);
 
-    /// <summary>How the program uses an interface, or a class with virtual methods.</summary>
+    /// <summary>How the program uses an interface, a class with virtual methods, or a function type.</summary>
     /// <param name="Types">The allocated types that implement it or derive from it.</param>
     /// <param name="Methods">The methods that are called through it.</param>
     private sealed record DispatchUses(List<AvaType> Types, List<FunctionSymbol> Methods);
@@ -195,7 +195,10 @@ internal sealed class Instantiator
         objectTypes.IndexOf(type);
         if (!allocatedTypes.Add(type))
             return;
-        foreach (var used in type.FindInterfaces().Concat(type.SelfAndBases().Where(owner => owner is ClassType)).Select(UsesOf))
+        var owners = type is ClosureType closure
+            ? [closure.FunctionType]
+            : type.FindInterfaces().Concat(type.SelfAndBases().Where(owner => owner is ClassType));
+        foreach (var used in owners.Select(UsesOf))
         {
             used.Types.Add(type);
             foreach (var method in used.Methods)
@@ -247,8 +250,12 @@ internal sealed class Instantiator
         return new MethodReference(unboxing, target.Arguments);
     }
 
-    private HirFunction FindFunction(CallableSymbol symbol) =>
-        symbol is UnboxingSymbol unboxing ? CreateUnboxing(unboxing) : program.Functions[symbol];
+    private HirFunction FindFunction(CallableSymbol symbol) => symbol switch
+    {
+        UnboxingSymbol unboxing => CreateUnboxing(unboxing),
+        LambdaSymbol lambda => lambda.Function!,
+        _ => program.Functions[symbol],
+    };
 
     /// <summary>Loads the struct out of its box and calls its own method.</summary>
     private static HirFunction CreateUnboxing(UnboxingSymbol symbol)

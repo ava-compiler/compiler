@@ -557,6 +557,22 @@ internal sealed class UnresolvedVariantType(VariantCase variantCase, AvaType? pa
     public override string ToString() => payload is null ? $"{variantCase}" : $"{variantCase}({payload})";
 }
 
+/// <summary>
+/// The type of a 'switch' whose values have no type in common on their own. It converts to any type that
+/// all of them convert to.
+/// </summary>
+internal sealed class UnresolvedSwitchType(IReadOnlyList<AvaType> valueTypes) : AvaType
+{
+    public override int Size => 1;
+    public override int Alignment => 1;
+    public override IReadOnlyList<Leaf> Leaves => [];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => false;
+    public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
+    public override int GetHashCode() => valueTypes.Count;
+    public override string ToString() => string.Join(" or ", valueTypes.Distinct());
+}
+
 internal sealed class TupleType(IReadOnlyList<AvaType> elements) : AggregateType
 {
     public IReadOnlyList<AvaType> Elements => elements;
@@ -635,6 +651,74 @@ internal sealed class BoxType(AvaType valueType) : ObjectType
     public override string ToString() => $"box of {valueType}";
 }
 
+/// <summary>A reference to a function together with the variables that it captured (D32).</summary>
+internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType returnType) : AvaType
+{
+    public IReadOnlyList<AvaType> Parameters => parameters;
+    public AvaType ReturnType => returnType;
+    public override int Size => 8;
+    public override int Alignment => 8;
+    public override IReadOnlyList<Leaf> Leaves { get; } = [new Leaf(ScalarType.Reference, 0)];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => false;
+    public override bool IsReference => true;
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        new FunctionType(RewriteAll(parameters, replace), returnType.Rewrite(replace));
+
+    public override bool Equals(AvaType? other) =>
+        other is FunctionType function && function.ReturnType == returnType && function.Parameters.SequenceEqual(parameters);
+
+    public override int GetHashCode() => parameters.Aggregate(HashCode.Combine(9, returnType), HashCode.Combine);
+    public override string ToString() => $"({string.Join(", ", parameters)}) -> {returnType}";
+}
+
+/// <summary>The type of a lambda before its context decides which function type it has.</summary>
+internal sealed class UnresolvedLambdaType : AvaType
+{
+    public override int Size => 1;
+    public override int Alignment => 1;
+    public override IReadOnlyList<Leaf> Leaves => [];
+    public override bool HasZeroValue => false;
+    public override bool IsEquatable => false;
+    public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
+    public override int GetHashCode() => 10;
+    public override string ToString() => "lambda";
+}
+
+/// <summary>The object that a lambda evaluates to. Its fields are the captured variables.</summary>
+internal sealed class ClosureType(LambdaSymbol lambda, IReadOnlyList<AvaType> arguments) : ObjectType
+{
+    private Substitution Substitution => new(lambda.AllParameters, arguments);
+
+    /// <summary>The code of the lambda, for its enclosing function's type arguments.</summary>
+    public MethodReference Method => new(lambda, arguments);
+
+    public FunctionType FunctionType => (FunctionType)Substitution.Apply(new FunctionType(lambda.ParameterTypes, lambda.ReturnType));
+
+    protected override IEnumerable<FieldDeclaration> FieldDeclarations => lambda.Function!.Captures.Select(variable =>
+        new FieldDeclaration(variable.Name, Substitution.Apply(variable.IsHoisted ? new CellType(variable.Type) : variable.Type)));
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        arguments.Count == 0 ? this : new ClosureType(lambda, RewriteAll(arguments, replace));
+
+    public override bool Equals(AvaType? other) => other is ClosureType closure && closure.Method.Equals(Method);
+    public override int GetHashCode() => Method.GetHashCode();
+    public override string ToString() => $"lambda {lambda.AssemblySymbol}";
+}
+
+/// <summary>An object that holds one variable, which functions share with the lambdas that captured it (D39).</summary>
+internal sealed class CellType(AvaType valueType) : ObjectType
+{
+    public Field ValueField => ObjectLayout.Fields[0];
+    protected override IEnumerable<FieldDeclaration> FieldDeclarations => [new FieldDeclaration("value", valueType)];
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new CellType(valueType.Rewrite(replace));
+    public override bool Equals(AvaType? other) => other is CellType cell && cell.ValueType == valueType;
+    public AvaType ValueType => valueType;
+    public override int GetHashCode() => HashCode.Combine(11, valueType);
+    public override string ToString() => $"variable of type {valueType}";
+}
+
 /// <summary>A reference that may be null (D10).</summary>
 internal sealed class NullableType(AvaType element) : AvaType
 {
@@ -643,7 +727,7 @@ internal sealed class NullableType(AvaType element) : AvaType
     public override int Alignment => 8;
     public override IReadOnlyList<Leaf> Leaves => element.Leaves;
     public override bool HasZeroValue => true;
-    public override bool IsEquatable => true;
+    public override bool IsEquatable => element.IsEquatable;
     public override bool IsSendable => element.IsSendable;
     public override bool IsReference => true;
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => new NullableType(element.Rewrite(replace));

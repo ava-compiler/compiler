@@ -13,16 +13,16 @@ internal static class Binder
         {
             foreach (var constructor in type.Constructors)
             {
-                var binder = new FunctionBinder(symbols, type, constructor);
-                functions.Add(constructor, binder.BindConstructor(constructor));
+                var (binder, bound) = Bind(symbols, type, constructor, binder => binder.BindConstructor(constructor));
+                functions.Add(constructor, bound);
                 binders.Add(constructor, binder);
                 if (binder.ChainedConstructor is not null)
                     chains.Add(constructor, binder.ChainedConstructor);
             }
             foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract))
-                functions.Add(function, new FunctionBinder(symbols, type, function).BindFunction(function));
+                functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
             foreach (var initializer in type.StaticInitializers)
-                functions.Add(initializer, new FunctionBinder(symbols, type, initializer).BindStaticInitializer(initializer));
+                functions.Add(initializer, Bind(symbols, type, initializer, binder => binder.BindStaticInitializer(initializer)).Function);
         }
         CheckChains(chains);
         CheckBaseCalls(binders);
@@ -34,6 +34,21 @@ internal static class Binder
             entryPoint = wrapper.Symbol;
         }
         return new HirProgram(symbols, functions, entryPoint);
+    }
+
+    /// <summary>
+    /// How a variable is stored, and whether null checks on it hold, depends on what lambdas further down
+    /// do with it. A function with lambdas is therefore bound once to find out, and then again.
+    /// </summary>
+    private static (FunctionBinder Binder, HirFunction Function) Bind(
+        ProgramSymbols symbols, TypeMembers type, CallableSymbol callable, Func<FunctionBinder, HirFunction> bind)
+    {
+        var binder = new FunctionBinder(symbols, type, callable, new VariableUses());
+        var function = bind(binder);
+        if (binder.Uses.Captured.Count == 0)
+            return (binder, function);
+        binder = new FunctionBinder(symbols, type, callable, binder.Uses);
+        return (binder, bind(binder));
     }
 
     private static FunctionSymbol FindMain(ProgramSymbols symbols)

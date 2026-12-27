@@ -125,6 +125,8 @@ internal sealed class TypeResolver
         NamedTypeSyntax name => ResolveNamed(name, scope),
         ArrayTypeSyntax array => new ArrayType(Resolve(array.Element, scope)),
         NullableTypeSyntax nullable => ResolveNullable(nullable, scope),
+        FunctionTypeSyntax function => new FunctionType(
+            function.Parameters.Select(parameter => Resolve(parameter, scope)).ToArray(), Resolve(function.ReturnType, scope)),
         TupleTypeSyntax tuple => new TupleType(tuple.Elements.Select(element => Resolve(element, scope)).ToArray()),
         _ => throw new InvalidOperationException($"Type syntax {syntax.GetType().Name} has no concrete type."),
     };

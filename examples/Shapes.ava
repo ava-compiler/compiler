@@ -1,0 +1,65 @@
+abstract class Shape
+{
+    public string Name { get; protected set; } = "shape";
+    public abstract int Area { get; }
+
+    public virtual int Cost(int price) => Area * price;
+}
+
+class Square(int side) : Shape
+{
+    public int Side { get; } = side;
+    public override int Area => Side * Side;
+}
+
+sealed class Tile : Square
+{
+    readonly int discount;
+
+    public Tile(int side, int discount) : base(side)
+    {
+        this.discount = discount;
+        Name = "tile";
+    }
+
+    public override int Cost(int price) => base.Cost(price) - discount;
+}
+
+class Program
+{
+    static R[] Map<T, R>(T[] items, (T) -> R change) => new R[items.Length](i => change(items[i]));
+
+    static int Rate(Shape shape) => shape switch
+    {
+        Tile { Side: > 2 } => 3,
+        Square s when s.Side == 1 => 2,
+        { Name: "shape" } => 1,
+        _ => 0,
+    };
+
+    static int Main()
+    {
+        var shapes = new Shape[] { new Square(1), new Square(2), new Tile(3, 4) };
+        var total = 0;
+        () -> void addAll = () =>
+        {
+            var costs = Map(shapes, s => s.Cost(2) + Rate(s));
+            var i = 0;
+            while (i < costs.Length)
+            {
+                total = total + costs[i];
+                i = i + 1;
+            }
+        };
+        addAll();
+        if (total < 30)
+        {
+            return 0;
+        }
+        else if (total == 30)
+        {
+            return 42;
+        }
+        return 1;
+    }
+}

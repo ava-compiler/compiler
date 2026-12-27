@@ -11,7 +11,10 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         Rewrite(function.ReturnType),
         function.Parameters.Select(Rewrite).ToArray(),
         Rewrite(function.Body),
-        function.Position);
+        function.Position)
+    {
+        Captures = function.Captures.Select(Rewrite).ToArray(),
+    };
 
     private AvaType Rewrite(AvaType type)
     {
@@ -32,7 +35,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
     {
         if (!variables.TryGetValue(variable.Id, out var result))
         {
-            result = new VariableSymbol(variable.Id, variable.Name, Rewrite(variable.Type));
+            result = variable with { Type = Rewrite(variable.Type) };
             variables.Add(variable.Id, result);
         }
         return result;
@@ -85,7 +88,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
             Rewrite(slice.Target), RewriteOptional(slice.Start), RewriteOptional(slice.End), (SliceType)Rewrite(slice.SliceType)),
         HirLength length => new HirLength(Rewrite(length.Target)),
         HirNewArray creation => new HirNewArray(
-            (ArrayType)Rewrite(creation.ArrayType), Rewrite(creation.Length), RewriteOptional(creation.Fill)),
+            (ArrayType)Rewrite(creation.ArrayType), Rewrite(creation.Length), RewriteOptional(creation.Fill), creation.CallsFill),
         HirArrayLiteral literal => new HirArrayLiteral((ArrayType)Rewrite(literal.ArrayType), Rewrite(literal.Elements)),
         HirHashCode hash => new HirHashCode(Rewrite(hash.Operand)),
         HirUnary unary => new HirUnary(unary.Operator, Rewrite(unary.Operand)),
@@ -101,6 +104,12 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirPropagate propagate => new HirPropagate(
             Rewrite(propagate.Operand), Rewrite(propagate.PayloadType), (VariantType)Rewrite(propagate.ReturnType)),
         HirStaticField field => new HirStaticField(Rewrite(field.Owner), field.Index, Rewrite(field.FieldType)),
+        HirLambda lambda => new HirLambda(
+            Rewrite(lambda.Method), lambda.Captures.Select(Rewrite).ToArray(), (FunctionType)Rewrite(lambda.FunctionType)),
+        HirSwitch choice => new HirSwitch(
+            Rewrite(choice.Operand),
+            choice.Arms.Select(arm => new HirSwitchArm(Rewrite(arm.Pattern), RewriteOptional(arm.Guard), Rewrite(arm.Value))).ToArray(),
+            Rewrite(choice.ResultType)),
         HirIs test => new HirIs(Rewrite(test.Operand), Rewrite(test.Pattern)),
         _ => throw new InvalidOperationException($"Unknown HIR expression {expression.GetType().Name}."),
     };
@@ -127,6 +136,11 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirAnyPattern any => new HirAnyPattern(RewriteOptional(any.Variable)),
         HirTypePattern type => new HirTypePattern(
             Rewrite(type.SourceType), Rewrite(type.TargetType), RewriteOptional(type.Variable)),
+        HirNullPattern or HirComparePattern => pattern,
+        HirMembersPattern members => new HirMembersPattern(
+            Rewrite(members.Head),
+            Rewrite(members.Variable),
+            members.Members.Select(member => (Rewrite(member.Value), Rewrite(member.Pattern))).ToArray()),
         HirCasePattern variant => new HirCasePattern(
             (VariantType)Rewrite(variant.VariantType),
             variant.Case,

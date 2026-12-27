@@ -20,5 +20,17 @@ internal static class Prelude
         }
         """;
 
+    /// <summary>
+    /// Stands for the only method of every function type, which calls the function. The parameters and
+    /// the result are those of the function type.
+    /// </summary>
+    public static FunctionSymbol Invoke { get; } = CreateInvoke();
+
+    private static FunctionSymbol CreateInvoke()
+    {
+        var syntax = Parser.Parse(Lexer.Tokenize("interface Function { void Invoke(); }")).Types[0];
+        return new FunctionSymbol(new TypeDefinition(syntax, []), syntax.Functions[0], [], AvaType.Unit, []);
+    }
+
     public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } = Parser.Parse(Lexer.Tokenize(Source)).Types;
 }

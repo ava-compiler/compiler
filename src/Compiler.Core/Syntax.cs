@@ -16,6 +16,9 @@ internal sealed record NullableTypeSyntax(TypeSyntax Element, int Position) : Ty
 
 internal sealed record TupleTypeSyntax(IReadOnlyList<TypeSyntax> Elements, int Position) : TypeSyntax(Position);
 
+/// <summary><c>(int, bool) -&gt; string</c>.</summary>
+internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, TypeSyntax ReturnType, int Position) : TypeSyntax(Position);
+
 internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types);
 
 internal enum DeclarationKind
@@ -144,6 +147,19 @@ internal sealed record TypePatternSyntax(TypeSyntax Type, int Position) : Patter
 /// <summary><c>None</c>, <c>Some(p)</c>, <c>Ok(p)</c>, or <c>Err(p)</c>.</summary>
 internal sealed record CasePatternSyntax(VariantCase Case, PatternSyntax? Payload, int Position) : PatternSyntax(Position);
 
+/// <summary>A literal, or a comparison with one: <c>5</c>, <c>null</c>, or <c>&gt;= 5</c>.</summary>
+internal sealed record ComparePatternSyntax(BinaryOperator Operator, bool IsNegative, ExpressionSyntax Literal, int Position)
+    : PatternSyntax(Position);
+
+/// <summary>
+/// <c>Type { Member: pattern, ... } name</c>. The type and the name can each be left out.
+/// </summary>
+internal sealed record MembersPatternSyntax(
+    TypeSyntax? Type,
+    IReadOnlyList<(string Name, PatternSyntax Pattern, int Position)> Members,
+    string? Name,
+    int Position) : PatternSyntax(Position);
+
 /// <summary>Assigns to a variable, field, or element, or to several through a tuple expression.</summary>
 internal sealed record AssignmentStatement(ExpressionSyntax Target, ExpressionSyntax Value, int Position)
     : StatementSyntax(Position);
@@ -186,6 +202,26 @@ internal sealed record TypeExpression(NamedTypeSyntax Type, int Position) : Expr
 internal sealed record PropagateExpression(ExpressionSyntax Operand, int Position) : ExpressionSyntax(Position);
 
 internal sealed record IsExpression(ExpressionSyntax Operand, PatternSyntax Pattern, int Position)
+    : ExpressionSyntax(Position);
+
+/// <summary><c>operand switch { pattern when guard => value, ... }</c>.</summary>
+internal sealed record SwitchExpression(ExpressionSyntax Operand, IReadOnlyList<SwitchArmSyntax> Arms, int Position)
+    : ExpressionSyntax(Position);
+
+internal sealed record SwitchArmSyntax(PatternSyntax Pattern, ExpressionSyntax? Guard, ExpressionSyntax Value, int Position);
+
+/// <summary><c>x =&gt; value</c> or <c>(int x, int y) =&gt; { ... }</c>. Either the value or the body is null.</summary>
+internal sealed record LambdaExpression(
+    IReadOnlyList<LambdaParameterSyntax> Parameters,
+    ExpressionSyntax? Value,
+    IReadOnlyList<StatementSyntax>? Body,
+    int Position) : ExpressionSyntax(Position);
+
+/// <param name="Type">Null if the context decides it.</param>
+internal sealed record LambdaParameterSyntax(string Name, TypeSyntax? Type, int Position);
+
+/// <summary>Calls a function value.</summary>
+internal sealed record InvokeExpression(ExpressionSyntax Target, IReadOnlyList<ExpressionSyntax> Arguments, int Position)
     : ExpressionSyntax(Position);
 
 internal sealed record NullExpression(int Position) : ExpressionSyntax(Position);

@@ -28,7 +28,7 @@ internal abstract class CallableSymbol(
     public string AssemblySymbol => $"Ava_{Mangle(owner.Name)}_{NamePart}";
 
     // Functions have one part here and everything else two, so they never collide.
-    protected abstract string NamePart { get; }
+    protected internal abstract string NamePart { get; }
 
     /// <summary>Keeps '_' free as the separator. Identifiers cannot contain '.', but symbols can.</summary>
     protected static string Mangle(string name) => name.Replace('_', '.').Replace(' ', '_');
@@ -66,7 +66,7 @@ internal sealed class FunctionSymbol(
     /// <summary>The method that first declared this one, by which calls are dispatched.</summary>
     public FunctionSymbol Root => Overridden?.Root ?? this;
 
-    protected override string NamePart => Mangle(Name);
+    protected internal override string NamePart => Mangle(Name);
 }
 
 /// <param name="syntax">Null for a primary constructor or an implicit parameterless one.</param>
@@ -85,7 +85,7 @@ internal sealed class ConstructorSymbol(
     public IReadOnlyList<ParameterSyntax> Parameters => parameters;
 
     public Access Access => syntax?.Access ?? Access.Public;
-    protected override string NamePart => $"new_{index}";
+    protected internal override string NamePart => $"new_{index}";
 }
 
 /// <summary>Computes a static field's initial value before Main runs.</summary>
@@ -94,7 +94,7 @@ internal sealed class StaticInitializerSymbol(TypeDefinition owner, int index, F
 {
     public int Index => index;
     public FieldSyntax Syntax => syntax;
-    protected override string NamePart => $"static_{index}";
+    protected internal override string NamePart => $"static_{index}";
 }
 
 /// <summary>Implements an interface method for a boxed struct by calling the struct's method.</summary>
@@ -102,14 +102,24 @@ internal sealed class UnboxingSymbol(FunctionSymbol target)
     : CallableSymbol(target.Owner, [], target.ReturnType, target.ParameterTypes, target.Position)
 {
     public FunctionSymbol Target => target;
-    protected override string NamePart => $"unbox_{Mangle(target.Name)}";
+    protected internal override string NamePart => $"unbox_{Mangle(target.Name)}";
+}
+
+/// <summary>The code of a lambda. Its first parameter is the object that holds what it captured.</summary>
+internal sealed class LambdaSymbol(CallableSymbol enclosing, FunctionType type, int position)
+    : CallableSymbol(enclosing.Owner, enclosing.OwnParameters, type.ReturnType, type.Parameters, position)
+{
+    /// <summary>Set once the body is bound.</summary>
+    public HirFunction? Function { get; set; }
+
+    protected internal override string NamePart => $"{enclosing.NamePart}_lambda_{Position}";
 }
 
 /// <summary>The program's entry point when Main returns a Result: reports an error, if any.</summary>
 internal sealed class ResultMainSymbol(FunctionSymbol main)
     : CallableSymbol(main.Owner, [], AvaType.Int, [], main.Position)
 {
-    protected override string NamePart => "main_result";
+    protected internal override string NamePart => "main_result";
 }
 
 internal sealed record TypeMembers(
@@ -185,6 +195,8 @@ internal sealed class ProgramSymbols
     /// <summary>The method that objects of a class or values of a struct run for an interface or virtual method.</summary>
     public MethodReference FindImplementation(AvaType type, FunctionSymbol method)
     {
+        if (type is ClosureType closure)
+            return closure.Method;
         var (function, owner) = FindFunction(type, method.Name)!.Value;
         return new MethodReference(function, ((IDeclaredType)owner).Arguments);
     }
