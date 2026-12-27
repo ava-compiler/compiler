@@ -83,9 +83,9 @@ public static class RegisterAllocator
                 ? new FixedRegister(register)
                 : new SpillSlot(interval.End < 0 ? 0 : spillSlotCount++);
         }
-        var saved = intervals
-            .Select(interval => interval.Assigned)
-            .OfType<PhysicalRegister>()
+
+        // The collector cannot find what C code saves, so its caller must save everything that C may.
+        var saved = (function.CallsForeign ? AllRegisters : intervals.Select(interval => interval.Assigned).OfType<PhysicalRegister>())
             .Where(IsCalleeSaved)
             .Distinct()
             .Order()
@@ -149,7 +149,7 @@ public static class RegisterAllocator
                 }
                 switch (instruction)
                 {
-                    case MachineCall or MachineRuntimeCall:
+                    case MachineCall or MachineRuntimeCall or MachineForeignCall:
                         calls.Add(position);
                         break;
                     case MachineMove move:

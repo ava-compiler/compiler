@@ -39,6 +39,9 @@ public enum FrameArea
 
     /// <summary>Where calls returning large values put them, until they are read right after the call.</summary>
     ReturnBuffer,
+
+    /// <summary>What the collector needs to know while C code runs: struct foreign_call in gc.c.</summary>
+    ForeignCall,
 }
 
 /// <summary>The start of a part of the stack frame. Valid only as the base of an address.</summary>
@@ -192,6 +195,18 @@ public sealed record MachineCall(string? Symbol) : MachineInstruction, ISafepoin
 /// <summary>A call to a C function in the runtime that never collects garbage.</summary>
 public sealed record MachineRuntimeCall(string Symbol) : MachineInstruction;
 
+/// <summary>
+/// Tells the collector where the Ava code is that the next foreign call returns to. Changes no
+/// allocatable register.
+/// </summary>
+public sealed record MachineForeignCallStart : MachineInstruction;
+
+/// <summary>A call to a C function outside the runtime, which may call back into Ava.</summary>
+public sealed record MachineForeignCall(string Symbol) : MachineInstruction, ISafepoint;
+
+/// <summary>Undoes <see cref="MachineForeignCallStart"/>.</summary>
+public sealed record MachineForeignCallEnd : MachineInstruction;
+
 /// <summary>Leaves a zeroed object in rax. Changes no other allocatable register.</summary>
 public sealed record MachineAllocateObject(MachineOperand TypeIndex, int Size) : MachineInstruction, ISafepoint
 {
@@ -252,4 +267,9 @@ public sealed record MachineFunction(
     IReadOnlyList<ScalarType> RegisterTypes,
     int OutgoingArgumentSize,
     int ReturnBufferSize,
-    int SourceOffset);
+    int SourceOffset)
+{
+    /// <summary>Whether this is the wrapper of a C function, which contains a single <see cref="MachineForeignCall"/>.</summary>
+    public bool CallsForeign { get; } =
+        Blocks.Any(block => block.Instructions.Exists(located => located.Instruction is MachineForeignCall));
+}

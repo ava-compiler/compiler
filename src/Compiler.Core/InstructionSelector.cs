@@ -90,7 +90,7 @@ internal sealed class InstructionSelector
             }
             else
             {
-                unpacking.Add(ReceiveInRegisters(type, locations[index].Registers, destinations, moves));
+                unpacking.Add(ReceiveInRegisters(type, locations[index].Registers, destinations, moves, function.IsCallback));
             }
         }
         EmitParallelMove(moves);
@@ -102,13 +102,16 @@ internal sealed class InstructionSelector
     /// Adds the moves that take a value out of its registers and returns the work of splitting
     /// packed eightbytes into scalars, to be run after those moves.
     /// </summary>
+    /// <param name="isFromC">Whether C code supplies the value, which leaves the rest of the register undefined.</param>
     private Action ReceiveInRegisters(
         AvaType type,
         IReadOnlyList<PhysicalRegister> sources,
         IReadOnlyList<VirtualRegister> destinations,
-        List<MachineMove> moves)
+        List<MachineMove> moves,
+        bool isFromC)
     {
-        if (type is not AggregateType and not SliceType)
+        var isUndefinedAbove = isFromC && type.Size < 4;
+        if (type is not AggregateType and not SliceType && !isUndefinedAbove)
         {
             for (var index = 0; index < destinations.Count; index++)
                 moves.Add(new MachineMove(destinations[index], new FixedRegister(sources[index]), type.Leaves[index].Type.Is64Bit()));
@@ -402,6 +405,17 @@ internal sealed class InstructionSelector
             case MirSymbolAddress address:
                 Emit(new MachineSymbolAddress(registers[address.Destination], address.Symbol));
                 break;
+            case MirOverlay overlay:
+            {
+                // The buffer is otherwise used only right after a call.
+                returnBufferSize = Math.Max(returnBufferSize, overlay.Size);
+                var buffer = new MachineAddress(new FrameBase(FrameArea.ReturnBuffer), null, 1, 0);
+                foreach (var (leaf, value) in overlay.Stores)
+                    Emit(new MachineStore(buffer with { Displacement = leaf.Offset }, Use(value), leaf.Type));
+                foreach (var (leaf, destination) in overlay.Loads)
+                    Emit(new MachineLoad(registers[destination], buffer with { Displacement = leaf.Offset }, leaf.Type));
+                break;
+            }
             case MirSafepoint:
                 Emit(new MachineSafepoint());
                 break;
@@ -579,20 +593,33 @@ internal sealed class InstructionSelector
         }
         if (call.Hidden is int hidden)
             moves.Add(new MachineMove(Hidden, Use(hidden), Is64Bit: true));
+        var isForeign = call.Foreign != ForeignCall.None;
+        if (isForeign)
+            Emit(new MachineForeignCallStart());
+        if (call.Foreign == ForeignCall.Blocking)
+            Emit(new MachineRuntimeCall("ava_thread_leave"));
         EmitParallelMove(moves);
-        Emit(call.IsRuntimeCall ? new MachineRuntimeCall(call.Symbol!) : new MachineCall(call.Symbol));
+        Emit(isForeign ? new MachineForeignCall(call.Symbol!)
+            : call.IsRuntimeCall ? new MachineRuntimeCall(call.Symbol!)
+            : new MachineCall(call.Symbol));
 
         var destinations = call.Destinations.Select(value => registers[value]).ToArray();
         if (returnsInMemory)
         {
             LoadLeaves(returnBuffer, call.ReturnType, destinations);
-            return;
         }
-        var results = new List<MachineMove>();
-        var sources = CallingConvention.ReturnRegisters.Take(CallingConvention.EightbyteCount(call.ReturnType)).ToArray();
-        var unpack = ReceiveInRegisters(call.ReturnType, sources, destinations, results);
-        EmitParallelMove(results);
-        unpack();
+        else
+        {
+            var results = new List<MachineMove>();
+            var sources = CallingConvention.ReturnRegisters.Take(CallingConvention.EightbyteCount(call.ReturnType)).ToArray();
+            var unpack = ReceiveInRegisters(call.ReturnType, sources, destinations, results, isForeign);
+            EmitParallelMove(results);
+            unpack();
+        }
+        if (call.Foreign == ForeignCall.Blocking)
+            Emit(new MachineRuntimeCall("ava_blocking_call_end"));
+        if (isForeign)
+            Emit(new MachineForeignCallEnd());
     }
 
     private MachineCondition SelectComparison(MirBinary comparison)
@@ -679,6 +706,12 @@ internal sealed class InstructionSelector
                 case MirLoad load:
                     registers.Add(load.Destination, CreateRegister(load.Type));
                     CountUses(load.Address);
+                    break;
+                case MirOverlay overlay:
+                    foreach (var (leaf, destination) in overlay.Loads)
+                        registers.Add(destination, CreateRegister(leaf.Type));
+                    foreach (var (_, value) in overlay.Stores)
+                        CountUse(value);
                     break;
                 case MirStore store:
                     CountUses(store.Address);

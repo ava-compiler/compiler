@@ -19,7 +19,9 @@ internal static class Binder
                 if (binder.ChainedConstructor is not null)
                     chains.Add(constructor, binder.ChainedConstructor);
             }
-            foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract))
+            foreach (var function in type.Functions.Values.Where(function => function.IsForeign))
+                functions.Add(function, ForeignFunctions.CreateWrapper(function));
+            foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract && !function.IsForeign))
                 functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
             foreach (var initializer in type.StaticInitializers)
                 functions.Add(initializer, Bind(symbols, type, initializer, binder => binder.BindStaticInitializer(initializer)).Function);
@@ -64,6 +66,8 @@ internal static class Binder
         if (candidates.Length > 1)
             throw new CompilationException("Program must contain only one static Main.", candidates[1].Position);
         var main = candidates[0];
+        if (main.IsForeign)
+            throw new CompilationException("Main cannot be a C function.", main.Position);
         var isResult = main.ReturnType is VariantType { IsOption: false } result && result.Arguments[0] == AvaType.Unit;
         if (main.ParameterTypes.Count != 0 || (main.ReturnType != AvaType.Int && main.ReturnType != AvaType.Unit && !isResult))
         {

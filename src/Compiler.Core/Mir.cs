@@ -35,7 +35,11 @@ internal sealed record MirFunction(
     int? Dictionary,
     AvaType ReturnType,
     IReadOnlyList<MirBasicBlock> Blocks,
-    int SourceOffset);
+    int SourceOffset)
+{
+    /// <summary>Whether C code calls the function, which may leave garbage above parameters smaller than an int.</summary>
+    public bool IsCallback { get; init; }
+}
 
 internal sealed record MirBasicBlock(
     int Id,
@@ -131,6 +135,27 @@ internal sealed record MirAllocateArray(int Destination, int Length, int TypeInd
 /// <summary>A point where other threads can stop this one to collect garbage.</summary>
 internal sealed record MirSafepoint : MirInstruction;
 
+/// <summary>
+/// Stores scalars in temporary memory and then loads others from it. That is how part of a struct whose
+/// fields share bytes is read or changed.
+/// </summary>
+internal sealed record MirOverlay(
+    IReadOnlyList<(Leaf Leaf, int Value)> Stores,
+    IReadOnlyList<(Leaf Leaf, int Destination)> Loads,
+    int Size) : MirInstruction;
+
+internal enum ForeignCall
+{
+    /// <summary>A call of Ava code or of the runtime.</summary>
+    None,
+
+    /// <summary>A call of a C function, which collections of other threads wait for.</summary>
+    Ordinary,
+
+    /// <summary>A call of a C function during which other threads can collect garbage.</summary>
+    Blocking,
+}
+
 internal sealed record MirArgument(AvaType Type, IReadOnlyList<int> Values);
 
 /// <param name="Symbol">The function, or null to call the address in <paramref name="Hidden"/>.</param>
@@ -142,8 +167,10 @@ internal sealed record MirCall(
     AvaType ReturnType,
     int? Hidden = null) : MirInstruction
 {
+    public ForeignCall Foreign { get; init; }
+
     /// <summary>The symbols of Ava functions start with a capital.</summary>
-    public bool IsRuntimeCall => Symbol?.StartsWith("ava_", StringComparison.Ordinal) == true;
+    public bool IsRuntimeCall => Foreign == ForeignCall.None && Symbol?.StartsWith("ava_", StringComparison.Ordinal) == true;
 }
 
 internal abstract record MirTerminator;
@@ -239,7 +266,8 @@ internal static class MirBuilder
             }
 
             // Loops stop for collections at their headers. Recursion can also run for a long time.
-            if (blocks.SelectMany(block => block.Instructions).Any(MayRecurse))
+            var isCallback = function.Symbol is CallbackSymbol;
+            if (!isCallback && blocks.SelectMany(block => block.Instructions).Any(MayRecurse))
                 blocks[0].Instructions.Insert(0, new LocatedMirInstruction(new MirSafepoint(), function.Position));
 
             var reachable = blocks
@@ -258,7 +286,7 @@ internal static class MirBuilder
                 dictionary,
                 function.ReturnType,
                 reachable,
-                function.Position);
+                function.Position) { IsCallback = isCallback };
             return new FunctionCode(code, dictionarySlots, entities, methods, staticReads);
         }
 
@@ -291,7 +319,7 @@ internal static class MirBuilder
         }
 
         private static bool MayRecurse(LocatedMirInstruction located) =>
-            located.Instruction is MirCall { IsRuntimeCall: false };
+            located.Instruction is MirCall { IsRuntimeCall: false, Foreign: ForeignCall.None };
 
         private void BuildStatements(IEnumerable<HirStatement> statements)
         {
@@ -527,6 +555,18 @@ internal static class MirBuilder
                         call.Symbol,
                         call.Arguments.Select(argument => new MirArgument(argument.Type, BuildExpression(argument, argument.Type))).ToArray(),
                         call.ReturnType)).Destinations;
+                case HirForeignCall call:
+                    return Emit(new MirCall(
+                        call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
+                        call.Symbol,
+                        call.Arguments.Select(argument => new MirArgument(argument.Type, BuildExpression(argument, argument.Type))).ToArray(),
+                        call.ReturnType) { Foreign = call.IsBlocking ? ForeignCall.Blocking : ForeignCall.Ordinary }).Destinations;
+                case HirCallback callback:
+                {
+                    var method = new MethodReference(callback.Function.Callback, []);
+                    methods.Add(method);
+                    return [EmitSymbolAddress(program.SymbolOf(method), ScalarOf(callback.Type))];
+                }
                 case HirBox box:
                     return [BuildBox(box)];
                 case HirVariant variant:
@@ -559,6 +599,9 @@ internal static class MirBuilder
 
         private sealed record SlotPlace(int FirstSlot) : Place;
 
+        /// <summary>Some bytes of a struct in slots whose fields share bytes, so that they have no slots of their own.</summary>
+        private sealed record OverlapPlace(int FirstSlot, AggregateType Container, int Offset) : Place;
+
         /// <param name="Offset">Byte offset from the start of the object, past its header.</param>
         private sealed record ObjectPlace(int Object, int Offset) : Place;
 
@@ -569,14 +612,14 @@ internal static class MirBuilder
         private sealed record PropertyPlace(HirExpression Call, IReadOnlyList<MirArgument> Receiver) : Place;
 
         /// <param name="Container">The scalars of the array or slice.</param>
-        /// <param name="FirstLeaf">The first scalar designated within the element.</param>
+        /// <param name="Offset">Byte offset from the start of the element.</param>
         private sealed record ElementPlace(
             AvaType ContainerType,
             IReadOnlyList<int> Container,
             int Index,
             ScalarType IndexType,
             AvaType ElementType,
-            int FirstLeaf) : Place;
+            int Offset) : Place;
 
         /// <summary>
         /// Evaluates everything the place depends on. Bounds are checked by the load or store itself,
@@ -591,10 +634,13 @@ internal static class MirBuilder
                 case HirFieldAccess access:
                     return BuildPlace(access.Target) switch
                     {
+                        SlotPlace slots when access.Target.Type is AggregateType { HasOverlap: true } container =>
+                            new OverlapPlace(slots.FirstSlot, container, access.Field.Offset),
+                        OverlapPlace place => place with { Offset = place.Offset + access.Field.Offset },
                         SlotPlace slots => new SlotPlace(slots.FirstSlot + access.Field.FirstLeaf),
                         ObjectPlace place => place with { Offset = place.Offset + access.Field.Offset },
                         StaticPlace place => place with { Offset = place.Offset + access.Field.Offset },
-                        ElementPlace element => element with { FirstLeaf = element.FirstLeaf + access.Field.FirstLeaf },
+                        ElementPlace place => place with { Offset = place.Offset + access.Field.Offset },
                         var place => throw new InvalidOperationException($"Unknown place {place.GetType().Name}."),
                     };
                 case HirObjectField access:
@@ -615,7 +661,7 @@ internal static class MirBuilder
                         BuildScalar(element.Index),
                         IndexTypeOf(element.Index),
                         element.ElementType,
-                        FirstLeaf: 0);
+                        Offset: 0);
                 default:
                 {
                     // A temporary, such as a call result, gets slots so that its fields can be read.
@@ -646,6 +692,8 @@ internal static class MirBuilder
             {
                 return ReadSlots(slots.FirstSlot, type);
             }
+            if (place is OverlapPlace overlap)
+                return EmitOverlay(ReadContainer(overlap), overlap.Container.Size, LeavesAt(overlap, type));
             if (place is StaticPlace { Entity: var entity })
                 staticReads.Add(entity);
             return LocateLeaves(place, type)
@@ -660,6 +708,12 @@ internal static class MirBuilder
                 WriteSlots(slots.FirstSlot, values);
                 return;
             }
+            if (place is OverlapPlace overlap)
+            {
+                var stores = ReadContainer(overlap).Concat(LeavesAt(overlap, type).Zip(values));
+                WriteSlots(overlap.FirstSlot, EmitOverlay(stores, overlap.Container.Size, overlap.Container.Leaves));
+                return;
+            }
             if (place is PropertyPlace property)
             {
                 EmitCall(property.Call, [.. property.Receiver, new MirArgument(type, values)]);
@@ -667,6 +721,18 @@ internal static class MirBuilder
             }
             foreach (var ((address, leafType), value) in LocateLeaves(place, type).Zip(values))
                 Emit(new MirStore(address, value, leafType, IsStatic: place is StaticPlace));
+        }
+
+        private IEnumerable<(Leaf Leaf, int Value)> ReadContainer(OverlapPlace place) =>
+            place.Container.Leaves.Zip(ReadSlots(place.FirstSlot, place.Container));
+
+        private static IEnumerable<Leaf> LeavesAt(OverlapPlace place, AvaType type) =>
+            type.Leaves.Select(leaf => leaf with { Offset = place.Offset + leaf.Offset });
+
+        private int[] EmitOverlay(IEnumerable<(Leaf, int)> stores, int size, IEnumerable<Leaf> loads)
+        {
+            var overlay = Emit(new MirOverlay(stores.ToArray(), loads.Select(leaf => (leaf, NextRegister())).ToArray(), size));
+            return overlay.Loads.Select(load => load.Destination).ToArray();
         }
 
         /// <summary>Returns the address of each scalar in memory.</summary>
@@ -698,10 +764,8 @@ internal static class MirBuilder
             }
             index = Convert(index, indexType, ScalarType.Long);
             var element = ElementAddress(place.Container[0], index, place.ElementType.Size);
-            return place.ElementType.Leaves
-                .Skip(place.FirstLeaf)
-                .Take(type.Leaves.Count)
-                .Select(leaf => (element with { Displacement = element.Displacement + leaf.Offset }, leaf.Type))
+            return type.Leaves
+                .Select(leaf => (element with { Displacement = element.Displacement + place.Offset + leaf.Offset }, leaf.Type))
                 .ToArray();
         }
 

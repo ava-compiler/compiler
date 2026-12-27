@@ -146,12 +146,17 @@ internal sealed class X86AssemblyEmitter
     }
 
     /// <summary>Distance from rbp down to the start of the return buffer.</summary>
-    private int ReturnBufferDepth =>
-        (allocation.SavedRegisters.Count + allocation.SpillSlotCount) * 8 + ((function.ReturnBufferSize + 7) & ~7);
+    private int ReturnBufferDepth => ForeignCallDepth + ((function.ReturnBufferSize + 7) & ~7);
+
+    /// <summary>Distance from rbp down to the struct foreign_call of gc.c, which only wrappers of C functions have.</summary>
+    private int ForeignCallDepth =>
+        (allocation.SavedRegisters.Count + allocation.SpillSlotCount + (function.CallsForeign ? 3 : 0)) * 8;
+
+    private string ForeignReturnLabel => $".L{symbol}_foreign";
 
     /// <summary>
-    /// Frame, from rbp downwards: saved registers, spill slots, the return buffer, then outgoing
-    /// stack arguments at rsp.
+    /// Frame, from rbp downwards: saved registers, spill slots, the record of a foreign call, the
+    /// return buffer, then outgoing stack arguments at rsp.
     /// </summary>
     private void EmitPrologue()
     {
@@ -264,6 +269,27 @@ internal sealed class X86AssemblyEmitter
             case MachineRuntimeCall call:
                 Line($"call {call.Symbol}");
                 break;
+            case MachineForeignCallStart:
+                Line("mov r11, QWORD PTR fs:ava_thread@tpoff+16");
+                Line($"mov {ForeignCallField(0)}, r11");
+                Line($"mov {ForeignCallField(8)}, rbp");
+                Line($"lea r11, {ForeignReturnLabel}[rip]");
+                Line($"mov {ForeignCallField(16)}, r11");
+                Line($"lea r11, {AddressText(ForeignCallAddress)}");
+                Line("mov QWORD PTR fs:ava_thread@tpoff+16, r11");
+                break;
+            case MachineForeignCall call:
+                // A function with variable arguments expects the number of vector registers in al. The
+                // quotes keep names such as 'add' from being taken for something else.
+                Line("xor eax, eax");
+                Line($"call \"{call.Symbol}\"");
+                output.AppendLine($"{ForeignReturnLabel}:");
+                RecordSafepoint(call);
+                break;
+            case MachineForeignCallEnd:
+                Line($"mov r11, {ForeignCallField(0)}");
+                Line("mov QWORD PTR fs:ava_thread@tpoff+16, r11");
+                break;
             case MachineAllocateObject allocate:
                 EmitAllocateObject(allocate, sourceOffset);
                 break;
@@ -287,6 +313,10 @@ internal sealed class X86AssemblyEmitter
                 throw new InvalidOperationException($"Unknown machine instruction {instruction.GetType().Name}.");
         }
     }
+
+    private static MachineAddress ForeignCallAddress { get; } = new(new FrameBase(FrameArea.ForeignCall), null, 1, 0);
+
+    private string ForeignCallField(int offset) => $"QWORD PTR {AddressText(ForeignCallAddress with { Displacement = offset })}";
 
     /// <summary>
     /// Takes the space from the thread's allocation buffer, which is already zeroed, or calls the
@@ -392,6 +422,7 @@ internal sealed class X86AssemblyEmitter
             FrameBase { Area: FrameArea.IncomingArguments } => ("rbp", 16),
             FrameBase { Area: FrameArea.OutgoingArguments } => ("rsp", 0),
             FrameBase { Area: FrameArea.ReturnBuffer } => ("rbp", -ReturnBufferDepth),
+            FrameBase { Area: FrameArea.ForeignCall } => ("rbp", -ForeignCallDepth),
             var register => (InRegister(register, Scratch), 0),
         };
         displacement += address.Displacement;

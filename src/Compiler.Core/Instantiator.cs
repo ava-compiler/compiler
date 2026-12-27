@@ -65,8 +65,10 @@ internal sealed class Instantiator
 
     private MirProgram Run()
     {
-        // Code that needs no type arguments is generated whether or not Main can reach it.
-        foreach (var symbol in program.Functions.Keys.Where(symbol => symbol.AllParameters.Count == 0))
+        // Code that needs no type arguments is generated whether or not Main can reach it. C functions
+        // are the exception, so that a program needs to be linked only with those that it uses.
+        foreach (var symbol in program.Functions.Keys.Where(symbol =>
+                     symbol.AllParameters.Count == 0 && symbol is not FunctionSymbol { IsForeign: true }))
         {
             var method = new MethodReference(symbol, []);
             if (symbol is StaticInitializerSymbol initializer)
@@ -254,6 +256,7 @@ internal sealed class Instantiator
     {
         UnboxingSymbol unboxing => CreateUnboxing(unboxing),
         LambdaSymbol lambda => lambda.Function!,
+        CallbackSymbol callback => ForeignFunctions.CreateCallback(callback),
         _ => program.Functions[symbol],
     };
 

@@ -19,6 +19,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
     private TypeDeclarationSyntax ParseTypeDeclaration()
     {
+        var attributes = ParseAttributes();
+
         // Every top-level type is visible throughout the package, which is one file for now (D81).
         if (!Match(TokenKind.Public))
             Match(TokenKind.Internal);
@@ -42,6 +44,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             _ => throw new CompilationException("Expected 'class', 'struct', or 'interface'.", Current.Position),
         };
         var keyword = tokens[position++].Text;
+        var values = AttributeValues.Check(attributes, keyword);
         var name = Expect(TokenKind.Identifier, $"Expected {(kind == DeclarationKind.Interface ? "an" : "a")} {keyword} name.");
         var parameterNames = ParseTypeParameterNames();
         var primaryParameters = kind != DeclarationKind.Interface && Match(TokenKind.LeftParen) ? ParseParameters() : null;
@@ -85,7 +88,26 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             properties,
             isAbstract,
             isSealed,
-            name.Position);
+            name.Position)
+        {
+            Pack = values.FindNumber("Pack"),
+        };
+    }
+
+    /// <summary>Parses any number of lists such as <c>[Import("getpid"), Blocking]</c>.</summary>
+    private IReadOnlyList<AttributeSyntax> ParseAttributes()
+    {
+        var attributes = new List<AttributeSyntax>();
+        while (Match(TokenKind.LeftBracket))
+        {
+            do
+            {
+                var name = Expect(TokenKind.Identifier, "Expected an attribute name.");
+                attributes.Add(new AttributeSyntax(name.Text, Match(TokenKind.LeftParen) ? ParseArguments() : [], name.Position));
+            } while (Match(TokenKind.Comma));
+            Expect(TokenKind.RightBracket, "Expected ']' after the attribute.");
+        }
+        return attributes;
     }
 
     private IReadOnlyList<Token> ParseTypeParameterNames()
@@ -142,6 +164,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
 
     private void ParseInterfaceMember(List<FieldSyntax> fields, List<FunctionSyntax> functions, List<PropertySyntax> properties)
     {
+        AttributeValues.Check(ParseAttributes(), "member of an interface");
         var type = ParseReturnType("Expected an interface method or '}'.");
         var name = Expect(TokenKind.Identifier, "Expected a method name.");
         if (Current.Kind == TokenKind.LeftBrace)
@@ -167,12 +190,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         List<FunctionSyntax> functions,
         List<PropertySyntax> properties)
     {
+        var attributes = ParseAttributes();
         var access = ParseAccess();
         var modifiersPosition = Current.Position;
-        var (isStatic, isReadonly, modifiers) = ParseModifiers();
+        var (isStatic, isReadonly, isExtern, modifiers) = ParseModifiers();
 
-        if (!isStatic && !isReadonly && modifiers == MethodModifiers.None && Current.Kind == TokenKind.Identifier && Current.Text == typeName && Next.Kind == TokenKind.LeftParen)
+        if (!isStatic && !isReadonly && !isExtern && modifiers == MethodModifiers.None && Current.Kind == TokenKind.Identifier && Current.Text == typeName && Next.Kind == TokenKind.LeftParen)
         {
+            AttributeValues.Check(attributes, "constructor");
             constructors.Add(ParseConstructor(access));
             return;
         }
@@ -186,20 +211,32 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             Expect(TokenKind.LeftParen, "Expected '(' after the type parameters.");
             var parameters = ParseParameters();
             var typeParameters = ParseTypeParameterConstraints(typeParameterNames);
+            var values = AttributeValues.Check(attributes, "function");
+            var import = values.FindText("Import");
+            CheckForeign(import is not null, isExtern, isStatic, values.Has("Blocking"), name.Position);
             IReadOnlyList<StatementSyntax> body = [];
-            if (modifiers.HasFlag(MethodModifiers.Abstract))
+            if (isExtern)
+                Expect(TokenKind.Semicolon, "Expected ';', because an 'extern' function has no body.");
+            else if (modifiers.HasFlag(MethodModifiers.Abstract))
                 Expect(TokenKind.Semicolon, "Expected ';', because an abstract method has no body.");
             else
                 body = ParseBody(isVoid);
             functions.Add(new FunctionSyntax(
-                name.Text, typeParameters, type, parameters, body, isStatic, access, modifiers, name.Position));
+                name.Text, typeParameters, type, parameters, body, isStatic, access, modifiers, name.Position)
+            {
+                Import = import,
+                IsBlocking = values.Has("Blocking"),
+            });
             return;
         }
+        if (isExtern)
+            throw new CompilationException("Only a function can be 'extern'.", modifiersPosition);
 
         if (Current.Kind is TokenKind.LeftBrace or TokenKind.Arrow)
         {
             if (isReadonly)
                 throw new CompilationException("A property is readonly if it has no setter, so it cannot be marked 'readonly'.", name.Position);
+            AttributeValues.Check(attributes, "property");
             ParseProperty(type, name, access, isStatic, modifiers, isInterface: false, fields, functions, properties);
             return;
         }
@@ -211,7 +248,21 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             throw new CompilationException("A field cannot have type 'void'.", type.Position);
         var initializer = Match(TokenKind.Assign) ? ParseExpression() : null;
         Expect(TokenKind.Semicolon, "Expected ';' after field.");
-        fields.Add(new FieldSyntax(name.Text, type, initializer, isStatic, access, isReadonly, name.Position));
+        fields.Add(new FieldSyntax(name.Text, type, initializer, isStatic, access, isReadonly, name.Position)
+        {
+            Offset = AttributeValues.Check(attributes, "field").FindNumber("Offset"),
+        });
+    }
+
+    private static void CheckForeign(bool isImport, bool isExtern, bool isStatic, bool isBlocking, int position)
+    {
+        var problem = isExtern && !isImport ? "An 'extern' function needs [Import(\"name\")], which names the C function."
+            : isImport && !isExtern ? "A function with [Import] must be 'static extern' and have no body."
+            : isExtern && !isStatic ? "An 'extern' function must be 'static'."
+            : isBlocking && !isImport ? "[Blocking] is only for functions with [Import]."
+            : null;
+        if (problem is not null)
+            throw new CompilationException(problem, position);
     }
 
     /// <summary>Parses a block, or an expression after '=>' that is the result or, without one, the only statement.</summary>
@@ -334,11 +385,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     }
 
     /// <summary>Parses what may come before a member's type, in any order.</summary>
-    private (bool IsStatic, bool IsReadonly, MethodModifiers Modifiers) ParseModifiers()
+    private (bool IsStatic, bool IsReadonly, bool IsExtern, MethodModifiers Modifiers) ParseModifiers()
     {
         var seen = new HashSet<TokenKind>();
         while (Current.Kind is TokenKind.Static or TokenKind.Readonly or TokenKind.Virtual or TokenKind.Abstract
-            or TokenKind.Override or TokenKind.Sealed)
+            or TokenKind.Override or TokenKind.Sealed or TokenKind.Extern)
         {
             if (!seen.Add(Current.Kind))
                 throw new CompilationException($"'{Current.Text}' is repeated.", Current.Position);
@@ -348,7 +399,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             (seen.Contains(TokenKind.Abstract) ? MethodModifiers.Abstract : 0) |
             (seen.Contains(TokenKind.Override) ? MethodModifiers.Override : 0) |
             (seen.Contains(TokenKind.Sealed) ? MethodModifiers.Sealed : 0);
-        return (seen.Contains(TokenKind.Static), seen.Contains(TokenKind.Readonly), modifiers);
+        return (seen.Contains(TokenKind.Static), seen.Contains(TokenKind.Readonly), seen.Contains(TokenKind.Extern), modifiers);
     }
 
     private ConstructorSyntax ParseConstructor(Access access)
@@ -417,6 +468,12 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             var condition = ParseExpression();
             Expect(TokenKind.RightParen, "Expected ')' after condition.");
             return new WhileStatement(condition, ParseBlock(), keyword.Position);
+        }
+
+        if (Match(TokenKind.Unsafe))
+        {
+            var keyword = tokens[position - 1];
+            return new UnsafeStatement(ParseBlock(), keyword.Position);
         }
 
         if (Match(TokenKind.Break))

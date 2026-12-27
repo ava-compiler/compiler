@@ -19,6 +19,9 @@ internal sealed record TupleTypeSyntax(IReadOnlyList<TypeSyntax> Elements, int P
 /// <summary><c>(int, bool) -&gt; string</c>.</summary>
 internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, TypeSyntax ReturnType, int Position) : TypeSyntax(Position);
 
+/// <summary><c>[Name]</c> or <c>[Name(arguments)]</c>.</summary>
+internal sealed record AttributeSyntax(string Name, IReadOnlyList<ExpressionSyntax> Arguments, int Position);
+
 internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types);
 
 internal enum DeclarationKind
@@ -69,7 +72,11 @@ internal sealed record TypeDeclarationSyntax(
     IReadOnlyList<PropertySyntax> Properties,
     bool IsAbstract,
     bool IsSealed,
-    int Position);
+    int Position)
+{
+    /// <summary>The largest alignment that a struct's fields get, from [Pack], or null.</summary>
+    public int? Pack { get; init; }
+}
 
 /// <summary>
 /// Names of the members that a property consists of. Its accessors are functions, and an automatic one
@@ -95,7 +102,11 @@ internal sealed record FieldSyntax(
     bool IsStatic,
     Access Access,
     bool IsReadonly,
-    int Position);
+    int Position)
+{
+    /// <summary>The field's distance from the start of the struct, from [Offset], or null.</summary>
+    public int? Offset { get; init; }
+}
 
 /// <param name="ChainedArguments">The arguments of <c>: this(...)</c> or <c>: base(...)</c>, or null without one.</param>
 internal sealed record ConstructorSyntax(
@@ -108,7 +119,7 @@ internal sealed record ConstructorSyntax(
 
 internal sealed record ParameterSyntax(string Name, TypeSyntax Type, int Position);
 
-/// <param name="Body">Empty for an interface method or an abstract one.</param>
+/// <param name="Body">Empty for an interface method, an abstract one, or a C function.</param>
 internal sealed record FunctionSyntax(
     string Name,
     IReadOnlyList<TypeParameterSyntax> TypeParameters,
@@ -118,7 +129,14 @@ internal sealed record FunctionSyntax(
     bool IsStatic,
     Access Access,
     MethodModifiers Modifiers,
-    int Position);
+    int Position)
+{
+    /// <summary>The C function that this stands for, from [Import], or null.</summary>
+    public string? Import { get; init; }
+
+    /// <summary>Whether the C function may block, from [Blocking], so that other threads must not wait for it.</summary>
+    public bool IsBlocking { get; init; }
+}
 
 internal abstract record StatementSyntax(int Position);
 
@@ -177,6 +195,8 @@ internal sealed record WhileStatement(
     ExpressionSyntax Condition,
     IReadOnlyList<StatementSyntax> Body,
     int Position) : StatementSyntax(Position);
+
+internal sealed record UnsafeStatement(IReadOnlyList<StatementSyntax> Body, int Position) : StatementSyntax(Position);
 
 internal sealed record BreakStatement(int Position) : StatementSyntax(Position);
 
