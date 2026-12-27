@@ -68,6 +68,25 @@ uint32_t ava_reference_hash(struct ava_object *object) {
     return hash;
 }
 
+/* Returns the text with a zero after it, or null for null. */
+char *ava_string_copy_to_c(const struct ava_object *string) {
+    if (string == NULL)
+        return NULL;
+    size_t length = (size_t)string->length;
+    if (memchr(string->contents, 0, length) != NULL)
+        ava_fatal("Ava panic: a string passed to C contains a zero character\n");
+    char *copy = malloc(length + 1);
+    if (copy == NULL)
+        ava_fatal("Ava panic: out of memory\n");
+    memcpy(copy, string->contents, length);
+    copy[length] = 0;
+    return copy;
+}
+
+void ava_string_free_copy(char *copy) {
+    free(copy);
+}
+
 static void write_error(const void *text, size_t length) {
     for (const char *next = text; length != 0;) {
         ssize_t written = write(STDERR_FILENO, next, length);

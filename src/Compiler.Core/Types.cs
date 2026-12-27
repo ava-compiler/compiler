@@ -59,6 +59,9 @@ internal sealed record FieldDeclaration(
     bool IsReadonly = false,
     TypeDefinition? Owner = null)
 {
+    /// <summary>Where [Offset] puts the field, or null if it follows the one before it.</summary>
+    public int? Offset { get; init; }
+
     public string Description => PropertyNames.DescribeField(Name);
 }
 
@@ -66,14 +69,21 @@ internal sealed record FieldDeclaration(
 /// <param name="Index">Position in declaration order, which is the same for every instantiation of a generic type.</param>
 internal sealed record Field(FieldDeclaration Declaration, int Index, int Offset, int FirstLeaf)
 {
+    /// <summary>Whether another field has some of the same bytes.</summary>
+    public bool Overlaps { get; init; }
+
     public string Name => Declaration.Name;
     public AvaType Type => Declaration.Type;
 }
 
-/// <summary>Fields in declaration order with C-style natural alignment and padding (D48).</summary>
+/// <summary>
+/// Fields in declaration order with C-style natural alignment and padding, unless attributes say
+/// otherwise (D48).
+/// </summary>
 internal sealed class FieldLayout
 {
-    public FieldLayout(IEnumerable<FieldDeclaration> declarations)
+    /// <param name="maximumAlignment">What [Pack] limits the alignment of every field to.</param>
+    public FieldLayout(IEnumerable<FieldDeclaration> declarations, int maximumAlignment = int.MaxValue)
     {
         var fields = new List<Field>();
         var leaves = new List<Leaf>();
@@ -81,21 +91,48 @@ internal sealed class FieldLayout
         foreach (var declaration in declarations)
         {
             var type = declaration.Type;
-            var offset = AlignUp(end, type.Alignment);
+            var alignment = Math.Min(type.Alignment, maximumAlignment);
+            var offset = declaration.Offset ?? AlignUp(end, alignment);
             fields.Add(new Field(declaration, fields.Count, offset, leaves.Count));
             leaves.AddRange(type.Leaves.Select(leaf => leaf with { Offset = offset + leaf.Offset }));
-            end = offset + type.Size;
-            Alignment = Math.Max(Alignment, type.Alignment);
+            end = Math.Max(end, offset + type.Size);
+            Alignment = Math.Max(Alignment, alignment);
         }
-        Fields = fields;
-        Leaves = leaves;
         Size = Math.Max(1, AlignUp(end, Alignment));
+        for (var index = 0; index < fields.Count; index++)
+        {
+            var field = fields[index];
+            if (field.Declaration.Offset is not null && fields.Exists(other => other.Index != index &&
+                    other.Offset < field.Offset + field.Type.Size && field.Offset < other.Offset + other.Type.Size))
+                fields[index] = field with { Overlaps = true };
+        }
+        HasOverlap = fields.Exists(field => field.Overlaps);
+        Fields = fields;
+        Leaves = HasOverlap ? CreateRawLeaves() : leaves;
     }
+
+    /// <summary>
+    /// Whether fields share bytes. The leaves are then the bytes of the whole value, in units of its
+    /// alignment, and fields have none of their own.
+    /// </summary>
+    public bool HasOverlap { get; }
 
     public IReadOnlyList<Field> Fields { get; }
     public IReadOnlyList<Leaf> Leaves { get; }
     public int Size { get; }
     public int Alignment { get; } = 1;
+
+    private Leaf[] CreateRawLeaves()
+    {
+        var type = Alignment switch
+        {
+            1 => ScalarType.Byte,
+            2 => ScalarType.UShort,
+            4 => ScalarType.UInt,
+            _ => ScalarType.ULong,
+        };
+        return Enumerable.Range(0, Size / Alignment).Select(index => new Leaf(type, index * Alignment)).ToArray();
+    }
 
     private static int AlignUp(int offset, int alignment) => (offset + alignment - 1) / alignment * alignment;
 }
@@ -301,14 +338,19 @@ internal abstract class AggregateType : AvaType, IFieldContainer
     /// <summary>Known before layout, so that types can refer to each other through references.</summary>
     public abstract IReadOnlyList<FieldDeclaration> Declarations { get; }
 
-    private FieldLayout Layout => layout ??= new FieldLayout(Declarations);
+    protected virtual int MaximumAlignment => int.MaxValue;
+
+    private FieldLayout Layout => layout ??= new FieldLayout(Declarations, MaximumAlignment);
+
+    /// <summary>Whether fields share bytes, as in a C union.</summary>
+    public bool HasOverlap => Layout.HasOverlap;
 
     public IReadOnlyList<Field> Fields => Layout.Fields;
     public override int Size => Layout.Size;
     public override int Alignment => Layout.Alignment;
     public override IReadOnlyList<Leaf> Leaves => Layout.Leaves;
     public override bool HasZeroValue => Declarations.All(field => field.Type.HasZeroValue);
-    public override bool IsEquatable => Declarations.All(field => field.Type.IsEquatable);
+    public override bool IsEquatable => Declarations.All(field => field.Type.IsEquatable) && !HasOverlap;
     public override bool IsSendable => Declarations.All(field => field.Type.IsSendable);
 }
 
@@ -466,6 +508,7 @@ internal sealed class StructType(TypeDefinition definition, IReadOnlyList<AvaTyp
     public TypeDefinition Definition => definition;
     public IReadOnlyList<AvaType> Arguments => arguments;
     public override IReadOnlyList<FieldDeclaration> Declarations => declarations ??= this.SubstituteFields().ToArray();
+    protected override int MaximumAlignment => definition.Syntax.Pack ?? base.MaximumAlignment;
 
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
         arguments.Count == 0 ? this : new StructType(definition, RewriteAll(arguments, replace));

@@ -112,6 +112,8 @@ benchmarks/run.sh
 - `switch` expressions with `when` guards. They must cover every value, and unreachable cases are errors.
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
 - `string` literals with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`, equality, and hashing. Strings are immutable UTF-8 and have no other operations yet.
+- Calls to C functions with `[Import("name")] static extern`, only in `unsafe` blocks, and functions passed to C. `[Blocking]` lets other threads collect garbage during a call.
+- `[Pack(n)]` and `[Offset(n)]` for the layout of structs, whose fields may then share bytes.
 - The unit type `()`, which is the same type as `void`.
 - System V passing and returning of structs, tuples, and slices.
 - Explicit x86-64 machine IR between MIR and assembly, with φ-nodes lowered to parallel moves.
@@ -119,4 +121,4 @@ benchmarks/run.sh
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-`fixed` pins arrays for unsafe code; handles are available only to C code. Attributes, the `switch` statement, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.
+`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

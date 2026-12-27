@@ -82,10 +82,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private VariableSymbol? thisSymbol;
     private ThisAccess thisAccess;
     private bool isConstructor;
+
+    // Whether the code being bound is in an 'unsafe' block.
+    private bool isUnsafe;
     private int nextVariableId;
 
     // Whether the code being bound is in an unsafe function or block, and in an 'unchecked' expression.
-    private bool isUnsafe;
     private bool isUnchecked;
 
     // Pointers that 'fixed' declared, which are valid only while their arrays are pinned.
@@ -360,7 +362,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private void BindInitializers(int position, FlowState flow, List<HirStatement> body)
     {
         var fields = ((IFieldContainer)owner.Type).Fields.Skip(InheritedFieldCount).ToArray();
-        foreach (var field in fields.Where(field => field.Type.HasZeroValue))
+        var sharesBytes = owner.Type is AggregateType { HasOverlap: true };
+        if (sharesBytes)
+        {
+            // Fields that share bytes cannot be set to zero one by one.
+            var self = new HirVariable(thisSymbol!);
+            body.Add(new HirAssignment([new HirAssignmentTarget(self, [])], new HirZeroValue(owner.Type), position));
+            MarkAssigned(self, flow);
+        }
+        foreach (var field in fields.Where(field => field.Type.HasZeroValue && !sharesBytes))
         {
             var place = ThisField(field);
             if (owner.Type is StructType)
@@ -391,6 +401,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     private Field? FindUnassignedField(FlowState flow)
     {
+        // Fields that share bytes contain no references, so they start at zero.
+        if (owner.Type is AggregateType { HasOverlap: true })
+            return null;
         var id = owner.Type is ClassType ? ConstructedFieldsId : thisSymbol!.Id;
         return ((IFieldContainer)owner.Type).Fields.FirstOrDefault(field => !flow.IsAssigned(id, field.FirstLeaf, field.Type));
     }
@@ -848,6 +861,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         HirCall call => call.Arguments.Any(Diverges),
         HirDispatchedCall call => call.Arguments.Any(Diverges),
         HirProperty property => Diverges(property.Call),
+        HirForeignCall call => call.Arguments.Any(Diverges),
         HirBox box => Diverges(box.Operand),
         HirVariant { Payload: { } payload } => Diverges(payload),
         HirPropagate propagate => Diverges(propagate.Operand),
@@ -1190,8 +1204,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private HirSwitch BindEnumCast(HirExpression operand, EnumType type, int position)
     {
         RequireNumeric(operand.Type, position);
-        var underlying = AvaType.FromScalar(type.Underlying);
-        var number = CreateVariable("number", underlying, position);
+        return ConvertToEnum(operand, type, CreateVariable("number", AvaType.FromScalar(type.Underlying), position));
+    }
+
+    /// <param name="number">A variable that nothing else uses.</param>
+    public static HirSwitch ConvertToEnum(HirExpression operand, EnumType type, VariableSymbol number)
+    {
+        var underlying = number.Type;
         HirExpression? isMember = null;
         var values = type.Members.Select(member => member.Value).Order().ToArray();
         for (int start = 0, end; start < values.Length; start = end)
@@ -1768,7 +1787,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 $"Function '{function.Name}' expects {function.ParameterTypes.Count} arguments, not {argumentSyntax.Count}.",
                 position);
         }
-        var arguments = argumentSyntax.Select(argument => BindArgument(argument, flow)).ToArray();
+        var arguments = argumentSyntax
+            .Select((argument, index) => function.IsForeign && ForeignFunctions.CallbackType(function.ParameterTypes[index]) is { } callback
+                ? BindCallback(argument, callback, function.ParameterTypes[index] is NullableType)
+                : BindArgument(argument, flow))
+            .ToArray();
         var typeArguments = typeArgumentSyntax.Select(ResolveType).ToArray();
         if (typeArguments.Length != 0 && typeArguments.Length != function.OwnParameters.Count)
         {
@@ -1784,6 +1807,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var method = new MethodReference(function, [.. ownerArguments, .. typeArguments]);
         var substitution = new Substitution(function.AllParameters, method.Arguments);
         IReadOnlyList<AvaType> parameterTypes = substitution.Apply(function.ParameterTypes);
+        if (function.IsForeign)
+            parameterTypes = ForeignFunctions.WrapperParameterTypes(function);
         arguments = ConvertArguments(arguments, parameterTypes, argumentSyntax);
         var type = substitution.Apply(function.ReturnType);
         if (self is not null)
@@ -1792,6 +1817,30 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             parameterTypes = [self.Type, .. parameterTypes];
         }
         return CreateCall(method, functionOwner, arguments, parameterTypes, type, isBaseCall);
+    }
+
+
+    /// <summary>Binds an argument that C will call. Only the name of a static function can stand for one.</summary>
+    private HirExpression BindCallback(ExpressionSyntax syntax, FunctionType type, bool isNullable)
+    {
+        if (isNullable && syntax is NullExpression)
+            return new HirLiteral(0, ForeignFunctions.AddressType.Primitive!.Value);
+        var found = syntax switch
+        {
+            NameExpression name when Resolve(name.Name) is null && !HasField(name.Name) =>
+                symbols.FindFunction(owner.Type, name.Name, owner.Definition),
+            MemberExpression member when FindType(member.Target) is { } target => symbols.FindFunction(target, member.Name, owner.Definition),
+            _ => null,
+        };
+        if (found is not var (function, functionOwner) || !function.Syntax.IsStatic || function.Property is not null)
+            throw new CompilationException("C can only call a static function, so this must be the name of one.", syntax.Position);
+        RequireAccess($"Function '{function.Name}'", function.Owner, function.Syntax.Access, null, functionOwner, syntax.Position);
+        if (function.AllParameters.Count != 0)
+            throw new CompilationException($"C cannot call '{function.Name}', because it is generic.", syntax.Position);
+        var actual = new FunctionType(function.ParameterTypes, function.ReturnType);
+        if (actual != type)
+            throw new CompilationException($"C calls this as a '{type}', but '{function.Name}' is a '{actual}'.", syntax.Position);
+        return new HirCallback(function);
     }
 
     /// <summary>Calls a method directly, or by the class of the object if that can make a difference.</summary>
@@ -2346,6 +2395,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 }
                 RequireAccess($"Field '{name.Name}'", field.Declaration.Owner, field.Declaration.Access, null, owner.Type, name.Position);
                 RequireThisAccess(name.Position, $"Field '{name.Name}'");
+                RequireOverlapAccess(field, name.Position);
                 return Narrow(ThisField(field), flow);
             }
             case MemberExpression { Target: BaseExpression } member:
@@ -2407,9 +2457,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             throw new CompilationException($"Type '{target.Type}' has no field or property '{member.Name}'.", member.Position);
         RequireAccess(
             $"Field '{field.Name}'", field.Declaration.Owner, field.Declaration.Access, target.Type, target.Type, member.Position);
+        RequireOverlapAccess(field, member.Position);
         return Narrow(
             target.Type is ClassType ? new HirObjectField(target, field) : new HirFieldAccess(target, field),
             flow);
+    }
+
+    private void RequireOverlapAccess(Field field, int position)
+    {
+        if (field.Overlaps)
+            RequireUnsafe($"Field '{field.Name}' shares its bytes with another field, so it", position);
     }
 
     private void RequireStaticAccess(HirStaticField field, string name, int position)
@@ -2445,15 +2502,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             }
             return;
         }
-        if (FindTrackedStorage(value) is not var (id, firstLeaf) || flow.IsAssigned(id, firstLeaf, value.Type))
+        if (FindTrackedStorage(value) is not var (id, firstLeaf, type) || flow.IsAssigned(id, firstLeaf, type))
             return;
         throw new CompilationException($"{Describe(value, syntax)} might not be assigned.", syntax.Position);
     }
 
     private void MarkAssigned(HirExpression place, FlowState flow)
     {
-        if (FindTrackedStorage(place) is var (id, firstLeaf))
-            flow.Assign(id, firstLeaf, place.Type);
+        if (FindTrackedStorage(place) is var (id, firstLeaf, type))
+            flow.Assign(id, firstLeaf, type);
     }
 
     private static string Describe(HirExpression value, ExpressionSyntax syntax)
@@ -2476,21 +2533,25 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     /// <summary>
     /// The storage whose definite assignment is tracked for a place: part of a local, or part of
-    /// the object under construction. Null for anything else, which is always assigned.
+    /// the object under construction. Null for anything else, which is always assigned. A struct whose
+    /// fields share bytes is tracked as a whole.
     /// </summary>
-    private (int Id, int FirstLeaf)? FindTrackedStorage(HirExpression place)
+    private (int Id, int FirstLeaf, AvaType Type)? FindTrackedStorage(HirExpression place)
     {
         var firstLeaf = 0;
+        var type = place.Type;
         while (place is HirFieldAccess access)
         {
             firstLeaf += access.Field.FirstLeaf;
             place = access.Target;
+            if (place.Type is AggregateType { HasOverlap: true })
+                (firstLeaf, type) = (0, place.Type);
         }
         return place switch
         {
-            HirVariable variable => (variable.Variable.Id, firstLeaf),
+            HirVariable variable => (variable.Variable.Id, firstLeaf, type),
             HirObjectField { Target: HirVariable self } field when isConstructor && self.Variable == thisSymbol =>
-                (ConstructedFieldsId, firstLeaf + field.Field.FirstLeaf),
+                (ConstructedFieldsId, firstLeaf + field.Field.FirstLeaf, type),
             _ => null,
         };
     }
@@ -2547,7 +2608,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireAssignable(place, syntax.Position);
         var container = place;
         while (container is HirFieldAccess access)
+        {
             container = access.Target;
+            if (container.Type is AggregateType { HasOverlap: true })
+                RequireAssigned(container, syntax, flow);
+        }
         if (container is HirVariable { Variable: var assigned })
         {
             if (resourceVariables.Contains(assigned.Id))

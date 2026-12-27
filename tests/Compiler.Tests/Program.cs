@@ -787,7 +787,7 @@ internal static partial class Program
     public static int Main(string[] arguments)
     {
         var failures = 0;
-        var tests = Tests.Concat(FindDocumentExamples()).Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
+        var tests = Tests.Concat(ForeignTests).Concat(FindDocumentExamples()).Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
         Parallel.ForEach(tests, options, test =>
         {

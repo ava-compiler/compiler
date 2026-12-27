@@ -14,7 +14,10 @@ void ava_thread_register(void);
 void ava_thread_unregister(void);
 
 /* A registered thread may call Ava functions and touch objects only between enter and leave.
- * Collections wait for entered threads to reach a safepoint, so leave before blocking. */
+ * Collections wait for entered threads to reach a safepoint, so leave before blocking.
+ *
+ * Function pointers that Ava code passed to C need neither, because they enter and leave as needed. The
+ * thread that calls one must be registered. */
 void ava_thread_enter(void);
 void ava_thread_leave(void);
 

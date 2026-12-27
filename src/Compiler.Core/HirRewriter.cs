@@ -70,7 +70,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
     // Each record passes its type to the base constructor, so a copy made with 'with' would keep the old one.
     private HirExpression Rewrite(HirExpression expression) => expression switch
     {
-        HirPanic or HirLiteral or HirNull or HirString or HirUnit => expression,
+        HirPanic or HirLiteral or HirNull or HirString or HirUnit or HirCallback => expression,
         HirVariable variable => new HirVariable(Rewrite(variable.Variable)),
         HirConversion conversion => new HirConversion(Rewrite(conversion.Operand), Rewrite(conversion.TargetType), conversion.IsUnchecked),
         HirTuple tuple => new HirTuple(Rewrite(tuple.Elements), (TupleType)Rewrite(tuple.TupleType)),
@@ -101,6 +101,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirCall call => new HirCall(
             Rewrite(call.Method), Rewrite(call.Arguments), Rewrite(call.ParameterTypes), Rewrite(call.ReturnType)),
         HirRuntimeCall call => new HirRuntimeCall(call.Symbol, Rewrite(call.Arguments), Rewrite(call.ReturnType)),
+        HirForeignCall call => new HirForeignCall(call.Symbol, call.IsBlocking, Rewrite(call.Arguments), Rewrite(call.ReturnType)),
         HirDispatchedCall call => RewriteDispatchedCall(call),
         HirProperty property => new HirProperty(Rewrite(property.Call), Rewrite(property.PropertyType)),
         HirBox box => new HirBox(Rewrite(box.Operand), (InterfaceType)Rewrite(box.Interface)),

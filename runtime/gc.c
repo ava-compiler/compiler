@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include "internal.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,10 +62,19 @@ enum thread_state {
     THREAD_STOPPED,
 };
 
+/* Ava code that called a C function, which may in turn have called Ava code. It is in the stack frame
+ * of the calling code, which fills it in; see X86AssemblyEmitter.cs. */
+struct foreign_call {
+    struct foreign_call *previous;
+    uint64_t *frame;
+    const char *return_address;
+};
+
 struct ava_thread {
-    /* The compiler relies on these two offsets. Memory from next to limit is zeroed. */
+    /* The compiler relies on the offsets of these three. Memory from next to limit is zeroed. */
     char *next;
     char *limit;
+    struct foreign_call *foreign_calls; /* Those under way, latest first. */
     enum thread_state state;
     struct context *context; /* The Ava code that is stopped, if any. */
     struct ava_thread *previous_thread;
@@ -73,6 +83,7 @@ struct ava_thread {
 
 _Static_assert(offsetof(struct ava_thread, next) == 0, "allocation pointer offset");
 _Static_assert(offsetof(struct ava_thread, limit) == 8, "allocation limit offset");
+_Static_assert(offsetof(struct ava_thread, foreign_calls) == 16, "foreign calls offset");
 
 struct ava_handle {
     struct ava_object *object;
@@ -320,14 +331,12 @@ static const uint32_t *find_stack_map(const char *return_address) {
 
 /* A map is: live registers in the low half and saved registers in the high half of one word, the
  * number of live stack slots, then the distance of each below the frame pointer. */
-static void visit_stack(struct context *context, visitor visit) {
+static void visit_frames(uint64_t *values, uint64_t *frame, const char *return_address, visitor visit) {
     /* Where each register's value at the current frame now lives. */
     uint64_t *registers[REGISTER_COUNT];
     for (int index = 0; index < REGISTER_COUNT; index++)
-        registers[index] = &context->registers[index];
+        registers[index] = &values[index];
 
-    uint64_t *frame = context->frame;
-    const char *return_address = context->return_address;
     const uint32_t *map;
     while ((map = find_stack_map(return_address)) != NULL) {
         for (uint32_t live = map[0] & 0xFFFF; live != 0; live &= live - 1)
@@ -343,15 +352,24 @@ static void visit_stack(struct context *context, visitor visit) {
     }
 }
 
+/* C code splits the Ava frames of a stack into parts, each of which ends where C code called it. */
+static void visit_stack(const struct ava_thread *thread, visitor visit) {
+    struct context *context = thread->context;
+    if (context != NULL)
+        visit_frames(context->registers, context->frame, context->return_address, visit);
+    /* The code that calls C has saved all registers that the frames above it may use, so none are read. */
+    uint64_t unused[REGISTER_COUNT] = {0};
+    for (struct foreign_call *call = thread->foreign_calls; call != NULL; call = call->previous)
+        visit_frames(unused, call->frame, call->return_address, visit);
+}
+
 static void visit_roots(visitor visit) {
     for (struct ava_handle *handle = handles; handle != NULL; handle = handle->next)
         visit(&handle->object);
     for (uint32_t index = 0; index < ava_static_root_count; index++)
         visit(ava_static_roots[index]);
-    for (struct ava_thread *thread = threads; thread != NULL; thread = thread->next_thread) {
-        if (thread->context != NULL)
-            visit_stack(thread->context, visit);
-    }
+    for (struct ava_thread *thread = threads; thread != NULL; thread = thread->next_thread)
+        visit_stack(thread, visit);
     /* A pin keeps its object alive, and minor collections never move it into the old generation. */
     for (size_t index = 0; index < pinned_count; index++)
         visit_object(pinned[index], visit);
@@ -933,6 +951,8 @@ void ava_thread_register(void) {
 void ava_thread_unregister(void) {
     if (ava_thread.state != THREAD_OUTSIDE)
         ava_fatal("Ava runtime error: this thread is not registered or has not left the runtime\n");
+    if (ava_thread.foreign_calls != NULL)
+        ava_fatal("Ava runtime error: this thread cannot unregister while Ava code waits for it to return\n");
     pthread_mutex_lock(&lock);
     /* A collection may be walking the thread list while it waits for threads to stop. */
     while (collecting)
@@ -965,6 +985,31 @@ void ava_thread_leave(void) {
     ava_thread.state = THREAD_OUTSIDE;
     pthread_cond_signal(&thread_stopped);
     pthread_mutex_unlock(&lock);
+}
+
+/* ---- For compiled code that calls C or is called by it ---- */
+
+/* The thread left before the call. The program may want the error code that the C function set. */
+void ava_blocking_call_end(void) {
+    int error = errno;
+    ava_thread_enter();
+    errno = error;
+}
+
+/* Returns whether the thread must leave again. It has already entered if C code was itself called by Ava
+ * code, unless that call is marked as blocking. */
+bool ava_callback_enter(void) {
+    if (ava_thread.state == THREAD_UNREGISTERED)
+        ava_fatal("Ava runtime error: C code called Ava code on a thread that is not registered\n");
+    if (ava_thread.state == THREAD_RUNNING)
+        return false;
+    ava_thread_enter();
+    return true;
+}
+
+void ava_callback_leave(bool has_entered) {
+    if (has_entered)
+        ava_thread_leave();
 }
 
 struct ava_handle *ava_handle_create(struct ava_object *object, bool pin) {

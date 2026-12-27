@@ -54,7 +54,16 @@ internal sealed class FunctionSymbol(
     /// <summary>The name to show in messages.</summary>
     public string Description => Property is null ? Name : $"{Property}.{Name[..3]}";
 
-    public override bool IsUnsafe => syntax.Modifiers.HasFlag(MethodModifiers.Unsafe);
+    /// <summary>The compiler cannot check what C code does either.</summary>
+    public override bool IsUnsafe => IsForeign || syntax.Modifiers.HasFlag(MethodModifiers.Unsafe);
+
+    /// <summary>Whether the code is a C function.</summary>
+    public bool IsForeign => syntax.Import is not null;
+
+    private CallbackSymbol? callback;
+
+    /// <summary>What C calls to call this function.</summary>
+    public CallbackSymbol Callback => callback ??= new CallbackSymbol(this);
 
     public bool IsAbstract => syntax.Modifiers.HasFlag(MethodModifiers.Abstract);
 
@@ -119,6 +128,15 @@ internal sealed class LambdaSymbol(CallableSymbol enclosing, FunctionType type, 
     public HirFunction? Function { get; set; }
 
     protected internal override string NamePart => $"{enclosing.NamePart}_lambda_{Position}";
+}
+
+/// <summary>Lets C code call a static function.</summary>
+internal sealed class CallbackSymbol(FunctionSymbol target)
+    : CallableSymbol(target.Owner, [], ForeignFunctions.ForeignType(target.ReturnType),
+        target.ParameterTypes.Select(ForeignFunctions.ForeignType).ToArray(), target.Position)
+{
+    public FunctionSymbol Target => target;
+    protected internal override string NamePart => $"callback_{Mangle(target.Name)}";
 }
 
 /// <summary>The program's entry point when Main returns a Result: reports an error, if any.</summary>
@@ -229,6 +247,8 @@ internal sealed class ProgramSymbols
                 parameters,
                 Types.Resolve(function.ReturnType, functionScope),
                 ResolveParameters(function.Parameters, functionScope));
+            if (symbol.IsForeign)
+                ForeignFunctions.Check(symbol);
             if (!functions.TryAdd(function.Name, symbol))
                 throw new CompilationException($"Function '{function.Name}' is already declared.", function.Position);
         }

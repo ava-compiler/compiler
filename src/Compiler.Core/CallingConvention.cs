@@ -22,8 +22,15 @@ internal static class CallingConvention
 
     public static readonly IReadOnlyList<PhysicalRegister> ReturnRegisters = [PhysicalRegister.Rax, PhysicalRegister.Rdx];
 
-    /// <summary>Larger results are written to a caller-provided buffer whose address is in rdi.</summary>
-    public static bool ReturnsInMemory(AvaType type) => type.Leaves.Count != 0 && type.Size > 16;
+    /// <summary>Such results are written to a caller-provided buffer whose address is in rdi.</summary>
+    public static bool ReturnsInMemory(AvaType type) => type.Leaves.Count != 0 && IsMemoryClass(type);
+
+    /// <summary>Whether a value does not fit in registers or has fields that are not aligned.</summary>
+    private static bool IsMemoryClass(AvaType type) => type.Size > 16 || !IsAligned(type, 0);
+
+    private static bool IsAligned(AvaType type, int offset) => type is AggregateType aggregate
+        ? aggregate.Fields.All(field => IsAligned(field.Type, offset + field.Offset))
+        : offset % type.Alignment == 0;
 
     public static int EightbyteCount(AvaType type) => type.Leaves.Count == 0 ? 0 : (type.Size + 7) / 8;
 
@@ -37,7 +44,7 @@ internal static class CallingConvention
         foreach (var type in types)
         {
             var count = EightbyteCount(type);
-            if (type.Size <= 16 && nextRegister + count <= ArgumentRegisters.Count)
+            if (!IsMemoryClass(type) && nextRegister + count <= ArgumentRegisters.Count)
             {
                 locations.Add(new ArgumentLocation(ArgumentRegisters.Skip(nextRegister).Take(count).ToArray(), null));
                 nextRegister += count;

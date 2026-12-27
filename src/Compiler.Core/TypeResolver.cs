@@ -58,6 +58,7 @@ internal sealed class TypeResolver
         foreach (var definition in Definitions)
         {
             Sendability.CheckDeclaration(definition);
+            CheckLayout(definition);
             foreach (var (syntax, field) in definition.Syntax.Fields.Where(field => field.IsStatic).Zip(definition.StaticFields))
             {
                 if (!syntax.IsReadonly)
@@ -268,7 +269,40 @@ internal sealed class TypeResolver
             if (!names.Add(field.Name))
                 throw new CompilationException($"Field '{field.Name}' is already declared.", field.Position);
             (field.IsStatic ? definition.StaticFields : definition.Fields)
-                .Add(new FieldDeclaration(field.Name, Resolve(field.Type, scope), field.Access, field.IsReadonly, definition));
+                .Add(new FieldDeclaration(field.Name, Resolve(field.Type, scope), field.Access, field.IsReadonly, definition) { Offset = field.Offset });
+        }
+    }
+
+    /// <summary>Checks what [Pack] and [Offset] do to a type.</summary>
+    private static void CheckLayout(TypeDefinition definition)
+    {
+        var syntax = definition.Syntax;
+        var fields = syntax.Fields.Where(field => !field.IsStatic).ToArray();
+        if (syntax.Fields.FirstOrDefault(field => field.Offset is not null && (field.IsStatic || syntax.Kind != DeclarationKind.Struct)) is { } misplaced)
+            throw new CompilationException("[Offset] is only for the fields of a struct that are not static.", misplaced.Position);
+        var hasOffsets = fields.Any(field => field.Offset is not null);
+        if (!hasOffsets && syntax.Pack is null)
+            return;
+        if (definition.Parameters.Count != 0)
+            throw new CompilationException("A generic struct cannot have [Pack] or [Offset].", syntax.Position);
+        foreach (var (field, declaration) in fields.Zip(definition.Fields))
+        {
+            var description = $"Field '{declaration.Description}'";
+            if (declaration.Type.Leaves.Any(leaf => leaf.Type == ScalarType.Reference))
+            {
+                throw new CompilationException(
+                    $"{description} contains a reference, which a struct with [Pack] or [Offset] cannot have.", field.Position);
+            }
+            if (!hasOffsets)
+                continue;
+            if (field.Offset is not { } offset)
+                throw new CompilationException($"{description} needs an [Offset], because another field has one.", field.Position);
+            var alignment = Math.Min(declaration.Type.Alignment, syntax.Pack ?? int.MaxValue);
+            if (offset % alignment != 0)
+            {
+                throw new CompilationException(
+                    $"The offset of a '{declaration.Type}' must be a multiple of {alignment}. Add [Pack(1)] to the struct to allow any.", field.Position);
+            }
         }
     }
 

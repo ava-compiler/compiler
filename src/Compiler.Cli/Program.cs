@@ -19,11 +19,24 @@ public static class Program
 
         string? sourcePath = null;
         string? outputPath = null;
+        var linkInputs = new List<string>();
         for (var index = 1; index < args.Length; index++)
         {
             if (args[index] == "-o" && index + 1 < args.Length && outputPath is null)
             {
                 outputPath = args[++index];
+            }
+            else if (args[index] is "-l" or "-L" && index + 1 < args.Length)
+            {
+                linkInputs.Add(args[index] + args[++index]);
+            }
+            else if (args[index].Length > 2 && args[index][..2] is "-l" or "-L")
+            {
+                linkInputs.Add(args[index]);
+            }
+            else if (!args[index].StartsWith('-') && Path.GetExtension(args[index]) is ".o" or ".a")
+            {
+                linkInputs.Add(Path.GetFullPath(args[index]));
             }
             else if (sourcePath is null && !args[index].StartsWith("-", StringComparison.Ordinal))
             {
@@ -79,7 +92,7 @@ public static class Program
                 return 1;
             }
 
-            if (await RunTool("cc", ["-pthread", objectPath, RuntimePath, "-o", outputPath]) != 0)
+            if (await RunTool("cc", ["-pthread", objectPath, .. linkInputs, RuntimePath, "-o", outputPath]) != 0)
                 return 1;
 
             Console.WriteLine(outputPath);
@@ -137,5 +150,6 @@ public static class Program
         return (line, column);
     }
 
-    private static void PrintUsage() => Console.Error.WriteLine("usage: ava build <source.ava> [-o <output>]");
+    private static void PrintUsage() => Console.Error.WriteLine(
+        "usage: ava build <source.ava> [-o <output>] [<file.o> | <file.a> | -l <library> | -L <directory>]...");
 }

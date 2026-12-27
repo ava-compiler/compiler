@@ -187,6 +187,16 @@ internal sealed record HirRuntimeCall(
     IReadOnlyList<HirExpression> Arguments,
     AvaType ReturnType) : HirExpression(ReturnType);
 
+/// <summary>Calls a C function that is not part of the runtime. It may call back into Ava, and so may collect garbage.</summary>
+internal sealed record HirForeignCall(
+    string Symbol,
+    bool IsBlocking,
+    IReadOnlyList<HirExpression> Arguments,
+    AvaType ReturnType) : HirExpression(ReturnType);
+
+/// <summary>The address of a static function in the form that C can call.</summary>
+internal sealed record HirCallback(FunctionSymbol Function) : HirExpression(ForeignFunctions.AddressType);
+
 /// <summary>
 /// Calls the method that the class of the receiver, which is the first argument, has for an interface
 /// or virtual method. Instantiation makes the call direct if the receiver turns out to be a struct.
