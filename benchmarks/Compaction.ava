@@ -1,0 +1,30 @@
+// A large old generation whose objects are replaced at random, which fragments it and
+// exercises the write barrier, card scanning, and compaction.
+class Entry(int key, int size)
+{
+    public int Key = key;
+    public int[] Data = new int[size];
+}
+
+class Program
+{
+    static int Main()
+    {
+        var table = new Entry?[1000000];
+        var random = 1L;
+        var i = 0;
+        while (i < 10000000)
+        {
+            random = random * 48271L % 2147483647L;
+            var slot = (int)(random % 1000000L);
+            var old = table[slot];
+            if (old != null && old.Key != slot)
+            {
+                return 1;
+            }
+            table[slot] = new Entry(slot, (int)(random % 30L));
+            i = i + 1;
+        }
+        return 0;
+    }
+}

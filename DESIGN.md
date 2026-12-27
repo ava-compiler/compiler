@@ -1,0 +1,365 @@
+# Ava — Language Design
+
+> **Status:** Draft 0.23 — high-level design, project identity, and cross-cutting semantics settled (98 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Project:** Ava
+> **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
+> **Last updated:** 2026-12-27
+> **Decision owner:** The project owner. A choice becomes a decision only after the owner explicitly approves it.
+
+## 1. Purpose
+
+This document is the single source of truth for the language and compiler design. It records approved decisions, open topics, and the order in which remaining choices will be made.
+
+Proposals are recommendations only. Nothing marked open or proposed is a commitment.
+
+## 2. Guiding goals
+
+- **Simple to use.** One coherent language for normal work; low-level complexity is opt-in and clearly contained.
+- **Very fast.** Both runtime performance and compile speed matter, with runtime performance first.
+- **Built for systems and games.** Native code, predictable performance, and direct control where needed.
+- **Familiar to C# developers.** C#-style syntax and concepts, independently evaluated rather than preserved for compatibility.
+- **Safe by default.** Null dereferences, use-after-free, data races, and out-of-bounds access are excluded from safe code; `unsafe` is the explicit boundary for manual control.
+
+## 3. Accepted decisions
+
+| ID | Area | Decision | Date |
+|----|------|----------|------|
+| D1 | Performance priority | **Both runtime and compile speed, runtime first.** | 2026-12-27 |
+| D2 | Primary domain | **Systems and games.** | 2026-12-27 |
+| D3 | Bootstrap implementation | First compiler written in **C#**. | 2026-12-27 |
+| D4 | Code generation | **Custom backend**: own lowering, optimization, and machine-code generation. No LLVM, QBE, or Cranelift. | 2026-12-27 |
+| D5 | C# relationship | **C#-style syntax and familiar concepts, independently designed.** C# source compatibility is not a goal. | 2026-12-27 |
+| D6 | Memory management | **Hybrid:** tracing GC for ordinary objects plus explicit control for performance-critical code. | 2026-12-27 |
+| D7 | Explicit memory control | **Safe managed layer + `unsafe` boundary + scoped arenas.** `unsafe` unlocks raw pointers, manual allocation/free, arenas, and FFI. | 2026-12-27 |
+| D8 | Generics | **Hybrid compilation:** specialize for value-type arguments; share code across reference-type arguments. | 2026-12-27 |
+| D9 | Error handling | **Panics + `Result<T, E>`**, with `?`-style propagation; panics for bugs; no exceptions. | 2026-12-27 |
+| D10 | Reference nullability | **Non-nullable by default**; `T?` with flow-sensitive checking; safe code cannot dereference null. | 2026-12-27 |
+| D11 | First target platform | **Linux x86-64 first**, then Windows x86-64, then other OS/architecture pairs. | 2026-12-27 |
+| D12 | Backend delivery pipeline | Backend **emits assembly text** and invokes the **system assembler and linker**. | 2026-12-27 |
+| D13 | Execution model | **AOT first; runtime codegen later.** Backend kept reusable for a future JIT/hot-reload tool. | 2026-12-27 |
+| D14 | Concurrency model | **OS threads + `async`/`await` + structured tasks**; I/O scheduler; task groups, channels, and synchronization in the standard library. | 2026-12-27 |
+| D15 | Runtime implementation | **Minimal C/assembly bootstrap runtime**, migrated to the new language as the compiler matures. | 2026-12-27 |
+| D16 | Linux runtime dependency | **Dynamic system libc.** | 2026-12-27 |
+| D17 | Type and object foundation | **C#-style nominal:** `class` (GC reference, single inheritance), `struct` (value), `interface`, `enum`; no multiple class inheritance. | 2026-12-27 |
+| D18 | Data-race rule | **Safe code cannot cause data races.** Unsynchronized sharing is confined to `unsafe`. | 2026-12-27 |
+| D19 | GC target | **Precise generational moving GC**, compacting, high allocation throughput, low pauses; stack maps, safepoints, write barriers, and pinning/handles for `unsafe`/FFI. | 2026-12-27 |
+| D20 | Code organization | **Namespaces + project/workspace files + package manager from v1**, including dependency resolution and versioning. | 2026-12-27 |
+| D21 | Syntax character | **Curated modern C#**; individual features approved via D27. | 2026-12-27 |
+| D22 | Race-freedom mechanism | **Thread-safety capabilities + capture checks**; shared mutation uses locks, atomics, channels, or `unsafe`. No ownership system. | 2026-12-27 |
+| D23 | Mutability defaults | **Mutable by default + explicit readonly.** `readonly` fields/locals, `const`, and class/struct-level `readonly` for deeply immutable values. | 2026-12-27 |
+| D24 | Toolchain/ABI contract | **System V AMD64 ABI + GNU `as` + `cc` linker driver.** Build-time requirements: binutils and a C compiler driver. | 2026-12-27 |
+| D25 | Standard library scope | **Lean systems/games core:** core types, OS access, concurrency, TCP/UDP, basic encoding, testing. No GUI, audio, graphics, HTTP framework, or database layer. | 2026-12-27 |
+| D26 | First working milestone | **Thin native vertical slice** with test and benchmark harnesses; no GC, generics, or async yet. | 2026-12-27 |
+| D27 | Initial syntax features | **Included:** `var`, properties, expression-bodied members, pattern matching, tuples/destructuring, lambdas/closures, attributes. **Deferred:** operator overloading, string interpolation/null operators, method overloading, records/`with`, extension methods, top-level statements, iterators/`yield`, default interface methods. | 2026-12-27 |
+| D28 | Panic behavior | **Abort immediately.** No stack unwinding, destructors, or cleanup handlers run; the OS reclaims process resources. | 2026-12-27 |
+| D29 | Self-hosting path | **Design for self-hosting; rewrite after stabilization.** Self-hosting is a goal, not a v1 requirement. | 2026-12-27 |
+| D30 | Package distribution | **Federated/decentralized packages** identified by URLs/namespaces and fetched from publishers; no central registry authority. | 2026-12-27 |
+| D31 | Assembly syntax | **Intel syntax** for GNU `as` under `.intel_syntax noprefix`. | 2026-12-27 |
+| D32 | Function values | **Built-in function types** (e.g., `(int, int) -> int`); lambdas target them. No named delegates or events initially. | 2026-12-27 |
+| D33 | Inheritance and dispatch | **C#-style defaults:** classes inheritable unless `sealed`; methods non-virtual by default; `virtual`, `abstract`, `override` opt in. | 2026-12-27 |
+| D34 | Constructors | **Primary constructors and constructor overloading included.** | 2026-12-27 |
+| D35 | Generic constraints | **Interface constraints** in v1, plus the built-in requirements introduced by D70; class/struct/`new()` constraints deferred. | 2026-12-27 |
+| D36 | Default visibility | **C#-style defaults:** members `private`; top-level types internal to their package (D81); explicit `private`, `protected`, `internal`, `public`. | 2026-12-27 |
+| D37 | Pattern forms | **Included:** type tests + binding, constant/literal, null/non-null, property, positional/tuple, relational patterns, `when` guards. **Deferred:** logical (`and`/`or`/`not`) and list/slice patterns. | 2026-12-27 |
+| D38 | Property forms | **Auto-properties + full accessors.** No `init`, object initializers, `required`, or indexers in v1. | 2026-12-27 |
+| D39 | Closure capture | **By reference to hoisted variables (C#-style)**; per-iteration loop capture; mutable captures follow capability rules. | 2026-12-27 |
+| D40 | Entry point | **Unique static `Main` method in a class**, no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, or the async forms introduced by D72. | 2026-12-27 |
+| D41 | IR strategy | **Layered SSA IR:** typed HIR → SSA mid-level IR → machine IR. Initial optimizations: constant folding, copy propagation, DCE, simple inlining. | 2026-12-27 |
+| D42 | `?` propagation | **Same-type propagation for `Result` and `Option`.** No implicit error conversion. | 2026-12-27 |
+| D43 | Constructor rules | **Initializer-scoped primary parameters + chaining.** Secondary constructors eventually delegate via `: this(...)`; definite assignment required. | 2026-12-27 |
+| D44 | Bounds checks | **Always checked in safe code**; optimizer removes provably redundant checks; unchecked access requires `unsafe`. | 2026-12-27 |
+| D45 | Capability derivation | **Auto-derived capabilities + trusted opt-in wrappers.** | 2026-12-27 |
+| D46 | Cancellation | **Cooperative cancellation + structured task groups.** Groups cancel siblings on explicit group cancellation, not on an ordinary `Err`; detailed propagation is defined by D72. | 2026-12-27 |
+| D47 | Resource cleanup | **Explicit cleanup + lexical `using` blocks only.** No destructors or finalizers; panics abort without cleanup. | 2026-12-27 |
+| D48 | Memory layout | **Deterministic C-like struct layout** (declaration order, natural alignment/padding); **classes are opaque**; attributes allow explicit interop packing/overlap in `unsafe`. | 2026-12-27 |
+| D49 | Package identity/trust | **Git repositories with version tags.** Package identity is canonicalized and extended for repository subpaths by D77; versions are tags or commits; lockfile pins commit and tree hash. | 2026-12-27 |
+| D50 | Async execution | **`Task`/`Task<T>` (no `async void`) + multi-threaded work-stealing scheduler + epoll-based I/O reactor.** | 2026-12-27 |
+| D51 | Compiler codebase | **Layered .NET solution** (`Compiler.Core`, `Compiler.Cli`, runtime, stdlib, tests). | 2026-12-27 |
+| D52 | Manifest format | **JSON-family manifests** (resolved by D57). | 2026-12-27 |
+| D53 | Version resolution | **SemVer-style versions + ranges; lockfile pins exact tag, commit, and tree hash.** | 2026-12-27 |
+| D54 | Default equality | **C#-style defaults:** primitives/enums/strings by value; classes by reference identity; structs/tuples field-wise structural equality; no user-defined `==` in v1. | 2026-12-27 |
+| D55 | Function-type variance | **Invariant in v1**; lambdas use target typing; variance can be added later. | 2026-12-27 |
+| D56 | Attribute scope | **Built-in attributes only in v1** (FFI, layout, tests); user-defined attributes and runtime reflection deferred. | 2026-12-27 |
+| D57 | JSON policy | **JSONC manifests** (comments and trailing commas allowed); **strict JSON lockfiles**. | 2026-12-27 |
+| D58 | CLI shape | **One integrated CLI** (`ava`, per D66) with subcommands for project creation, build, run, test, bench, dependency add/remove, restore, and clean. Understands manifests/workspaces, fetches git dependencies, writes the lockfile, and invokes the compiler/linker. Formatting/docs generators come later. | 2026-12-27 |
+| D59 | Async start/context | **Start eagerly, no captured synchronization context.** Calling an async function runs synchronously until the first incomplete `await`, then returns a `Task`; continuations resume on the scheduler pool, never implicitly on the caller's thread. | 2026-12-27 |
+| D60 | GC handles and pinning | **Opaque GC handles + lexically scoped pinning.** Managed references in unmanaged memory must be explicit handles updated by the moving GC. A scoped pin (`fixed`/pin block) yields a raw pointer valid only in that `unsafe` scope; unpinned managed references cannot escape into unmanaged memory. | 2026-12-27 |
+| D61 | Arena API | **Explicit `Arena` library type used from `unsafe`.** Create/reset/dispose, raw-pointer allocation, bulk free, no individual free; typed helpers may live in libraries; no special syntax or implicit allocator. | 2026-12-27 |
+| D62 | Internal calling convention | **System V AMD64 for all generated functions in v1**, including non-exported ones. Custom internal conventions may be benchmarked later. | 2026-12-27 |
+| D63 | Integer overflow | **Trap on overflow in safe code.** Safe integer arithmetic panics on overflow; optimizer removes checks when it can prove no overflow. Explicit wrapping helpers or `unsafe` unchecked operations are used where wrap-around is intended. | 2026-12-27 |
+| D64 | `Result`-returning `Main` | **Allow `static Result<(), E> Main()`.** `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1. `E` must implement a standard error-formatting interface. | 2026-12-27 |
+| D65 | Standard-library packaging | **Bundled with the toolchain as ordinary packages automatically available to projects.** Only a small core (primitives, `Option`, `Result`, basic interfaces) is auto-imported into every file; other namespaces require `using`. `internal` means visible only within the same package (D81). Stdlib version tracks the toolchain. | 2026-12-27 |
+| D66 | Project name | **Ava**. The CLI and package name are `ava`; source files use the `.ava` extension. Supersedes the earlier working names Yare and Bix. | 2026-12-27 |
+| D67 | License | **Apache License 2.0** (`Apache-2.0`), a permissive OSI-approved license with an explicit patent grant. Copyright 2026 The Ava Project Authors; full text in `LICENSE`. | 2026-12-27 |
+| D68 | Task-boundary capabilities | **Two built-in capabilities: `Local` and `Sendable`.** Mutable object graphs are `Local` by default. Only value-safe data, deeply immutable object graphs, trusted synchronized objects, and closures with `Sendable` environments may cross task boundaries. Exclusive mutable-graph transfer is deferred; this is not an ownership system. | 2026-12-27 |
+| D69 | Deep immutability | Type-level `readonly` means **deep immutability**; `readonly` fields and locals remain shallow. Safe mutable statics and uncontrolled interior mutability are prohibited. Atomics, locks, and other interior mutation live in trusted synchronized wrappers. Constructors must not expose incompletely initialized deeply immutable objects. | 2026-12-27 |
+| D70 | Generic requirements and `?` | Built-in **`sendable` and `equatable` requirements** supplement interface constraints (amending D35). `T?` is reference-only and is not available for an unconstrained `T`; `Option<T>` works for all `T`. `default(T)` is excluded from v1. `Result<T, E>?` propagates `Err` into `Result<U, E>`; `Option<T>?` propagates `None` into `Option<U>`; no cross-conversion. | 2026-12-27 |
+| D71 | Cleanup control flow | `using` cleanup runs on normal exit, `return`, `break`, `continue`, `?` propagation, and cooperative cancellation, including across `await`. Cancellation uses explicit control-flow lowering, not exceptions. Panic still aborts immediately without cleanup. | 2026-12-27 |
+| D72 | Structured task lifetime | Every task belongs to a task group; the root group is provided by the runtime. Groups wait for all children, including ignored tasks. No detached or fire-and-forget tasks in safe v1. Awaiting a canceled task cancels the awaiting task after cleanup; explicit outcome APIs permit observation. `Err` is an ordinary value and does not cancel siblings. Async `Main` forms are added (amending D40/D46). | 2026-12-27 |
+| D73 | Generic representation | Shared reference code uses uniform managed references plus minimal runtime type descriptors where required. Generic statics are per closed instantiation. Constrained interface calls on value types are direct and unboxed; explicit value-to-interface conversion boxes into a GC object. Type metadata for patterns, arrays, equality, and GC is not public reflection. | 2026-12-27 |
+| D74 | Null-flow and array rules | Null narrowing applies to stable locals and readonly fields, not arbitrary properties or mutable fields. Constructors must prevent observation of incompletely initialized non-nullable state. Length-only array allocation requires a valid language-defined zero value; all other arrays require an element value or per-index initializer. | 2026-12-27 |
+| D75 | GC and backend contract | v1 uses a **precise, generational, compacting, stop-the-world GC**; concurrent collection is not required. GC-capable IR/backend stages must supply stack/register maps, safepoints, barriers, and tracked managed interior references. Raw interior pointers require pinning. Publish allocation/pause benchmarks; no hard-real-time guarantee. | 2026-12-27 |
+| D76 | Blocking operations | Blocking FFI and OS operations must be declared with a built-in blocking attribute and use runtime thread-state transitions. The scheduler offloads declared blocking work so it cannot starve worker threads. | 2026-12-27 |
+| D77 | Canonical package identity | A package ID is a **canonical Git URL plus an optional repository-relative package path** (amending D49). URL normalization preserves case-sensitive paths. Redirects are fetch locations, not identity changes. One repository may contain multiple packages. | 2026-12-27 |
+| D78 | Dependency resolution | v1 permits **one resolved version per package ID** in a dependency graph; incompatible requirements are errors. Resolution is deterministic for a given repository state, uses SemVer 2.0 precedence, excludes prereleases unless requested, and locks commit/tree content. Locked offline builds succeed only from verified cache content. Type identity includes package ID and version. | 2026-12-27 |
+| D79 | Numeric failure behavior | Safe remainder by zero, `MIN / -1`, invalid shift counts, and overflowing checked conversions panic. Integer division by zero is defined separately by D87. Explicit truncating/wrapping operations remain available. Allocation failure panics/aborts with a runtime diagnostic; unrecoverable stack overflow aborts. | 2026-12-27 |
+| D80 | Equality and hashing | Float equality is IEEE-style; `+0 == -0` and hashes for both match. Arrays and interface values use reference identity; slices and function values have no default `==`. Nullable/`Option`/`Result` equality is structural when their contents are equatable. Hashing follows the same fields as structural equality; mutable hash keys are documented as hazardous. | 2026-12-27 |
+| D81 | Visibility unit | **`internal` means the current package, never the whole workspace.** In v1, one project builds one package. | 2026-12-27 |
+| D82 | FFI failure boundary | No exception or panic unwinding crosses FFI. An Ava panic during a foreign callback aborts the process; foreign exceptions must not enter Ava frames. | 2026-12-27 |
+| D83 | Debug information | Emit **DWARF line tables and source locations early**, before advanced optimization. Full variable/debug-type information can follow. | 2026-12-27 |
+| D84 | Panic-isolated tests | `ava test` runs tests in subprocess isolation by default so an aborting test is reported without killing the runner or unrelated tests. | 2026-12-27 |
+| D85 | Scope and delivery | **The deliberately large v1 feature set remains unchanged.** Implementation is staged from the native slice through GC, generics, capabilities/concurrency, and tooling. Each stage adds conformance tests and runtime/compile-time benchmarks; implementation speed does not waive semantic or safety validation. | 2026-12-27 |
+| D86 | Unit and never types | **`()` is the unit value and type**, used by `void`-like and task APIs at the language/core-library boundary. **`Never` is the bottom type** of diverging expressions such as panic and infinite loops; it is subtype-compatible with every type and has no values. Surface aliases such as `void` and `!` remain a syntax-specification topic. | 2026-12-27 |
+| D87 | Integer division by zero | **Integer `/` with a zero divisor evaluates to `0` for every numerator.** Evaluation continues normally; no panic or other control transfer occurs. Remainder by zero still panics under D79, and `MIN / -1` still overflows when the divisor is nonzero. | 2026-12-27 |
+| D88 | `long` and numeric conversion | **`long` is a signed 64-bit integer** with `L`/`l` literal suffixes. `int` widens implicitly to `long`; `long` narrows to `int` only through an explicit checked C#-style cast such as `(int)value`. Mixed `int`/`long` arithmetic and comparisons promote to `long`. Checked overflow uses the result type, and D87 applies to both widths. Expanded to the remaining integer types by D90; floating-point rules remain open. | 2026-12-27 |
+| D89 | Panic expression | **`panic()` is a built-in, argument-less expression of type `Never`.** It aborts immediately under D28, is valid as an expression statement or in any expected-value context through bottom-type compatibility, and makes its continuation unreachable. Lazy short-circuit semantics are preserved when a panic expression is not evaluated. Custom messages and additional panic APIs remain open. | 2026-12-27 |
+| D90 | Integer type family | **Include `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, and `ulong`.** `U`, `L`, `UL`, and `LU` suffixes are case-insensitive. Use C#-style implicit widening and numeric promotion, plus direct `int` literal conversion when the value fits. Every differing numeric pair may be explicitly cast with checked range validation. Small operands promote to `int`; `uint` negation promotes to `long`; `ulong` negation is invalid. Unsigned operations use unsigned comparisons/division and carry-based overflow traps. | 2026-12-27 |
+| D91 | Array creation syntax | **`new T[n]`** zero-fills and requires a zero value (D74); **`new T[n](value)`** evaluates the value once and copies it into every element; **`new T[] { a, b }`** lists the elements. A per-index initializer awaits lambdas. | 2026-12-27 |
+| D92 | Slice syntax | **`Slice<T>`** is the slice type. `a[start..end]` creates one from an array or slice, and either bound may be omitted. | 2026-12-27 |
+| D93 | Hashing surface | **`value.GetHashCode()`** returns an `int` for any type with default equality, following D54 and D80. | 2026-12-27 |
+| D94 | Struct field visibility | Struct fields follow D36: **private unless marked `public` or `internal`**. | 2026-12-27 |
+| D95 | Null checks on fields | Confirms D74: checking a **mutable field does not narrow it**; copy it to a local first. Locals and `readonly` fields narrow directly. | 2026-12-27 |
+| D96 | Primary parameter scope | Confirms D43: primary constructor parameters are visible **only in field initializers**, not in methods. | 2026-12-27 |
+| D97 | Constructor overload resolution | **An exact type match wins, then the narrower parameter type.** A call that is still ambiguous is an error. | 2026-12-27 |
+| D98 | Constructor visibility | Declared constructors follow D36: **private unless marked `public` or `internal`**. Primary and implicit constructors are public. | 2026-12-27 |
+
+### 3.1 Accepted outline by area
+
+**Project identity (D66, D67).**
+
+- The language and project are named **Ava**. The command-line tool is `ava`, and source files use `.ava`.
+- Ava is released under the **Apache License 2.0**. The full license text is in `LICENSE` at the repository root; the copyright holder is “The Ava Project Authors.”
+
+**Memory, GC, and low-level control (D6, D7, D19, D23, D44, D47, D48, D60, D61, D63, D69, D71, D75, D79, D82, D87).**
+
+- Safe code uses GC-managed references, value types, and slices. `unsafe` provides raw pointers, manual allocation/free, arenas, and FFI.
+- GC target: precise, generational, moving, compacting, high allocation throughput, low pauses; the initial collector is stop-the-world. Stack maps, safepoints, write barriers, and handles/pinning are backend/runtime requirements.
+- Managed references cross into unmanaged memory only as opaque GC handles. Lexically scoped pinning yields raw pointers valid only inside the `unsafe` pin scope.
+- `Arena` is an explicit standard-library type used from `unsafe`: create/reset/dispose, raw-pointer allocation, bulk free, no individual free, no special syntax.
+- Mutable by default, with shallow `readonly` fields/locals, `const`, and class/struct-level `readonly` for verified deep immutability.
+- Safe indexing is always bounds-checked; optimization elides provable checks; unchecked access requires `unsafe`.
+- Safe integer arithmetic and checked conversions trap on overflow; division/remainder/shift edge cases follow D79 and D87. Explicit helpers express wrapping, truncation, or saturation.
+- Cleanup is explicit: no destructors or finalizers; `using` guarantees cleanup on normal and cooperative-cancellation exits, but never after an aborting panic.
+- Struct layout is deterministic C-like (declaration order, natural alignment/padding); class layout is opaque; attributes allow explicit interop layout in `unsafe`.
+- Still open: numeric GC release budgets, handle/arena API surface, detailed `unsafe` verification rules, concrete `using` and interop syntax.
+
+**Errors, nullability, and entry point (D9, D10, D28, D40, D42, D64, D70, D72, D74, D89).**
+
+- Recoverable errors are `Result<T, E>`; bugs panic; no exceptions. `?` unwraps a same-error `Result` or `Option` and returns the failure case early; no implicit error conversion.
+- Reference types are non-nullable unless `T?`, with stable-value flow-sensitive checking and constructor definite-assignment rules. `Option<T>` is the generic/value-type optional representation.
+- A panic aborts immediately; no unwinding, recovery, or cleanup. The built-in `panic()` expression has type `Never`, is bottom-compatible with every expected type, and preserves lazy evaluation (D89).
+- Entry point is a unique static `Main` in a class, with no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, `Task`, `Task<int>`, or `Task<Result<(), E>>`. `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1; `E` implements a standard error-formatting interface.
+- Still open: exact error-formatting interface, panic/cancellation message and exit-code details, and concrete async-entry syntax.
+
+**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98).**
+
+- Classes (GC references, single inheritance), structs (values), interfaces, and enums; no multiple class inheritance.
+- Generic code is specialized for value-type arguments; reference-type arguments share code with minimal type descriptors. Interface constraints are supplemented by built-in `sendable` and `equatable` requirements.
+- Functions are first-class via built-in invariant function types (e.g., `(int, int) -> int`); lambdas target them; no named delegates or events initially. Closures capture by reference to hoisted variables; loop variables are captured per iteration.
+- Classes inheritable unless `sealed`; methods non-virtual by default; `virtual`/`abstract`/`override` opt in.
+- Primary constructors use initializer-scoped parameters; secondary constructors chain via `: this(...)`; constructor overloading allowed; definite assignment and safe initialization required.
+- Visibility defaults: members private; top-level types package-internal. `internal` never implicitly spans a workspace.
+- Syntax includes `var`, properties (auto + full accessors), expression-bodied members, selected pattern forms, tuples/destructuring, lambdas/closures, and built-in attributes only. No string interpolation or null operators (`?.`, `??`) in v1; no operator or method overloading. `using` blocks are included for cleanup.
+- Default equality: primitives/enums/strings by value, classes/arrays/interfaces by reference, eligible structs/tuples field-wise; slices/functions have no default `==`; no user-defined `==` in v1. Hashing follows equality.
+- `()` is the unit type/value. `Never` is the value-less bottom type assigned to panic and other diverging expressions, allowing them in any expression context.
+- Integer types are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, and `ulong`. Widening is implicit, direct `int` literals convert when representable, explicit casts check range, and arithmetic follows D90 promotion/signedness rules.
+- Still open: floating-point types/conversions, generic-requirement and unit/never surface syntax, `using` syntax, built-in attribute list, and layout attribute syntax.
+
+**Platform, backend, and compiler (D4, D11–D13, D24, D31, D41, D51, D62, D75, D83).**
+
+- Linux x86-64 first; all generated functions follow the System V AMD64 ABI.
+- Backend emits Intel-syntax assembly for GNU `as`; `cc` (gcc or clang) links libc and startup files.
+- AOT only initially; backend reusable for future JIT/hot reload.
+- Compiler: typed HIR → SSA mid-level IR → machine IR, with constant folding, copy propagation, DCE, and simple inlining first. GC reference classification and safepoint metadata are designed before GC activation.
+- C# codebase: layered solution (`Compiler.Core`, `Compiler.Cli`, runtime sources, stdlib sources, test projects). Early native output includes DWARF line/source information.
+- Still open: full variable/type debug information, further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
+
+**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82).**
+
+- OS threads plus `async`/`await`; async functions start eagerly and run synchronously until the first incomplete `await`, then return `Task`/`Task<T>`; continuations run on a work-stealing thread pool; Linux I/O uses epoll. No `async void`, no captured synchronization context.
+- Safe code is data-race-free via `Local`/`Sendable` derivation, deep immutability, and trusted synchronized wrappers. Mutable graphs have no exclusive transfer in v1; `unsafe` may implement trusted wrappers.
+- Every task is group-owned and awaited by its group on scope exit. Cancellation is cooperative and explicit; ordinary `Err` values do not cancel siblings. No detached safe tasks.
+- Declared blocking FFI/OS work uses runtime transitions and scheduler offload. No language-level unwinding crosses FFI.
+- Bootstrap runtime is minimal C/assembly linked dynamically against libc; components migrate later.
+- Still open: concrete awaitable/outcome/cancellation-token/task-group APIs, state-machine layout, trusted-wrapper audit process, runtime/stdlib boundary, scheduler tuning, and marshaling API.
+
+**Code organization, packaging, and standard library (D20, D25, D30, D49, D52–D53, D57–D58, D65, D77, D78, D81, D84).**
+
+- Namespaces, project/workspace files, package manager, dependency resolution, and versioning in v1. Manifests are JSONC; lockfiles are strict JSON.
+- One integrated CLI (`ava`) handles project creation, build, run, test, bench, add/remove dependencies, restore, and clean. Tests use subprocess isolation by default.
+- Package IDs are canonical Git URLs plus optional package subpaths. SemVer resolution is deterministic, permits one version per package ID, and locks exact tag/commit/tree content; offline builds require verified cached content.
+- Standard library is bundled with the toolchain as ordinary packages automatically available to projects. A small core prelude is auto-imported; other namespaces require `using`. `internal` means visible only within the same package. Stdlib version tracks the toolchain.
+- v1 standard library is a lean systems/games core; no GUI, audio, graphics, HTTP framework, or database layer.
+- Still open: exact CLI flags, manifest/lockfile schemas, workspace/package directory layout, physical cache layout, and stdlib package list.
+
+**Process (D26, D29, D85).**
+
+- First working milestone is a thin native vertical slice with test and benchmark harnesses, before GC, generics, or async.
+- The full v1 scope is retained, but implementation is staged so each semantic layer receives conformance and safety tests before dependent features are added.
+- C# compiler is designed so it can later be rewritten in the new language after stabilization.
+
+### 3.2 Cross-cutting semantic rules (D68–D90)
+
+**Capabilities, sharing, and immutability (D68, D69).**
+
+- `Local` is the default capability for mutable object graphs. A `Local` value cannot be captured by a spawned task or safe thread wrapper, sent through a channel, returned as a task result across threads, or stored in a `Sendable` closure.
+- `Sendable` is derived recursively for primitives, enums, strings, tuples, and value types whose fields are all `Sendable`. Copying such a value across a task boundary cannot share mutable state.
+- Deeply immutable class graphs and trusted synchronized objects are `Sendable`. Task handles, channels, locks, and atomic types are standard-library trusted synchronized types.
+- Mutable arrays and slices remain `Local` unless enclosed in a deeply immutable or synchronized wrapper. Function values are `Sendable` only when their captured environment is `Sendable`; a by-reference mutable capture normally prevents this.
+- v1 has no exclusive transfer of a mutable object graph. Retaining an alias and sending the same graph to another task is rejected rather than interpreted as a move.
+- Task APIs and generic code that cross a thread boundary require the built-in `sendable` requirement. This is a compiler-derived predicate, not a user-implemented marker interface.
+- Async arguments and an async receiver must be `Sendable` whenever they can be observed after suspension. Private mutable locals wholly confined to one serialized async state machine may remain `Local`; they become subject to boundary checks if passed to children or otherwise shared.
+- Type-level `readonly` recursively requires immutable fields and base types. A `readonly` field or local only prevents reassignment of that field or local; it does not freeze the referenced graph.
+- Safe statics must be compile-time constants, readonly value-safe `Sendable` values, deeply immutable objects, or trusted synchronized objects. Interior mutation is exposed only through synchronized/atomic wrappers whose implementations may use `unsafe`.
+- A constructor may not leak `this` or make a virtual/abstract call while doing so could expose unassigned non-nullable state or an incompletely established deeply immutable graph. Direct field reads participate in definite-assignment analysis.
+
+**Generics, optionality, and equality requirements (D70, D73, D74).**
+
+- All `T` support passing, returning, assignment from the same `T`, and storage in generic fields/containers. Generic `==` and hashing require `equatable`; task-boundary operations require `sendable`; interface operations require the corresponding interface constraint.
+- `T?` is a reference-nullability annotation, not an alternative spelling for `Option<T>`. It is legal only where `T` is known to be a reference type. There is no unconstrained-generic `default(T)` in v1.
+- Applying `?` to `Result<T, E>` in a function returning `Result<U, E>` returns that `Err` unchanged on failure and unwraps `T` on success. `Option<T>?` behaves analogously for `Option<U>`. Success types may differ; failure types may not.
+- Shared reference-type generic code receives only the minimal descriptors needed for permitted casts/patterns, interface dispatch, array operations, equality, and GC layout. These descriptors do not imply a public reflection API.
+- Generic static storage is distinct for every closed instantiation, including reference-type instantiations whose executable code is shared.
+- A constrained generic interface call on a value receiver is direct and unboxed. Explicitly converting a value to an interface creates a GC-managed box.
+- Null-state narrowing follows stable locals that have not been assigned since the check and are not mutably captured, plus readonly fields after construction. Mutable fields, mutable captures, and arbitrary properties are not narrowed across uses.
+- Zero-filled length-only array creation is available only when zero is a valid value of the element type. In particular, a non-nullable reference or a struct containing one has no implicit zero value. Other arrays require an initial value copied to every element or a per-index initializer; reference elements must not accidentally alias unless the same initial reference is explicitly requested.
+
+**Tasks, cancellation, and cleanup (D71, D72, D76).**
+
+- The runtime creates a root task group for `Main`. Direct async calls and explicit group spawns create children of the current group; task-group context follows async execution but is not a synchronization context and never implies thread affinity.
+- Leaving a group waits for all descendants, even if their task handles were ignored. Safe v1 has no detached tasks, fire-and-forget API, or general blocking `Task.Wait`; asynchronous entry points provide the synchronous/runtime bridge. Raw OS-thread creation is `unsafe`; any safe thread wrapper must be scoped and enforce the same `Sendable` rules.
+- Normal task completion contains the declared return value. `Result<T, E>.Err` is a normal return value and has no implicit effect on siblings or group cancellation.
+- Cooperative cancellation completes a task as canceled at a defined cancellation/await point. Awaiting a canceled child initiates cancellation of the awaiting task rather than manufacturing a `T`; code that must observe the outcome explicitly uses a task-outcome API returning completed-or-canceled.
+- Explicit group cancellation cancels remaining siblings. Panic is not a task failure: it aborts the entire process immediately.
+- `using` cleanup runs on every normal or cooperative nonlocal exit, including early returns, `?`, loop exits, and cancellation. Async state machines retain cleanup state across suspension and run it before canceled completion. Nested resources are cleaned in reverse lexical/acquisition order.
+- Panic documentation must distinguish OS-reclaimed process resources from external effects. Aborting does not delete temporary files, roll back remote transactions, stop child processes, or otherwise guarantee external cleanup.
+- Safe v1 entry points additionally allow `Task`, `Task<int>`, and `Task<Result<(), E>>`. The runtime awaits the root task; cancellation follows the same nonzero-exit diagnostic path, and `Err` uses the D64 formatting rule.
+- Blocking FFI/OS calls carry a built-in blocking annotation. The runtime performs the GC/thread-state transition and scheduler offload; an unannotated call is treated as nonblocking and must not block indefinitely.
+
+**GC, backend, and diagnostics (D75, D82–D84).**
+
+- The initial collector is precise, generational, compacting, and stop-the-world. Generational barriers and compaction are required; concurrent marking/sweeping is an implementation option, not a v1 semantic requirement.
+- Before GC is enabled, the IR must distinguish managed base references, managed interior references, and non-GC raw pointers. Every safepoint needs enough stack/register metadata to update live managed references. Optimizations must preserve this classification and required write barriers.
+- Managed slices/interior references retain a trackable base-plus-offset relationship. Only a lexically pinned object may be exposed as an unmanaged interior/raw pointer.
+- Safepoints cover allocation, blocking/runtime transitions, and loop/backedge polling as required for suspension. Blocking FFI transitions permit other managed threads to collect while the foreign call is active. Foreign threads entering Ava must register with the runtime before executing managed code and unregister only after leaving all Ava frames.
+- Runtime benchmarks cover allocation throughput, collection pause distribution, compaction, pinning, and async/task workloads. Compiler/backend benchmarks cover indexing and arithmetic checks, generic specialization/code size, optimization time, and total build time. Numeric release budgets remain a release-planning topic; Ava makes no hard-real-time guarantee.
+- DWARF source files, line tables, and function locations are part of the initial native debugging path. Optimizations must not silently invalidate the emitted mapping.
+- No language-level unwinding crosses FFI in either direction. A panic in an Ava callback aborts rather than unwinding through foreign frames; foreign code must arrange its own error boundary before entering Ava.
+- The default test runner isolates each test in a subprocess, reports panic/abort diagnostics as test failures, and continues unrelated tests. An explicitly selected batched mode may be added later without changing the default safety behavior.
+
+**Packages and visibility (D77, D78, D81).**
+
+- Canonical Git URLs lowercase the scheme/host, normalize default ports and SCP-like syntax, and remove equivalent trailing separators/terminal `.git`. Repository and package paths remain case-sensitive. Package subpaths are normalized relative paths without `..`.
+- A redirect or mirror may supply content but does not silently change package identity. The lockfile's canonical ID, resolved commit, and verified Git tree hash are authoritative; a tag is resolution metadata after locking.
+- A repository root package uses the canonical URL alone; additional packages append their repository-relative path. This permits monorepos without conflating their packages.
+- Given the same dependency requirements and repository state, resolution selects the same highest SemVer-compatible version. Prereleases are excluded unless a requirement explicitly opts in; caret/range compatibility follows the leftmost nonzero SemVer component, including for `0.x` versions.
+- v1 does not load two versions of one package ID. The resolver reports incompatible ranges instead of silently duplicating types. A fully qualified type's identity includes its package ID and resolved version.
+- Offline restore/build uses the lockfile and only cache entries whose commit/tree content verifies successfully. It never performs network resolution or silently selects a different version; missing content is an error.
+- One project produces one package in v1. `internal` declarations are visible inside that package, including its source projects only when they are explicitly compiled into that same package, and are not implicitly visible to workspace siblings.
+
+**Remaining scalar and collection edge rules (D79, D80, D86–D90).**
+
+- `()` is both the unit value and its type. `Never` is a bottom type with no values; panic, non-breaking infinite loops, and other definitely diverging expressions have type `Never` and may appear where any result type is expected.
+- `panic()` requires no arguments in the current surface, emits a best-effort diagnostic, and aborts without running cleanup. Definite-divergence analysis follows evaluation order and does not treat a short-circuited right operand as evaluated.
+- Safe signed/unsigned arithmetic follows D63. Integer `/` with a zero divisor produces `0` without a panic; `%` with a zero divisor and signed `MIN / -1` panic. A shift count that is negative or at least the operand width panics; explicit masking/wrapping helpers express intentional machine-style behavior.
+- Integer literals accept case-insensitive `U`, `L`, `UL`, and `LU` suffixes. Implicit conversions follow D88/D90 widening; direct `int` literals may also convert when their values fit. Every explicit numeric cast canonicalizes the source and checks the destination range before storing it.
+- Binary promotion sends small operands to `int`, signed/`uint` mixtures to `long`, and compatible operations involving `ulong` to `ulong`. Signed relational operators and `idiv` are used for signed operands; unsigned operators, `div`, and carry-based overflow checks are used for unsigned operands.
+- Checked numeric conversions panic when the source is outside the destination range; NaN and infinities are invalid checked float-to-integer conversions. Explicit truncating, saturating, and wrapping helpers have named, documented behavior.
+- Allocation failure follows the panic/abort path with a best-effort diagnostic. Stack overflow is an unrecoverable process abort; no cleanup or recovery is promised.
+- Floating-point `==` is IEEE-style (`NaN` is unequal to itself, signed zeroes compare equal). Hashing canonicalizes signed zeroes and NaNs so equal values always hash equally and hashing remains deterministic.
+- Arrays and interface values compare by managed reference identity, including boxes. Slices and function values do not receive automatic equality or structural hashing. Nullable values, `Option`, and `Result` compare structurally only when all contained values satisfy `equatable`.
+- Struct/tuple hashing visits the same fields as structural equality. Documentation must warn that mutating a value while it is used as a hash key invalidates lookup invariants.
+
+### 3.3 Consequences to work through
+
+- **D2 + D4 + D19 + D62:** A custom backend targeting SysV for all functions simplifies interop and debugging, but internal calling-convention optimization is deferred. Benchmarks must show whether a custom internal ABI is later worthwhile.
+- **D2 + D6 + D7 + D19 + D48 + D60 + D61:** Moving GC, handles/pinning, and explicit arenas serve different needs. Game-style lifetimes use `unsafe` arenas/raw memory; safe code uses managed references and bounds-checked values.
+- **D5 + D18 + D22 + D23 + D45 + D68–D69:** C#-style mutable references make race freedom harder than in an ownership language. `Local`/`Sendable`, deep readonly, and trusted wrappers are the main complexity hotspot; capability rules need exhaustive positive/negative conformance tests.
+- **D8 + D17 + D35 + D42 + D55 + D70 + D73:** Invariant function types, hybrid generics, built-in requirements, and same-failure `?` keep user syntax controlled but require descriptors and explicit adapters in some cases.
+- **D13 + D14 + D50 + D59:** AOT, eager async start, and a work-stealing scheduler require state-machine lowering and GC-aware task objects; absence of synchronization context makes thread affinity explicit.
+- **D20 + D30 + D49 + D53 + D58 + D65 + D66:** Git-based packages, SemVer ranges, JSONC manifests, bundled stdlib packages, and one integrated `ava` CLI form a coherent v1 toolchain, but require a deterministic resolver, lockfile schema, and git fetch/cache layer.
+- **D28 + D47 + D71 + D72:** Abort-on-panic and no destructors/finalizers mean every resource must be released by normal or cooperative-cancellation control flow; `using` is the only guaranteed cleanup construct and cannot run on abort.
+- **D34 + D43 + D74:** Constructor overloading needs minimal overload-resolution rules even though method overloading is deferred, and initialization analysis must prevent observation of invalid non-nullable state.
+- **D39 + D45 + D68:** Closures capturing mutable locals normally remain `Local`; capture classification needs tests through spawn, async suspension, channels, and returned function values.
+- **D44 + D63 + D79 + D87:** Bounds and overflow checks plus optimizer check elimination are required for both safety and speed; division lowering must bypass hardware division for a zero divisor. Benchmarks must cover indexing- and arithmetic-heavy loops.
+- **D54 + D80:** Field-wise default struct equality and hashing on mutable structs require the documented mutable-key guidance and float/hash conformance tests.
+- **D56:** Built-in-only attributes keep the runtime lean, but FFI/layout/test attributes must be designed with the compiler and tooling.
+- **D64 + D65:** The error-formatting interface used by `Main` should live in the auto-imported prelude or another clearly defined core namespace.
+
+## 4. Major tensions to resolve
+
+1. **Ease of use vs. explicit control.** Low-level features must be purposeful and narrow.
+2. **GC convenience vs. predictable latency.** Hot paths need arenas, value types, and explicit control even with a low-pause GC.
+3. **Fast execution vs. fast compilation.** Optimization and specialization trade compile time and code size for runtime speed.
+4. **Shared generic code vs. optimization.** Shared reference-type instantiations need runtime support or type information to optimize well.
+5. **Data-race freedom vs. C#-style references.** The compiler must prevent unsynchronized sharing without becoming an ownership language.
+6. **Git-based packaging vs. reproducibility and trust.** Mutable tags and git availability must be neutralized by lockfiles and hashes.
+7. **Feature scope vs. delivery.** A custom backend, moving GC, async concurrency, package manager, and standard library are a large v1. Scope must be staged.
+
+## 5. Next design stage (topics, not yet framed as decisions)
+
+The high-level shape and cross-cutting semantics are settled. The following need focused specifications; each will be proposed to the owner in small batches before its dependent implementation stage.
+
+| ID | Topic | Key questions to settle |
+|----|-------|-------------------------|
+| Q60 | Compiler internals | Exact pass list and ordering; capability/definite-assignment analysis boundaries; split between machine IR, instruction selection, and register allocation; full DWARF variable/type information; optimization priorities; repo/directory layout. |
+| Q61 | Concrete type/declaration specification | Surface syntax for built-in requirements, deep `readonly`, floating-point types/conversions, `using`, per-index array initializers, built-in attributes, and interop layout; exact error-formatting interface; panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
+| Q62 | Runtime and concurrency specification | Concrete awaitable/outcome/cancellation-token/task-group APIs; async state-machine shape; cancellation points; trusted-wrapper audit mechanism; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
+| Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
+| Q64 | Repository layout and first public release | Directory layout for compiler, runtime, stdlib, and tests; conformance-suite organization; first public milestone; quantitative performance/release budgets. (Name and license settled by D66–D67.) |
+
+## 6. Compiler shape (D41/D51 accepted; details open)
+
+```text
+source files → lexer → parser → AST
+                                   │
+                                   ▼
+                     name resolution + type checking
+                                   │
+                                   ▼
+                               typed HIR
+                                   │
+                                   ▼
+                         SSA mid-level IR  ◄── target-independent optimization
+                                   │            (constant folding, copy propagation,
+                                   │             DCE, simple inlining first)
+                                   ▼
+                              machine IR
+                                   │
+                                   ▼
+                instruction selection/register allocation
+                                   │
+                                   ▼
+       Intel assembly  ──►  GNU as  ──►  cc (link libc/startup)  ──►  executable
+                                                                        │
+                                                                        ▼
+                                                             language runtime
+                                                        (startup, GC, panics,
+                                                         concurrency, etc.)
+```
+
+D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structure. D75 requires the IR reference classifications and safepoint metadata needed by the moving GC, and D83 selects early DWARF line/source output. Still open (Q60): exact machine-IR/instruction-selection split, further optimization priorities, full debug-variable/type information, and pass boundaries.
+
+## 7. Accepted working sequence (D85)
+
+The sequence stages implementation and validation without reducing the approved v1 feature set.
+
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D98 into normative language, runtime, and tooling specifications.
+2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
+3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
+4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
+5. Add the remaining approved syntax and runtime features, including properties, constructors, patterns, and cleanup lowering, with normal/early-exit tests.
+6. Implement `Local`/`Sendable` verification and its conformance suite before exposing concurrency. Then add async state machines, root/task groups, cancellation, scheduler/reactor, blocking offload, and cleanup/cancellation stress tests.
+7. Complete package identity/resolution, verified caching/offline behavior, the integrated CLI, subprocess-isolated testing, and the approved standard-library surface.
+8. Expand optimization and platform support against correctness, safety, runtime, code-size, and compile-time benchmarks. Stabilize the specification and public release criteria before self-hosting work.
+
+## 8. Decision log
+
+| ID | Decision | Status |
+|----|----------|--------|
+| D1–D98 | See Section 3 | Accepted 2026-12-27 |
+| Q60 | Compiler internals | Open |
+| Q61 | Remaining type/declaration details | Open |
+| Q62 | Runtime and concurrency details | Open |
+| Q63 | Tooling details | Open |
+| Q64 | Repository layout and first public release | Open (name and license settled by D66–D67) |

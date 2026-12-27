@@ -1,0 +1,597 @@
+using System.Globalization;
+using System.Text;
+
+namespace Ava.Compiler;
+
+/// <summary>Prints register-allocated machine IR as Intel-syntax assembly.</summary>
+internal sealed class X86AssemblyEmitter
+{
+    // Never allocated: r11 stands in when an instruction cannot take a memory operand. rax and
+    // rdx hold selected values only around calls, divisions, and returns, so parallel moves may
+    // break cycles with rax, and loads and stores may use both to reach spilled operands.
+    private static readonly FixedRegister Scratch = new(PhysicalRegister.R11);
+    private static readonly FixedRegister CycleBreaker = new(PhysicalRegister.Rax);
+    private static readonly FixedRegister SpilledIndex = new(PhysicalRegister.Rax);
+    private static readonly FixedRegister SpilledValue = new(PhysicalRegister.Rdx);
+
+    private readonly StringBuilder output;
+    private readonly MachineFunction function;
+    private readonly RegisterAllocation allocation;
+    private readonly DebugSource debugSource;
+    private readonly string symbol;
+    private readonly GcMetadata metadata;
+    private readonly IReadOnlyDictionary<MachineInstruction, IReadOnlyList<int>> safepointReferences;
+    private readonly Dictionary<(PanicKind Kind, int SourceOffset), string> panicLabels = new();
+    private readonly List<SlowPath> slowPaths = new();
+    private (int Line, int Column)? lastLocation;
+
+    /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
+    private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int SourceOffset);
+
+    private X86AssemblyEmitter(
+        StringBuilder output,
+        MachineFunction function,
+        RegisterAllocation allocation,
+        DebugSource debugSource,
+        GcMetadata metadata)
+    {
+        this.metadata = metadata;
+        safepointReferences = Liveness.FindSafepointReferences(function);
+        this.output = output;
+        this.function = function;
+        this.allocation = allocation;
+        this.debugSource = debugSource;
+        symbol = function.Symbol;
+    }
+
+    public static string Emit(
+        MirProgram program,
+        string source,
+        string sourceName,
+        IReadOnlyList<PhysicalRegister> registers)
+    {
+        var debugSource = new DebugSource(sourceName, source);
+        var metadata = new GcMetadata();
+        var output = new StringBuilder();
+        output.AppendLine(".intel_syntax noprefix");
+        output.AppendLine(".text");
+        output.AppendLine($".file 1 \"{debugSource.EscapedName()}\"");
+        output.AppendLine();
+        output.AppendLine(".globl main");
+        output.AppendLine(".type main, @function");
+        output.AppendLine("main:");
+        output.AppendLine("    push rbp");
+        output.AppendLine("    mov rbp, rsp");
+        output.AppendLine("    call ava_thread_register");
+        output.AppendLine("    call ava_thread_enter");
+        output.AppendLine($"    call {program.EntryPointSymbol}");
+        if (!program.EntryPointReturnsValue)
+            output.AppendLine("    xor eax, eax");
+        output.AppendLine("    leave");
+        output.AppendLine("    ret");
+        output.AppendLine(".size main, .-main");
+        output.AppendLine();
+        output.AppendLine($"{GcMetadata.CodeStart}:");
+
+        foreach (var mirFunction in program.Functions)
+        {
+            var function = InstructionSelector.Select(mirFunction);
+            var allocation = RegisterAllocator.Allocate(function, registers);
+            new X86AssemblyEmitter(output, function, allocation, debugSource, metadata).EmitFunction();
+        }
+
+        output.AppendLine($"{GcMetadata.CodeEnd}:");
+        output.AppendLine();
+        metadata.Emit(output, program.ObjectTypes);
+        output.AppendLine();
+        output.AppendLine(".section .note.GNU-stack,\"\",@progbits");
+        return output.ToString();
+    }
+
+    private void EmitFunction()
+    {
+        output.AppendLine();
+        output.AppendLine($".type {symbol}, @function");
+        output.AppendLine($"{symbol}:");
+        EmitLocation(function.SourceOffset);
+        EmitPrologue();
+
+        for (var index = 0; index < function.Blocks.Count; index++)
+        {
+            var block = function.Blocks[index];
+            var next = index + 1 < function.Blocks.Count ? function.Blocks[index + 1].Id : -1;
+            output.AppendLine($"{BlockLabel(block.Id)}:");
+            foreach (var (instruction, sourceOffset) in block.Instructions)
+            {
+                EmitLocation(sourceOffset);
+                EmitInstruction(instruction, sourceOffset);
+            }
+            EmitLocation(block.TerminatorOffset);
+            EmitTerminator(block.Terminator!, next);
+        }
+
+        foreach (var path in slowPaths)
+        {
+            output.AppendLine($"{path.Label}:");
+            EmitLocation(path.SourceOffset);
+            foreach (var line in path.Code)
+                Line(line);
+            RecordSafepoint(path.Safepoint);
+            Line($"jmp {path.ReturnLabel}");
+        }
+
+        // Panic calls sit out of line so that checks fall through on the expected path.
+        foreach (var ((kind, sourceOffset), label) in panicLabels)
+        {
+            output.AppendLine($"{label}:");
+            EmitLocation(sourceOffset);
+            Line($"call {PanicSymbol(kind)}");
+        }
+        output.AppendLine($".size {symbol}, .-{symbol}");
+    }
+
+    /// <summary>Distance from rbp down to the start of the return buffer.</summary>
+    private int ReturnBufferDepth =>
+        (allocation.SavedRegisters.Count + allocation.SpillSlotCount) * 8 + ((function.ReturnBufferSize + 7) & ~7);
+
+    /// <summary>
+    /// Frame, from rbp downwards: saved registers, spill slots, the return buffer, then outgoing
+    /// stack arguments at rsp.
+    /// </summary>
+    private void EmitPrologue()
+    {
+        Line("push rbp");
+        Line("mov rbp, rsp");
+        var frameSize = (ReturnBufferDepth + function.OutgoingArgumentSize + 15) & ~15;
+        if (frameSize != 0)
+            Line($"sub rsp, {Number(frameSize)}");
+        for (var index = 0; index < allocation.SavedRegisters.Count; index++)
+            Line($"mov {FrameSlot(index)}, {RegisterName(allocation.SavedRegisters[index], is64Bit: true)}");
+    }
+
+    private void EmitTerminator(MachineTerminator terminator, int next)
+    {
+        switch (terminator)
+        {
+            case MachineJump jump:
+                if (jump.Target != next)
+                    Line($"jmp {BlockLabel(jump.Target)}");
+                break;
+            case MachineBranch branch when branch.TrueTarget == next:
+                Line($"j{Suffix(Negate(branch.Condition))} {BlockLabel(branch.FalseTarget)}");
+                break;
+            case MachineBranch branch:
+                Line($"j{Suffix(branch.Condition)} {BlockLabel(branch.TrueTarget)}");
+                if (branch.FalseTarget != next)
+                    Line($"jmp {BlockLabel(branch.FalseTarget)}");
+                break;
+            case MachineReturn:
+                for (var index = 0; index < allocation.SavedRegisters.Count; index++)
+                    Line($"mov {RegisterName(allocation.SavedRegisters[index], is64Bit: true)}, {FrameSlot(index)}");
+                Line("leave");
+                Line("ret");
+                break;
+            case MachinePanic panic:
+                Line($"call {PanicSymbol(panic.Kind)}");
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown machine terminator {terminator.GetType().Name}.");
+        }
+    }
+
+    private void EmitInstruction(MachineInstruction instruction, int sourceOffset)
+    {
+        switch (instruction)
+        {
+            case MachineMove move:
+                EmitMove(Locate(move.Destination), Locate(move.Source), move.Is64Bit);
+                break;
+            case MachineParallelMove parallel:
+                EmitParallelMove(parallel);
+                break;
+            case MachineExtend extend:
+                WithRegisterDestination(Locate(extend.Destination), is64Bit: true, load: false, destination =>
+                {
+                    var source = SizedText(Locate(extend.Source), extend.SourceSize);
+                    if (extend.IsSigned)
+                        Line($"{(extend.SourceSize == 4 ? "movsxd" : "movsx")} {Text(destination, true)}, {source}");
+                    else // Writing a 32-bit register clears its upper half.
+                        Line($"{(extend.SourceSize == 4 ? "mov" : "movzx")} {Text(destination, false)}, {source}");
+                });
+                break;
+            case MachineLoad load:
+                EmitLoad(load);
+                break;
+            case MachineStore store:
+                EmitStore(store);
+                break;
+            case MachineLoadAddress loadAddress:
+                WithRegisterDestination(Locate(loadAddress.Destination), is64Bit: true, load: false, destination =>
+                    Line($"lea {Text(destination, true)}, {AddressText(loadAddress.Address)}"));
+                break;
+            case MachineBinary binary:
+                EmitBinary(binary);
+                break;
+            case MachineNegate negate:
+                Line($"neg {Text(Locate(negate.Destination), negate.Is64Bit)}");
+                break;
+            case MachineUnsignedMultiply multiply:
+                Line($"mul {Text(Locate(multiply.Right), multiply.Is64Bit)}");
+                break;
+            case MachineDivide divide:
+                if (divide.IsSigned)
+                    Line(divide.Is64Bit ? "cqo" : "cdq");
+                else
+                    Line("xor edx, edx");
+                Line($"{(divide.IsSigned ? "idiv" : "div")} {Text(Locate(divide.Right), divide.Is64Bit)}");
+                break;
+            case MachineCompare compare:
+                EmitCompare(compare);
+                break;
+            case MachineSet set:
+                WithRegisterDestination(Locate(set.Destination), is64Bit: false, load: false, destination =>
+                {
+                    Line($"set{Suffix(set.Condition)} {ByteRegisterName(destination.Register)}");
+                    Line($"movzx {Text(destination, false)}, {ByteRegisterName(destination.Register)}");
+                });
+                break;
+            case MachinePanicIf panic:
+                Line($"j{Suffix(panic.Condition)} {PanicLabel(panic.Kind, sourceOffset)}");
+                break;
+            case MachineCall call:
+                Line($"call {call.Symbol}");
+                RecordSafepoint(call);
+                break;
+            case MachineRuntimeCall call:
+                Line($"call {call.Symbol}");
+                break;
+            case MachineAllocateObject allocate:
+                EmitAllocateObject(allocate, sourceOffset);
+                break;
+            case MachineAllocateArray allocate:
+                Line($"mov r11d, {Number(allocate.TypeIndex)}");
+                Line("call ava_allocate_array");
+                RecordSafepoint(allocate);
+                break;
+            case MachineSafepoint:
+                Line("cmp DWORD PTR ava_safepoint_requested[rip], 0");
+                EmitSlowPath("jne", ["call ava_safepoint"], instruction, sourceOffset);
+                break;
+            case MachineWriteBarrier barrier:
+                // Marks the card that holds the address; see CARD_SHIFT in gc.c.
+                Line($"lea r11, {AddressText(barrier.Address)}");
+                Line("shr r11, 9");
+                Line("add r11, QWORD PTR ava_cards[rip]");
+                Line("mov BYTE PTR [r11], 1");
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown machine instruction {instruction.GetType().Name}.");
+        }
+    }
+
+    /// <summary>
+    /// Takes the space from the thread's allocation buffer, which is already zeroed, or calls the
+    /// runtime if it does not fit. The offsets are those of struct ava_thread in gc.c.
+    /// </summary>
+    private void EmitAllocateObject(MachineAllocateObject allocate, int sourceOffset)
+    {
+        var typeIndex = Number(allocate.TypeIndex);
+        Line("mov rax, QWORD PTR fs:ava_thread@tpoff");
+        Line($"lea r11, [rax + {Number(allocate.Size)}]");
+        Line("cmp r11, QWORD PTR fs:ava_thread@tpoff+8");
+        EmitSlowPath("ja", [$"mov r11d, {typeIndex}", "call ava_allocate_object"], allocate, sourceOffset, () =>
+        {
+            Line("mov QWORD PTR fs:ava_thread@tpoff, r11");
+            Line($"mov QWORD PTR [rax], {typeIndex}");
+        });
+    }
+
+    /// <summary>Jumps out of line on the condition, and continues after the code for the common case.</summary>
+    private void EmitSlowPath(
+        string jump,
+        string[] code,
+        MachineInstruction safepoint,
+        int sourceOffset,
+        Action? emitFastPath = null)
+    {
+        var label = $".L{symbol}_slow{slowPaths.Count}";
+        var returnLabel = $".L{symbol}_resume{slowPaths.Count}";
+        slowPaths.Add(new SlowPath(label, returnLabel, code, safepoint, sourceOffset));
+        Line($"{jump} {label}");
+        emitFastPath?.Invoke();
+        output.AppendLine($"{returnLabel}:");
+    }
+
+    /// <summary>Describes the frame to the collector as of the call just emitted.</summary>
+    private void RecordSafepoint(MachineInstruction safepoint)
+    {
+        var registers = new List<PhysicalRegister>();
+        var slotDepths = new List<int>();
+        foreach (var id in safepointReferences[safepoint])
+        {
+            if (allocation.Locations[id] is SpillSlot slot)
+                slotDepths.Add(SpillSlotDepth(slot));
+            else
+                registers.Add(((FixedRegister)allocation.Locations[id]).Register);
+        }
+        output.AppendLine($"{metadata.AddSafepoint(registers, allocation.SavedRegisters, slotDepths)}:");
+    }
+
+    private void EmitMove(MachineOperand destination, MachineOperand source, bool is64Bit)
+    {
+        if (destination == source)
+            return;
+        var needsScratch = destination is not FixedRegister && source switch
+        {
+            FixedRegister => false,
+            Immediate immediate => immediate.Value is < int.MinValue or > int.MaxValue,
+            _ => true,
+        };
+        if (needsScratch)
+        {
+            Line($"mov {Text(Scratch, is64Bit)}, {Text(source, is64Bit)}");
+            source = Scratch;
+        }
+        Line($"mov {Text(destination, is64Bit)}, {Text(source, is64Bit)}");
+    }
+
+    private void EmitLoad(MachineLoad load)
+    {
+        var is64Bit = load.Type.Is64Bit();
+        var address = AddressText(load.Address);
+        WithRegisterDestination(Locate(load.Destination), is64Bit, load: false, destination =>
+        {
+            var name = load.Type.Size() >= 4 ? "mov" : load.Type.IsUnsigned() ? "movzx" : "movsx";
+            Line($"{name} {Text(destination, is64Bit)}, {SizeKeyword(load.Type.Size())} {address}");
+        });
+    }
+
+    private void EmitStore(MachineStore store)
+    {
+        var size = store.Type.Size();
+        var source = Locate(store.Source);
+        var isEncodable = source is FixedRegister or Immediate { Value: >= int.MinValue and <= int.MaxValue };
+        if (!isEncodable)
+        {
+            EmitMove(SpilledValue, source, store.Type.Is64Bit());
+            source = SpilledValue;
+        }
+        var address = AddressText(store.Address);
+        Line($"mov {SizeKeyword(size)} {address}, {SizedText(source, size)}");
+    }
+
+    /// <summary>Formats an address, first loading any spilled part of it into a scratch register.</summary>
+    private string AddressText(MachineAddress address)
+    {
+        var (baseText, displacement) = address.Base switch
+        {
+            FrameBase { Area: FrameArea.IncomingArguments } => ("rbp", 16),
+            FrameBase { Area: FrameArea.OutgoingArguments } => ("rsp", 0),
+            FrameBase { Area: FrameArea.ReturnBuffer } => ("rbp", -ReturnBufferDepth),
+            var register => (InRegister(register, Scratch), 0),
+        };
+        displacement += address.Displacement;
+        var text = baseText;
+        if (address.Index is not null)
+            text += $" + {InRegister(address.Index, SpilledIndex)}*{address.Scale}";
+        if (displacement != 0)
+            text += displacement > 0 ? $" + {Number(displacement)}" : $" - {Number(-displacement)}";
+        return $"[{text}]";
+
+        string InRegister(MachineOperand operand, FixedRegister scratch)
+        {
+            var location = Locate(operand);
+            if (location is not FixedRegister)
+            {
+                EmitMove(scratch, location, is64Bit: true);
+                location = scratch;
+            }
+            return Text(location, is64Bit: true);
+        }
+    }
+
+    private void EmitParallelMove(MachineParallelMove parallel)
+    {
+        var pending = parallel.Moves
+            .Select(move => new MachineMove(Locate(move.Destination), Locate(move.Source), move.Is64Bit))
+            .Where(move => move.Destination != move.Source)
+            .ToList();
+        while (pending.Count != 0)
+        {
+            var ready = pending.FindIndex(move => pending.All(other => other.Source != move.Destination));
+            if (ready >= 0)
+            {
+                EmitMove(pending[ready].Destination, pending[ready].Source, pending[ready].Is64Bit);
+                pending.RemoveAt(ready);
+                continue;
+            }
+
+            // Only cycles remain. Saving one source frees the location that another move writes.
+            var saved = pending[0];
+            EmitMove(CycleBreaker, saved.Source, saved.Is64Bit);
+            pending[0] = saved with { Source = CycleBreaker };
+        }
+    }
+
+    private void EmitBinary(MachineBinary binary)
+    {
+        var is64Bit = binary.Is64Bit;
+        var destination = Locate(binary.Destination);
+        var right = Locate(binary.Right);
+        if (binary.Operator == MachineBinaryOperator.SignedMultiply)
+        {
+            WithRegisterDestination(destination, is64Bit, load: true, register =>
+                Line($"imul {Text(register, is64Bit)}, {Text(right, is64Bit)}"));
+            return;
+        }
+
+        var name = binary.Operator switch
+        {
+            MachineBinaryOperator.Add => "add",
+            MachineBinaryOperator.Subtract => "sub",
+            MachineBinaryOperator.And => "and",
+            MachineBinaryOperator.Or => "or",
+            MachineBinaryOperator.Xor => "xor",
+            MachineBinaryOperator.ShiftLeft => "shl",
+            MachineBinaryOperator.ShiftRightLogical => "shr",
+            _ => throw new InvalidOperationException($"Unknown machine operator {binary.Operator}."),
+        };
+        Line($"{name} {Text(destination, is64Bit)}, {Text(AvoidTwoMemoryOperands(destination, right, is64Bit), is64Bit)}");
+    }
+
+    private void EmitCompare(MachineCompare compare)
+    {
+        var is64Bit = compare.Is64Bit;
+        var left = Locate(compare.Left);
+        var right = Locate(compare.Right);
+        if (left is FixedRegister && right is Immediate { Value: 0 })
+            Line($"test {Text(left, is64Bit)}, {Text(left, is64Bit)}");
+        else
+            Line($"cmp {Text(left, is64Bit)}, {Text(AvoidTwoMemoryOperands(left, right, is64Bit), is64Bit)}");
+    }
+
+    private MachineOperand AvoidTwoMemoryOperands(MachineOperand left, MachineOperand right, bool is64Bit)
+    {
+        if (left is FixedRegister || right is FixedRegister or Immediate)
+            return right;
+        Line($"mov {Text(Scratch, is64Bit)}, {Text(right, is64Bit)}");
+        return Scratch;
+    }
+
+    /// <summary>Runs <paramref name="emit"/> on a register, storing it back if the destination is spilled.</summary>
+    private void WithRegisterDestination(MachineOperand destination, bool is64Bit, bool load, Action<FixedRegister> emit)
+    {
+        if (destination is FixedRegister register)
+        {
+            emit(register);
+            return;
+        }
+        if (load)
+            Line($"mov {Text(Scratch, is64Bit)}, {Text(destination, is64Bit)}");
+        emit(Scratch);
+        Line($"mov {Text(destination, is64Bit)}, {Text(Scratch, is64Bit)}");
+    }
+
+    private MachineOperand Locate(MachineOperand operand) =>
+        operand is VirtualRegister register ? allocation.Locations[register.Id] : operand;
+
+    private string Text(MachineOperand operand, bool is64Bit) => SizedText(operand, is64Bit ? 8 : 4);
+
+    private string SizedText(MachineOperand operand, int size)
+    {
+        return operand switch
+        {
+            FixedRegister register => SizedRegisterName(register.Register, size),
+            Immediate immediate => Number(immediate.Value),
+            SpillSlot slot => $"{SizeKeyword(size)} [rbp - {Number(SpillSlotDepth(slot))}]",
+            _ => throw new InvalidOperationException($"Operand {operand} has no location."),
+        };
+    }
+
+    /// <summary>Distance from rbp down to the slot.</summary>
+    private int SpillSlotDepth(SpillSlot slot) => (allocation.SavedRegisters.Count + slot.Index + 1) * 8;
+
+    private void EmitLocation(int sourceOffset)
+    {
+        var location = debugSource.GetLineAndColumn(sourceOffset);
+        if (location == lastLocation)
+            return;
+        Line($".loc 1 {location.Line} {location.Column}");
+        lastLocation = location;
+    }
+
+    private string PanicLabel(PanicKind kind, int sourceOffset)
+    {
+        if (!panicLabels.TryGetValue((kind, sourceOffset), out var label))
+        {
+            label = $".L{symbol}_panic{panicLabels.Count}";
+            panicLabels.Add((kind, sourceOffset), label);
+        }
+        return label;
+    }
+
+    private void Line(string text) => output.Append("    ").AppendLine(text);
+
+    private string BlockLabel(int blockId) => $".L{symbol}_B{blockId}";
+
+    private static string FrameSlot(int index) => $"QWORD PTR [rbp - {Number((index + 1) * 8)}]";
+
+    private static string PanicSymbol(PanicKind kind) => kind switch
+    {
+        PanicKind.Explicit => "ava_panic",
+        PanicKind.Overflow => "ava_panic_overflow",
+        PanicKind.RemainderByZero => "ava_panic_remainder_by_zero",
+        PanicKind.IndexOutOfRange => "ava_panic_index_out_of_range",
+        _ => throw new InvalidOperationException($"Unknown panic kind {kind}."),
+    };
+
+    private static string SizeKeyword(int size) => size switch
+    {
+        1 => "BYTE PTR",
+        2 => "WORD PTR",
+        4 => "DWORD PTR",
+        _ => "QWORD PTR",
+    };
+
+    private static string SizedRegisterName(PhysicalRegister register, int size) => size switch
+    {
+        1 => ByteRegisterName(register),
+        2 when register >= PhysicalRegister.R8 => $"{RegisterName(register, is64Bit: true)}w",
+        2 => RegisterName(register, is64Bit: true)[1..],
+        _ => RegisterName(register, size == 8),
+    };
+
+    private static string RegisterName(PhysicalRegister register, bool is64Bit)
+    {
+        var name = register.ToString().ToLowerInvariant();
+        if (is64Bit)
+            return name;
+        return register >= PhysicalRegister.R8 ? $"{name}d" : $"e{name[1..]}";
+    }
+
+    private static string ByteRegisterName(PhysicalRegister register)
+    {
+        var name = register.ToString().ToLowerInvariant();
+        return register switch
+        {
+            >= PhysicalRegister.R8 => $"{name}b",
+            PhysicalRegister.Rsi or PhysicalRegister.Rdi => $"{name[1..]}l",
+            _ => $"{name[1]}l",
+        };
+    }
+
+    private static string Suffix(MachineCondition condition) => condition switch
+    {
+        MachineCondition.Equal => "e",
+        MachineCondition.NotEqual => "ne",
+        MachineCondition.Less => "l",
+        MachineCondition.LessEqual => "le",
+        MachineCondition.Greater => "g",
+        MachineCondition.GreaterEqual => "ge",
+        MachineCondition.Below => "b",
+        MachineCondition.BelowEqual => "be",
+        MachineCondition.Above => "a",
+        MachineCondition.AboveEqual => "ae",
+        MachineCondition.Overflow => "o",
+        MachineCondition.Carry => "c",
+        MachineCondition.Negative => "s",
+        _ => throw new InvalidOperationException($"Unknown machine condition {condition}."),
+    };
+
+    private static MachineCondition Negate(MachineCondition condition) => condition switch
+    {
+        MachineCondition.Equal => MachineCondition.NotEqual,
+        MachineCondition.NotEqual => MachineCondition.Equal,
+        MachineCondition.Less => MachineCondition.GreaterEqual,
+        MachineCondition.LessEqual => MachineCondition.Greater,
+        MachineCondition.Greater => MachineCondition.LessEqual,
+        MachineCondition.GreaterEqual => MachineCondition.Less,
+        MachineCondition.Below => MachineCondition.AboveEqual,
+        MachineCondition.BelowEqual => MachineCondition.Above,
+        MachineCondition.Above => MachineCondition.BelowEqual,
+        MachineCondition.AboveEqual => MachineCondition.Below,
+        _ => throw new InvalidOperationException($"Condition {condition} is never branched on."),
+    };
+
+    private static string Number(long value) => value.ToString(CultureInfo.InvariantCulture);
+}

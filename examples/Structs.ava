@@ -1,0 +1,57 @@
+struct Point
+{
+    public int X;
+    public int Y;
+}
+
+struct Line
+{
+    public Point From;
+    public Point To;
+}
+
+class Program
+{
+    static Point Add(Point left, Point right)
+    {
+        Point sum;
+        sum.X = left.X + right.X;
+        sum.Y = left.Y + right.Y;
+        return sum;
+    }
+
+    static (int, int) MinMax(Slice<int> values)
+    {
+        var low = values[0];
+        var high = values[0];
+        var index = 1;
+        while (index < values.Length)
+        {
+            if (values[index] < low) { low = values[index]; }
+            if (values[index] > high) { high = values[index]; }
+            index = index + 1;
+        }
+        return (low, high);
+    }
+
+    static int Main()
+    {
+        var points = new Point[4];
+        points[1].X = 3;
+        points[1].Y = 4;
+        points[2] = Add(points[1], points[1]);
+
+        var line = new Line();
+        line.To = points[2];
+
+        var numbers = new int[] { 9, 2, 7, 5, 30 };
+        var (low, high) = MinMax(numbers[1..4]);
+        (low, high) = (high, low);
+
+        if (line.From == points[0] && line.To != points[1] && line.To.GetHashCode() == points[2].GetHashCode())
+        {
+            return line.To.X * line.To.Y - low + high - 1;
+        }
+        return 0;
+    }
+}

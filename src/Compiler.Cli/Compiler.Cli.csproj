@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ava</AssemblyName>
+    <RootNamespace>Ava.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Compiler.Core/Compiler.Core.csproj" />
+    <RuntimeSource Include="../../runtime/*.c" />
+    <RuntimeHeader Include="../../runtime/*.h" />
+    <Content Include="$(IntermediateOutputPath)ava_runtime.o" Link="runtime/ava_runtime.o" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../runtime/ava_runtime.h" Link="runtime/ava_runtime.h" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The collector reads the same memory as references and as integers, hence no strict aliasing. -->
+  <Target Name="CompileRuntime" BeforeTargets="AssignTargetPaths" Inputs="@(RuntimeSource);@(RuntimeHeader);$(MSBuildProjectFile)" Outputs="$(IntermediateOutputPath)ava_runtime.o">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="cc -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread -r -nostdlib @(RuntimeSource->'&quot;%(FullPath)&quot;', ' ') -o &quot;$(IntermediateOutputPath)ava_runtime.o&quot;" />
+  </Target>
+</Project>

@@ -1,0 +1,35 @@
+// For format details, see https://aka.ms/devcontainer.json.
+// Java 25 + Maven are installed INSIDE the container.
+{
+	"name": "Jotter — Java 25 / Spring Boot",
+	"image": "ghcr.io/chris-briddock/devcontainer:latest",
+
+	// Runtime arguments for the container
+	"runArgs": [
+		"--network=host",
+		// Forward the host X11/Xwayland display for JavaFX on Linux.
+		"--env", "DISPLAY=${localEnv:DISPLAY}",
+		"--env", "XAUTHORITY=/home/chris/.Xauthority",
+		"-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro",
+		"-v", "${localEnv:XAUTHORITY}:/home/chris/.Xauthority:ro",
+		// Mount the host Docker socket so the Docker CLI talks to the host daemon
+		"-v", "/var/run/docker.sock:/var/run/docker.sock"
+	],
+
+	// Set the remote user to chris (as defined in the image)
+	"remoteUser": "chris",
+
+	// Install user-space runtimes on first start (kept from the template; not needed for this repo).
+	// "postCreateCommand": "bash .devcontainer/postCreate.sh",
+
+	// Configure tool-specific properties.
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"vscjava.vscode-java-pack",
+				"vmware.vscode-boot-dev-package",
+				"ms-azuretools.vscode-docker"
+			]
+		}
+	}
+}

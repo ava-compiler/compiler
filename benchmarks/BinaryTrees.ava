@@ -1,0 +1,64 @@
+// Trees of many lifetimes, with a large one that stays alive throughout.
+class Tree
+{
+    public Tree? Left;
+    public Tree? Right;
+
+    public Tree(int depth)
+    {
+        if (depth > 0)
+        {
+            Left = new Tree(depth - 1);
+            Right = new Tree(depth - 1);
+        }
+    }
+
+    public int Count()
+    {
+        var count = 1;
+        var left = Left;
+        var right = Right;
+        if (left != null)
+        {
+            count = count + left.Count();
+        }
+        if (right != null)
+        {
+            count = count + right.Count();
+        }
+        return count;
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var kept = new Tree(20);
+        var depth = 4;
+        while (depth <= 20)
+        {
+            var remaining = 1;
+            var shift = depth;
+            while (shift < 20)
+            {
+                remaining = remaining * 2;
+                shift = shift + 1;
+            }
+            while (remaining > 0)
+            {
+                if (new Tree(depth).Count() < 31)
+                {
+                    return 1;
+                }
+                remaining = remaining - 1;
+            }
+            depth = depth + 4;
+        }
+        if (kept.Count() == 2097151)
+        {
+            return 0;
+        }
+        return 1;
+    }
+}

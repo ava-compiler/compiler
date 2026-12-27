@@ -1,0 +1,249 @@
+using System.Globalization;
+
+namespace Ava.Compiler;
+
+internal enum TokenKind
+{
+    End,
+    Identifier,
+    Integer,
+    UIntInteger,
+    LongInteger,
+    ULongInteger,
+    Class,
+    Static,
+    Struct,
+    New,
+    Public,
+    Private,
+    Internal,
+    Readonly,
+    This,
+    Null,
+    SByte,
+    Byte,
+    Short,
+    UShort,
+    Int,
+    UInt,
+    Long,
+    ULong,
+    Bool,
+    Void,
+    Var,
+    Return,
+    If,
+    Else,
+    While,
+    Break,
+    Continue,
+    Panic,
+    True,
+    False,
+    LeftBrace,
+    RightBrace,
+    LeftParen,
+    RightParen,
+    LeftBracket,
+    RightBracket,
+    Dot,
+    DotDot,
+    Question,
+    Colon,
+    Comma,
+    Semicolon,
+    Assign,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Bang,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    AndAnd,
+    OrOr,
+}
+
+internal sealed record Token(TokenKind Kind, string Text, int Position, ulong IntegerValue = 0);
+
+internal static class Lexer
+{
+    public static IReadOnlyList<Token> Tokenize(string source)
+    {
+        var tokens = new List<Token>();
+        var position = 0;
+
+        while (position < source.Length)
+        {
+            var current = source[position];
+            if (char.IsWhiteSpace(current))
+            {
+                position++;
+                continue;
+            }
+
+            if (current == '/' && position + 1 < source.Length && source[position + 1] == '/')
+            {
+                position += 2;
+                while (position < source.Length && source[position] != '\n')
+                    position++;
+                continue;
+            }
+
+            if (current == '/' && position + 1 < source.Length && source[position + 1] == '*')
+            {
+                var start = position;
+                position += 2;
+                while (position + 1 < source.Length && (source[position] != '*' || source[position + 1] != '/'))
+                    position++;
+                if (position + 1 >= source.Length)
+                    throw new CompilationException("Unterminated block comment.", start);
+                position += 2;
+                continue;
+            }
+
+            if (char.IsAsciiLetter(current) || current == '_')
+            {
+                var start = position++;
+                while (position < source.Length && (char.IsAsciiLetterOrDigit(source[position]) || source[position] == '_'))
+                    position++;
+                var text = source[start..position];
+                var kind = text switch
+                {
+                    "class" => TokenKind.Class,
+                    "static" => TokenKind.Static,
+                    "struct" => TokenKind.Struct,
+                    "new" => TokenKind.New,
+                    "public" => TokenKind.Public,
+                    "private" => TokenKind.Private,
+                    "internal" => TokenKind.Internal,
+                    "readonly" => TokenKind.Readonly,
+                    "this" => TokenKind.This,
+                    "null" => TokenKind.Null,
+                    "sbyte" => TokenKind.SByte,
+                    "byte" => TokenKind.Byte,
+                    "short" => TokenKind.Short,
+                    "ushort" => TokenKind.UShort,
+                    "int" => TokenKind.Int,
+                    "uint" => TokenKind.UInt,
+                    "long" => TokenKind.Long,
+                    "ulong" => TokenKind.ULong,
+                    "bool" => TokenKind.Bool,
+                    "void" => TokenKind.Void,
+                    "var" => TokenKind.Var,
+                    "return" => TokenKind.Return,
+                    "if" => TokenKind.If,
+                    "else" => TokenKind.Else,
+                    "while" => TokenKind.While,
+                    "break" => TokenKind.Break,
+                    "continue" => TokenKind.Continue,
+                    "panic" => TokenKind.Panic,
+                    "true" => TokenKind.True,
+                    "false" => TokenKind.False,
+                    _ => TokenKind.Identifier,
+                };
+                tokens.Add(new Token(kind, text, start));
+                continue;
+            }
+
+            if (char.IsAsciiDigit(current))
+            {
+                var start = position++;
+                while (position < source.Length && char.IsAsciiDigit(source[position]))
+                    position++;
+                var digits = source[start..position];
+                var suffixStart = position;
+                while (position < source.Length &&
+                       position - suffixStart < 2 &&
+                       source[position] is 'U' or 'u' or 'L' or 'l')
+                {
+                    position++;
+                }
+                var suffix = source[suffixStart..position].ToUpperInvariant();
+                var kind = suffix switch
+                {
+                    "" => TokenKind.Integer,
+                    "U" => TokenKind.UIntInteger,
+                    "L" => TokenKind.LongInteger,
+                    "UL" or "LU" => TokenKind.ULongInteger,
+                    _ => TokenKind.End,
+                };
+                if (kind == TokenKind.End)
+                    throw new CompilationException($"Invalid numeric suffix '{suffix}'.", suffixStart);
+                if (!ulong.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
+                    (kind == TokenKind.Integer && value > int.MaxValue) ||
+                    (kind == TokenKind.UIntInteger && value > uint.MaxValue) ||
+                    (kind == TokenKind.LongInteger && value > long.MaxValue))
+                {
+                    var range = kind switch
+                    {
+                        TokenKind.Integer => "signed 32-bit",
+                        TokenKind.UIntInteger => "unsigned 32-bit",
+                        TokenKind.LongInteger => "signed 64-bit",
+                        _ => "unsigned 64-bit",
+                    };
+                    throw new CompilationException($"Numeric literal is outside the {range} range.", start);
+                }
+                tokens.Add(new Token(kind, source[start..position], start, value));
+                continue;
+            }
+
+            var startPosition = position;
+            var tokenKind = current switch
+            {
+                '{' => Single(TokenKind.LeftBrace),
+                '}' => Single(TokenKind.RightBrace),
+                '(' => Single(TokenKind.LeftParen),
+                ')' => Single(TokenKind.RightParen),
+                '[' => Single(TokenKind.LeftBracket),
+                ']' => Single(TokenKind.RightBracket),
+                '?' => Single(TokenKind.Question),
+                ':' => Single(TokenKind.Colon),
+                '.' => MatchNext('.') ? TokenKind.DotDot : TokenKind.Dot,
+                ',' => Single(TokenKind.Comma),
+                ';' => Single(TokenKind.Semicolon),
+                '+' => Single(TokenKind.Plus),
+                '-' => Single(TokenKind.Minus),
+                '*' => Single(TokenKind.Star),
+                '/' => Single(TokenKind.Slash),
+                '%' => Single(TokenKind.Percent),
+                '=' => MatchNext('=') ? TokenKind.Equal : TokenKind.Assign,
+                '!' => MatchNext('=') ? TokenKind.NotEqual : TokenKind.Bang,
+                '<' => MatchNext('=') ? TokenKind.LessEqual : TokenKind.Less,
+                '>' => MatchNext('=') ? TokenKind.GreaterEqual : TokenKind.Greater,
+                '&' => MatchNext('&') ? TokenKind.AndAnd : TokenKind.End,
+                '|' => MatchNext('|') ? TokenKind.OrOr : TokenKind.End,
+                _ => TokenKind.End,
+            };
+            if (tokenKind == TokenKind.End)
+                throw new CompilationException($"Unexpected character '{current}'.", startPosition);
+            tokens.Add(new Token(tokenKind, source[startPosition..position], startPosition));
+            continue;
+
+            TokenKind Single(TokenKind singleKind)
+            {
+                position++;
+                return singleKind;
+            }
+
+            bool MatchNext(char expected)
+            {
+                if (position + 1 < source.Length && source[position + 1] == expected)
+                {
+                    position += 2;
+                    return true;
+                }
+                position++;
+                return false;
+            }
+        }
+
+        tokens.Add(new Token(TokenKind.End, string.Empty, source.Length));
+        return tokens;
+    }
+}

@@ -1,0 +1,13 @@
+class Program
+{
+    static long Twice(long value)
+    {
+        return value * 2L;
+    }
+
+    static int Main()
+    {
+        long value = 21;
+        return (int)Twice(value);
+    }
+}

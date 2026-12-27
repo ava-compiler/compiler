@@ -1,0 +1,26 @@
+// Allocation throughput: 200 million short-lived objects, or 4.8 GB.
+class Point(int x, int y)
+{
+    public int X = x;
+    public int Y = y;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var sum = 0L;
+        var i = 0;
+        while (i < 200000000)
+        {
+            var point = new Point(i, 1);
+            sum = sum + point.X + point.Y;
+            i = i + 1;
+        }
+        if (sum == 20000000100000000L)
+        {
+            return 0;
+        }
+        return 1;
+    }
+}

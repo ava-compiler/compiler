@@ -1,0 +1,66 @@
+class Node(int value, Node? next)
+{
+    public readonly int Value = value;
+    public Node? Next = next;
+}
+
+class List
+{
+    Node? head;
+    int count;
+
+    public List()
+    {
+    }
+
+    public List(int first) : this()
+    {
+        Push(first);
+    }
+
+    public void Push(int value)
+    {
+        head = new Node(value, head);
+        count = count + 1;
+    }
+
+    public Node? Find(int value)
+    {
+        var node = head;
+        while (node != null && node.Value != value)
+        {
+            node = node.Next;
+        }
+        return node;
+    }
+
+    public int Sum()
+    {
+        var total = 0;
+        var node = head;
+        while (node != null)
+        {
+            total = total + node.Value;
+            node = node.Next;
+        }
+        return total + count;
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var list = new List(7);
+        list.Push(11);
+        list.Push(20);
+
+        var found = list.Find(11);
+        if (found == null || list.Find(99) != null)
+        {
+            return 1;
+        }
+        found.Next = null;
+        return list.Sum() - found.Value + 19;
+    }
+}
