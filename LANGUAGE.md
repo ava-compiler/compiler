@@ -20,6 +20,8 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Option, Result, and errors](#option-result-and-errors)
 - [Patterns and switch](#patterns-and-switch)
 - [Function types and lambdas](#function-types-and-lambdas)
+- [Unsafe code and calling C](#unsafe-code-and-calling-c)
+- [Struct layout](#struct-layout)
 - [Panics](#panics)
 - [Not available yet](#not-available-yet)
 
@@ -51,7 +53,7 @@ echo $?   # 42
 | `void` | 0 |
 | `Result<(), E>` | 0 for `Ok(())`. For `Err(e)`, prints `Error: ` and `e.Message()` to stderr and exits with 1. `E` must implement `IError`. |
 
-There is no input or output yet, so the exit code and that error message are a program's only results.
+There is no input or output yet other than through [C functions](#unsafe-code-and-calling-c).
 
 ## Lexical structure
 
@@ -605,6 +607,97 @@ class Program
 - The name of a function is not a value. Write `x => F(x)`.
 - Function types are invariant, and functions cannot be compared.
 
+## Unsafe code and calling C
+
+```csharp
+class Program
+{
+    [Import("abs")]
+    static extern int Abs(int value);
+
+    [Import("sleep"), Blocking]
+    static extern uint Sleep(uint seconds);
+
+    [Import("atexit")]
+    static extern int AtExit(() -> void function);
+
+    static void Finish() { }
+
+    static int Main()
+    {
+        unsafe
+        {
+            AtExit(Finish);
+            return Abs(-42) + (int)Sleep(0);
+        }
+    }
+}
+```
+
+A `static extern` function with `[Import("name")]` stands for the C function of that name. The compiler cannot check that its signature is the one C has, so it can only be called in an `unsafe` block.
+
+| Ava type | C type |
+|---|---|
+| `sbyte`, `short`, `int`, `long`, `byte`, `ushort`, `uint`, `ulong` | `int8_t` to `int64_t`, `uint8_t` to `uint64_t` |
+| `bool` | `bool` |
+| Structs and tuples made only of these | A struct with the same fields |
+| `void`, only as the result | `void` |
+| `string`, `string?`, only as a parameter | `const char *` |
+| `(A, B) -> R`, `((A, B) -> R)?`, only as a parameter | `R (*)(A, B)` |
+
+- **Objects** cannot be passed, because the garbage collector moves them.
+- **Strings** are copied for the call, with a zero at the end. C must not keep the pointer or free it. A string that itself contains a zero character panics. `null` becomes a null pointer.
+- **Functions:** the argument must be the name of a static function that is not generic, or `null` if the parameter allows it. C may keep the pointer and call it at any time, except in a signal handler. A panic in it ends the program.
+- **`[Blocking]`** is for a C function that may wait or run for long. Other threads can then collect garbage in the meantime. Without it, they wait until the function returns or calls back.
+- **Threads** that C code creates must call `ava_thread_register()` from `ava_runtime.h` before they call an Ava function, and `ava_thread_unregister()` before they exit.
+- C code must not jump out of or through Ava code, as `longjmp` and C++ exceptions do.
+
+Object files and libraries to link with are listed after the program:
+
+```sh
+ava build Program.ava helper.o libother.a -L /opt/lib -l m
+```
+
+## Struct layout
+
+A struct is laid out as in C: its fields are in the order they are declared, each aligned to its size. Two attributes change that, for structs that are not generic and contain no references:
+
+```csharp
+[Pack(1)]
+struct Header
+{
+    public byte Kind;
+    public int Length;
+}
+
+struct Number
+{
+    [Offset(0)] public int Int;
+    [Offset(0)] public long Long;
+    [Offset(8)] public bool IsLong;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var number = new Number();
+        number.IsLong = true;
+        unsafe
+        {
+            number.Long = 4294967338L;
+            return number.Int;
+        }
+    }
+}
+```
+
+- `[Pack(n)]` limits the alignment of the fields, and of the struct itself, to 1, 2, 4, or 8 bytes. `Header` takes 5 bytes instead of 8.
+- `[Offset(n)]` sets how many bytes from the start of the struct a field is. Either all fields have it or none. The offset must suit the alignment of the field's type, which `[Pack(n)]` can lower.
+- Fields may share bytes, like those of a C union. Such fields can only be used in an `unsafe` block, and a struct with any has no `==`. A variable of such a struct must be assigned as a whole, for example with `new Number()`, before its shared fields.
+
+`[Import]`, `[Blocking]`, `[Pack]`, and `[Offset]` are the only attributes. Programs cannot declare their own.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -614,13 +707,14 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - remainder by zero;
 - an index or range out of bounds;
 - a negative array length;
+- passing C a string that contains a zero character;
 - running out of heap memory.
 
 Running out of stack, for example through endless recursion, also ends the program, but as a segmentation fault without a message.
 
 ## Not available yet
 
-- Input, output, and a standard library
+- Input and output without calling C, and a standard library
 - String operations other than `==`, `!=`, and `GetHashCode()`
 - `char`, floating-point numbers, enums, and constants
 - `for`, `foreach`, `do`, and the `switch` statement
@@ -628,6 +722,6 @@ Running out of stack, for example through endless recursion, also ends the progr
 - Hexadecimal literals and digit separators
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
-- `using`, `unsafe`, calling C, and attributes
+- `using`, raw pointers, and `unsafe` functions
 - Threads and `async`
 - Programs of more than one file, namespaces, and packages
