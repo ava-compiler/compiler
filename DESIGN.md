@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.27 — high-level design, project identity, and cross-cutting semantics settled (130 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.28 — high-level design, project identity, and cross-cutting semantics settled (151 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-27
@@ -154,6 +154,27 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D128 | Negated patterns | **`not null` only.** `not` with other patterns stays deferred (D37). | 2026-12-27 |
 | D129 | `switch` coverage | Numbers, `bool`, null, `Option`, `Result`, and tuples of these can be covered **without `_`**. A `switch` on classes or interfaces always needs `_`. | 2026-12-27 |
 | D130 | Attribute schedule | Built-in attributes (D56) arrive **with the features that use them**: C interop and layout in step 8, tests in step 11. | 2026-12-27 |
+| D131 | Null checks in lambdas | A null check on a field, even a `readonly` one, **does not carry into a lambda**, which may run while the object is still being constructed. | 2026-12-27 |
+| D132 | Sharing classes | A class is `sendable` only if **marked `readonly`** (D69). This is never inferred. | 2026-12-27 |
+| D133 | Sendable functions | **`sendable (A) -> R`** is a type of its own. A lambda converts to it if every capture is sendable and never assigned after its declaration. It converts to the plain type, not the reverse. | 2026-12-27 |
+| D134 | Readonly interfaces | A **`readonly interface`** can be implemented only by readonly types, and its values are sendable. `IError` is not one. | 2026-12-27 |
+| D135 | Generic readonly types | A field of type `T` in a readonly type needs **`where T : sendable`**. | 2026-12-27 |
+| D136 | Readonly constructors | The constructor of a readonly class uses `this` **only for its own fields and automatic properties**. | 2026-12-27 |
+| D137 | Trusted synchronized types | **`synchronized sealed class`**, which only the built-in library can declare. Readonly types may contain them. | 2026-12-27 |
+| D138 | C functions | **`[Import("name")] static extern`** declares one, and calling it needs unsafe code. Libraries are named on the command line: `ava build X.ava helper.o -L dir -l m`. Unused imports need no library. | 2026-12-27 |
+| D139 | Strings to C | `string` parameters are passed as a **zero-terminated copy** that is freed after the call. A string that contains a zero character panics. C cannot return strings. | 2026-12-27 |
+| D140 | Callbacks from C | An `extern` parameter can have a function type, and the argument is the **name of a static function** that is not generic. This is an exception to D124. | 2026-12-27 |
+| D141 | Layout attributes | **`[Pack(n)]`** on structs and **`[Offset(n)]`** on all of a struct's fields or none (D48). Fields that overlap can be used only in unsafe code, and such a struct has no `==`. | 2026-12-27 |
+| D142 | `using` | **`IDisposable`** with `void Dispose()`, and both `using (var x = e) { }` and `using var x = e;`. | 2026-12-27 |
+| D143 | `using` resources | The variable and a struct's fields **cannot be assigned**, and a nullable resource must be checked against null first. | 2026-12-27 |
+| D144 | Casts to enums | A cast **panics if no member has the number**, as does such a value from C, except inside structs and behind pointers. There is no direct cast between two enums. | 2026-12-27 |
+| D145 | Enum members | Their values are **integer literals and must differ**. An enum needs at least one member. | 2026-12-27 |
+| D146 | Enum zero values | An enum has a zero value **only if a member is 0**. | 2026-12-27 |
+| D147 | Enums in `switch` | Naming every member covers an enum, and a case for `_` after that is **unreachable, so an error**. | 2026-12-27 |
+| D148 | Pointers in declarations | Fields, parameters, and return types can name pointer types anywhere, but **safe code cannot use their values**. | 2026-12-27 |
+| D149 | Unsafe members and lambdas | Lambdas in unsafe code are unsafe too, but cannot use the pointer of a `fixed`. An `unsafe` method **cannot implement or override** one that is not. | 2026-12-27 |
+| D150 | `unchecked` and `sizeof` | Both **need unsafe code**. `unchecked` does not reach into called functions or lambdas. | 2026-12-27 |
+| D151 | Untyped memory | **`void*`**, `Memory.Allocate(size)`, `Memory.Free(pointer)`, and `Arena` with `Allocate`, `Reset`, and `Dispose` (D61). Memory is zeroed. Safe code can call `Dispose`. | 2026-12-27 |
 
 ### 3.1 Accepted outline by area
 
@@ -173,7 +194,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Safe integer arithmetic and checked conversions trap on overflow; division/remainder/shift edge cases follow D79 and D87. Explicit helpers express wrapping, truncation, or saturation.
 - Cleanup is explicit: no destructors or finalizers; `using` guarantees cleanup on normal and cooperative-cancellation exits, but never after an aborting panic.
 - Struct layout is deterministic C-like (declaration order, natural alignment/padding); class layout is opaque; attributes allow explicit interop layout in `unsafe`.
-- Still open: numeric GC release budgets, handle/arena API surface, detailed `unsafe` verification rules, concrete `using` and interop syntax.
+- Still open: numeric GC release budgets, and the API for GC handles in Ava code.
 
 **Errors, nullability, and entry point (D9, D10, D28, D40, D42, D64, D70, D72, D74, D89).**
 
@@ -183,7 +204,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Entry point is a unique static `Main` in a class, with no parameters or `string[] args`, returning `void`, `int`, `Result<(), E>`, `Task`, `Task<int>`, or `Task<Result<(), E>>`. `Ok(())` exits 0; `Err(e)` prints the error to stderr and exits 1; `E` implements the prelude interface `IError` (D103).
 - Still open: panic/cancellation message and exit-code details, and concrete async-entry syntax.
 
-**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D130).**
+**Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D151).**
 
 - Classes (GC references, single inheritance), structs (values), interfaces, and enums; no multiple class inheritance.
 - Generic code is specialized for value-type arguments; reference-type arguments share code with minimal type descriptors. Interface constraints are supplemented by built-in `sendable` and `equatable` requirements.
@@ -195,7 +216,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Default equality: primitives/enums/strings by value, classes/arrays/interfaces by reference, eligible structs/tuples field-wise; slices/functions have no default `==`; no user-defined `==` in v1. Hashing follows equality.
 - `()` is the unit type/value. `Never` is the value-less bottom type assigned to panic and other diverging expressions, allowing them in any expression context.
 - Integer types are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, and `ulong`. Widening is implicit, direct `int` literals convert when representable, explicit casts check range, and arithmetic follows D90 promotion/signedness rules.
-- Still open: floating-point types/conversions, `never` surface syntax, `using` syntax, built-in attribute list, and layout attribute syntax.
+- Still open: floating-point types/conversions, `never` surface syntax, and attributes for tests.
 
 **Platform, backend, and compiler (D4, D11–D13, D24, D31, D41, D51, D62, D75, D83).**
 
@@ -376,7 +397,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D130 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D151 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -389,7 +410,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D130 | See Section 3 | Accepted 2026-12-27 |
+| D1–D151 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |
