@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.31 — high-level design, project identity, and cross-cutting semantics settled (170 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.32 — high-level design, project identity, and cross-cutting semantics settled (176 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-27
@@ -194,6 +194,12 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D168 | Lambdas that forward a task | A lambda such as `() => Use(data)` is not awaiting at once (D152), so if `data` is not sendable it must be **`async () => await Use(data)`**. | 2026-12-27 |
 | D169 | Canceled group function | If the function given to `TaskGroup.Open` is canceled, **so is the rest of its group**. | 2026-12-27 |
 | D170 | Deadlock | The program **panics** if every task is waiting for another one. | 2026-12-27 |
+| D171 | Waiting for a mutex | `With` (D154) **blocks its thread** until the mutex is free, rather than pausing the task, so the code inside should be short. | 2026-12-27 |
+| D172 | Result of `Add` | `Add` on `AtomicInt` and `AtomicLong` (D159) **returns the new number**. | 2026-12-27 |
+| D173 | Closing a channel | Calls of `Send` that are waiting **return false**. Values already in the channel can still be received. | 2026-12-27 |
+| D174 | Channel capacity | It must be **at least 1**; anything less panics. | 2026-12-27 |
+| D175 | Canceled `Receive` | If a task is canceled just as it receives a value from a channel, **the value is lost**. | 2026-12-27 |
+| D176 | Nursery size | The default grows with the number of threads, **8 MiB for each, up to 64 MiB**. `AVA_GC_NURSERY` (D101) sets a fixed size. | 2026-12-27 |
 
 ### 3.1 Accepted outline by area
 
@@ -246,7 +252,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - C# codebase: layered solution (`Compiler.Core`, `Compiler.Cli`, runtime sources, stdlib sources, test projects). Early native output includes DWARF line/source information.
 - Still open: full variable/type debug information, further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
 
-**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D170).**
+**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D176).**
 
 - OS threads plus `async`/`await`; async functions start eagerly and run synchronously until the first incomplete `await`, then return `Task`/`Task<T>`; continuations run on a work-stealing thread pool; Linux I/O uses epoll. No `async void`, no captured synchronization context.
 - Safe code is data-race-free via `Local`/`Sendable` derivation, deep immutability, and trusted synchronized wrappers. Mutable graphs have no exclusive transfer in v1; `unsafe` may implement trusted wrappers.
@@ -296,7 +302,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Null-state narrowing follows stable locals that have not been assigned since the check and are not mutably captured, plus readonly fields after construction. Mutable fields, mutable captures, and arbitrary properties are not narrowed across uses.
 - Zero-filled length-only array creation is available only when zero is a valid value of the element type. In particular, a non-nullable reference or a struct containing one has no implicit zero value. Other arrays require an initial value copied to every element or a per-index initializer; reference elements must not accidentally alias unless the same initial reference is explicitly requested.
 
-**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D170).**
+**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D176).**
 
 - The runtime creates a root task group for `Main`. Direct async calls and explicit group spawns create children of the current group; task-group context follows async execution but is not a synchronization context and never implies thread affinity.
 - Leaving a group waits for all descendants, even if their task handles were ignored. Safe v1 has no detached tasks, fire-and-forget API, or general blocking `Task.Wait`; asynchronous entry points provide the synchronous/runtime bridge. Raw OS-thread creation is `unsafe`; any safe thread wrapper must be scoped and enforce the same `Sendable` rules.
@@ -416,7 +422,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D170 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D176 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -429,7 +435,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D170 | See Section 3 | Accepted 2026-12-27 |
+| D1–D176 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

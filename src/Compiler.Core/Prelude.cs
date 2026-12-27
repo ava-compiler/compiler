@@ -49,8 +49,42 @@ internal static class Prelude
             }
         }
 
-        // What tasks have in common. A task is in its group's list until it has ended.
-        synchronized abstract class __Work
+        // The runtime knows where these two fields are.
+        synchronized abstract class __Shared
+        {
+            public int __lock;
+            public int __state;
+
+            // Only for a few instructions at a time. It must not be held while calling a program's code.
+            public void __Lock()
+            {
+                var attempt = 0;
+                while (ava_atomic_exchange(this, 16, 1) != 0)
+                {
+                    ava_spin(attempt);
+                    attempt = attempt % 1024 + 1;
+                }
+            }
+
+            // Threads see each other's stores in order, so everything stored before this is visible to the next owner.
+            public void __Unlock() => __lock = 0;
+
+            // Also makes sure that this thread's later loads happen after its earlier stores.
+            public void __UnlockInOrder()
+            {
+                ava_atomic_exchange(this, 16, 0);
+            }
+
+            public int __ExchangeState(int value) => ava_atomic_exchange(this, 20, value);
+            public bool __ChangeState(int expected, int value) => ava_atomic_compare_exchange(this, 20, expected, value);
+        }
+
+        // What tasks have in common. One that has paused or waits for a thread is in its group's list until it ends.
+        //
+        // A thread owns a task while it runs its body. The state is 1 while the task is paused, when no thread owns it.
+        // Whoever changes that to 0 becomes the owner and must see to it that the body runs again. The state is 2 if
+        // something happened that the task's owner may not have seen, so the task must not pause.
+        synchronized abstract class __Work : __Shared
         {
             public readonly TaskGroup __group;
             public __Work? __previousMember;
@@ -58,9 +92,11 @@ internal static class Prelude
             public __Work? __nextReady;
             public bool __isFinished;
             public bool __isCanceled;
+            bool isMember;
+            bool isPausing;
             (() -> void)? body;
             __Work? awaited;
-            bool isPaused;
+            __Work? alsoAwaited;
             __Waiter? firstWaiter;
             __Waiter? lastWaiter;
 
@@ -69,27 +105,66 @@ internal static class Prelude
             // The body runs now, and again whenever something that it waits for has happened.
             public void __Start(() -> void body)
             {
-                __Enter(body);
+                this.body = body;
                 __Continue();
             }
 
-            public void __Enter(() -> void body)
+            // The body runs when a thread is free.
+            public void __Schedule(() -> void body, bool isUrgent)
             {
                 this.body = body;
+                isMember = true;
                 __group.__Add(this);
+                __Scheduler.__instance.__AddReady(this, isUrgent);
             }
 
             public void __Continue()
             {
-                var next = body;
-                if (next != null)
+                if (body is () -> void run)
                 {
-                    var scheduler = __Scheduler.__instance;
-                    var previous = scheduler.__group;
-                    scheduler.__group = __group;
-                    next();
-                    scheduler.__group = previous;
+                    var previous = ava_task_group();
+                    ava_set_task_group(__group);
+                    isPausing = false;
+                    run();
+                    while (isPausing && !Pause())
+                    {
+                        isPausing = false;
+                        run();
+                    }
+                    ava_set_task_group(previous);
                 }
+            }
+
+            // Called once the body has returned, because another thread may run it from here on. Returns false if
+            // there is no need to wait, so that this thread still owns the task.
+            bool Pause()
+            {
+                var first = awaited;
+                var second = alsoAwaited;
+                if (!isMember)
+                {
+                    isMember = true;
+                    __group.__Add(this);
+                }
+                if (!__ChangeState(0, 1))
+                {
+                    __state = 0;
+                    return false;
+                }
+                // Either this sees that the group was canceled, or the thread that cancels it sees the state.
+                if (__group.__IsCanceled && !MustWait(first))
+                {
+                    return !__ChangeState(1, 0);
+                }
+                if (first != null && !first.AddWaiter(this))
+                {
+                    return !__ChangeState(1, 0);
+                }
+                if (second != null && !second.AddWaiter(this))
+                {
+                    return !__ChangeState(1, 0);
+                }
+                return true;
             }
 
             // Called by 'await'. Returns whether the function has to stop here for now.
@@ -105,23 +180,42 @@ internal static class Prelude
 
             // A canceled task waits only for what is canceled too, which ends soon. It must do that, because
             // a call that is awaited at once may use objects that the caller uses in its cleanup.
-            public bool __MustWaitFor(__Work awaited) => !__group.__isCanceled || __group.__Contains(awaited.__group);
+            public bool __MustWaitFor(__Work awaited) => !__group.__IsCanceled || __group.__Contains(awaited.__group);
 
+            bool MustWait(__Work? awaited)
+            {
+                if (awaited != null)
+                {
+                    return __MustWaitFor(awaited);
+                }
+                return false;
+            }
+
+            // These take effect when the body returns. The body may run again although nothing has happened, except
+            // that an 'await' needs to run only once before what it waits for has ended or the group is canceled.
             public void __WaitFor(__Work awaited)
             {
                 this.awaited = awaited;
-                isPaused = true;
-                awaited.AddWaiter(this);
+                alsoAwaited = null;
+                isPausing = true;
             }
 
-            public void __WaitForWake()
+            public void __WaitForEither(__Work awaited, __Work other)
+            {
+                this.awaited = awaited;
+                alsoAwaited = other;
+                isPausing = true;
+            }
+
+            public void __WaitForSignal()
             {
                 awaited = null;
-                isPaused = true;
+                alsoAwaited = null;
+                isPausing = true;
             }
 
             // Called by 'await' when the function goes on. Returns whether it has to end instead.
-            public bool __IsStopped(__Work awaited) => !awaited.__isFinished || awaited.__isCanceled || __group.__isCanceled;
+            public bool __IsStopped(__Work awaited) => !awaited.__isFinished || awaited.__isCanceled || __group.__IsCanceled;
 
             public void __Stop()
             {
@@ -131,41 +225,73 @@ internal static class Prelude
 
             public void __Finish()
             {
-                __isFinished = true;
                 body = null;
+                awaited = null;
+                alsoAwaited = null;
+                if (!isMember)
+                {
+                    // It never paused, so the code that started it has not returned, and nothing can wait for it.
+                    __isFinished = true;
+                    return;
+                }
                 __group.__Remove(this);
+                __Lock();
+                __isFinished = true;
                 var next = firstWaiter;
                 firstWaiter = null;
                 lastWaiter = null;
+                __Unlock();
                 while (next != null)
                 {
-                    next.__work.__Wake();
+                    // This thread is about to look for something to do.
+                    next.__work.__Wake(false);
                     next = next.__next;
                 }
             }
 
-            public void __Wake()
+            public void __Wake(bool isUrgent)
             {
-                if (isPaused)
+                if (__ChangeState(1, 0))
                 {
-                    isPaused = false;
-                    awaited = null;
-                    __Scheduler.__instance.__AddReady(this);
+                    __Scheduler.__instance.__AddReady(this, isUrgent);
+                }
+            }
+
+            // Like Wake, but also works while the task is still about to pause. Its body must check what has happened.
+            public void __Signal(bool isUrgent)
+            {
+                while (__state != 2)
+                {
+                    if (__ChangeState(1, 0))
+                    {
+                        __Scheduler.__instance.__AddReady(this, isUrgent);
+                        return;
+                    }
+                    if (__ChangeState(0, 2))
+                    {
+                        return;
+                    }
                 }
             }
 
             public void __WakeIfCanceled()
             {
-                if (awaited is __Work work && __MustWaitFor(work))
+                if (__state == 1 && !MustWait(awaited))
                 {
-                    return;
+                    __Wake(true);
                 }
-                __Wake();
             }
 
-            void AddWaiter(__Work work)
+            // Returns false if this has ended already.
+            bool AddWaiter(__Work work)
             {
                 var waiter = new __Waiter(work);
+                __Lock();
+                if (__isFinished)
+                {
+                    __Unlock();
+                    return false;
+                }
                 if (lastWaiter is __Waiter last)
                 {
                     last.__next = waiter;
@@ -175,6 +301,8 @@ internal static class Prelude
                     firstWaiter = waiter;
                 }
                 lastWaiter = waiter;
+                __Unlock();
+                return true;
             }
         }
 
@@ -191,7 +319,7 @@ internal static class Prelude
 
             Task(TaskGroup group) : base(group) { }
 
-            public static Task<T> __Create() => new Task<T>(__Scheduler.__instance.__group);
+            public static Task<T> __Create() => new Task<T>(__Scheduler.__CurrentGroup());
             public static Task<T> __CreateIn(TaskGroup group) => new Task<T>(group);
 
             public void __Complete(T value)
@@ -225,21 +353,24 @@ internal static class Prelude
                 var outcome = Task<Option<T>>.__Create();
                 outcome.__Start(() =>
                 {
-                    if (!__isFinished && outcome.__MustWaitFor(this))
+                    if (__isFinished)
+                    {
+                        if (__isCanceled)
+                        {
+                            outcome.__Complete(None);
+                        }
+                        else
+                        {
+                            outcome.__Complete(result);
+                        }
+                    }
+                    else if (outcome.__MustWaitFor(this))
                     {
                         outcome.__WaitFor(this);
                     }
-                    else if (!__isFinished)
-                    {
-                        outcome.__Stop();
-                    }
-                    else if (__isCanceled)
-                    {
-                        outcome.__Complete(None);
-                    }
                     else
                     {
-                        outcome.__Complete(result);
+                        outcome.__Stop();
                     }
                 });
                 return outcome;
@@ -251,6 +382,10 @@ internal static class Prelude
                 {
                     panic();
                 }
+                if (milliseconds == 0)
+                {
+                    return Yield();
+                }
                 var task = Task.__Create();
                 var timer = new __Timer(task, ava_clock() + (long)milliseconds * 1000000L);
                 task.__Start(() =>
@@ -259,17 +394,35 @@ internal static class Prelude
                     {
                         task.__Complete(());
                     }
-                    else if (task.__group.__isCanceled)
+                    else if (task.__group.__IsCanceled)
                     {
                         __Scheduler.__instance.__RemoveTimer(timer);
                         task.__Stop();
                     }
                     else
                     {
-                        task.__WaitForWake();
+                        task.__WaitForSignal();
                         __Scheduler.__instance.__AddTimer(timer);
                     }
                 });
+                return task;
+            }
+
+            // Only lets other tasks run.
+            static Task Yield()
+            {
+                var task = Task.__Create();
+                task.__Schedule(() =>
+                {
+                    if (task.__group.__IsCanceled)
+                    {
+                        task.__Stop();
+                    }
+                    else
+                    {
+                        task.__Complete(());
+                    }
+                }, false);
                 return task;
             }
 
@@ -277,36 +430,36 @@ internal static class Prelude
 
             public static Task<Option<R>> Timeout<R>(int milliseconds, () -> Task<R> work)
             {
-                var scheduler = __Scheduler.__instance;
-                var outer = scheduler.__group;
+                var outer = __Scheduler.__CurrentGroup();
                 var group = TaskGroup.__Create(outer);
                 var outcome = Task<Option<R>>.__Create();
-                scheduler.__group = group;
+                ava_set_task_group(group);
                 var timer = Task.Delay(milliseconds);
                 var task = work();
-                scheduler.__group = outer;
+                ava_set_task_group(outer);
+                var isLate = false;
                 outcome.__Start(() =>
                 {
-                    if (!task.__isFinished && !timer.__isFinished)
+                    if (!task.__isFinished)
                     {
-                        outcome.__WaitFor(task);
-                        outcome.__WaitFor(timer);
-                        return;
+                        if (!timer.__isFinished)
+                        {
+                            outcome.__WaitForEither(task, timer);
+                            return;
+                        }
+                        isLate = true;
                     }
-                    var isLate = !task.__isFinished || group.__isLate;
-                    group.__isLate = isLate;
                     group.Cancel();
-                    if (group.__firstMember is __Work member)
+                    if (group.__TryClose() is __Work member)
                     {
                         outcome.__WaitFor(member);
                         return;
                     }
-                    group.__Close();
                     if (!task.__isCanceled)
                     {
                         outcome.__Complete(Some(task.__Result()));
                     }
-                    else if (isLate && !outer.__isCanceled)
+                    else if (isLate && !outer.__IsCanceled)
                     {
                         outcome.__Complete(None);
                     }
@@ -319,38 +472,42 @@ internal static class Prelude
             }
         }
 
-        synchronized sealed class TaskGroup
+        // The state is 1 once the group is canceled. A group is locked before the groups inside it.
+        synchronized sealed class TaskGroup : __Shared
         {
             readonly TaskGroup? parent;
             TaskGroup? firstChild;
             TaskGroup? previousSibling;
             TaskGroup? nextSibling;
-            public __Work? __firstMember;
-            public bool __isCanceled;
-            public bool __isLate;
+            __Work? firstMember;
             bool isClosed;
 
             TaskGroup(TaskGroup? parent) => this.parent = parent;
+
+            public bool __IsCanceled => __state != 0;
+            public bool __HasMembers => firstMember is not null;
 
             public static TaskGroup __Create(TaskGroup? parent)
             {
                 var group = new TaskGroup(parent);
                 if (parent != null)
                 {
-                    group.__isCanceled = parent.__isCanceled;
+                    parent.__Lock();
+                    group.__state = parent.__state;
                     group.nextSibling = parent.firstChild;
                     if (parent.firstChild is TaskGroup first)
                     {
                         first.previousSibling = group;
                     }
                     parent.firstChild = group;
+                    parent.__Unlock();
                 }
                 return group;
             }
 
             public static Task<T> Open<T>((TaskGroup) -> Task<T> body)
             {
-                var group = __Create(__Scheduler.__instance.__group);
+                var group = __Create(__Scheduler.__CurrentGroup());
                 var result = Task<T>.__Create();
                 var task = body(group);
                 result.__Start(() =>
@@ -364,12 +521,11 @@ internal static class Prelude
                     {
                         group.Cancel();
                     }
-                    if (group.__firstMember is __Work member)
+                    if (group.__TryClose() is __Work member)
                     {
                         result.__WaitFor(member);
                         return;
                     }
-                    group.__Close();
                     result.__Follow(task);
                 });
                 return result;
@@ -378,9 +534,9 @@ internal static class Prelude
             public Task<T> Run<T>(sendable () -> T work) where T : sendable
             {
                 var task = Task<T>.__CreateIn(this);
-                task.__Enter(() =>
+                task.__Schedule(() =>
                 {
-                    if (__isCanceled)
+                    if (__IsCanceled)
                     {
                         task.__Stop();
                     }
@@ -388,8 +544,7 @@ internal static class Prelude
                     {
                         task.__Complete(work());
                     }
-                });
-                __Scheduler.__instance.__AddReady(task);
+                }, true);
                 return task;
             }
 
@@ -397,13 +552,13 @@ internal static class Prelude
             {
                 var task = Task<T>.__CreateIn(this);
                 Task<T>? started = null;
-                task.__Enter(() =>
+                task.__Schedule(() =>
                 {
                     if (started is Task<T> known)
                     {
                         task.__Follow(known);
                     }
-                    else if (__isCanceled)
+                    else if (__IsCanceled)
                     {
                         task.__Stop();
                     }
@@ -413,30 +568,30 @@ internal static class Prelude
                         started = created;
                         task.__Follow(created);
                     }
-                });
-                __Scheduler.__instance.__AddReady(task);
+                }, true);
                 return task;
             }
 
             public void Cancel()
             {
-                if (__isCanceled)
+                if (__ExchangeState(1) != 0)
                 {
                     return;
                 }
-                __isCanceled = true;
+                __Lock();
                 var child = firstChild;
                 while (child != null)
                 {
                     child.Cancel();
                     child = child.nextSibling;
                 }
-                var member = __firstMember;
+                var member = firstMember;
                 while (member != null)
                 {
                     member.__WakeIfCanceled();
                     member = member.__nextMember;
                 }
+                __Unlock();
             }
 
             public bool __Contains(TaskGroup group)
@@ -455,27 +610,30 @@ internal static class Prelude
 
             public void __Add(__Work work)
             {
+                __Lock();
                 if (isClosed)
                 {
                     ava_panic_closed_group();
                 }
-                work.__nextMember = __firstMember;
-                if (__firstMember is __Work first)
+                work.__nextMember = firstMember;
+                if (firstMember is __Work first)
                 {
                     first.__previousMember = work;
                 }
-                __firstMember = work;
+                firstMember = work;
+                __Unlock();
             }
 
             public void __Remove(__Work work)
             {
+                __Lock();
                 if (work.__previousMember is __Work previous)
                 {
                     previous.__nextMember = work.__nextMember;
                 }
                 else
                 {
-                    __firstMember = work.__nextMember;
+                    firstMember = work.__nextMember;
                 }
                 if (work.__nextMember is __Work next)
                 {
@@ -483,23 +641,44 @@ internal static class Prelude
                 }
                 work.__previousMember = null;
                 work.__nextMember = null;
+                var isLast = firstMember is null;
+                __Unlock();
+                if (isLast && this == __Scheduler.__instance.__root)
+                {
+                    ava_pool_wake_main();
+                }
             }
 
-            public void __Close()
+            // Closes the group if all of its tasks have ended, and otherwise returns one that has not.
+            public __Work? __TryClose()
             {
-                isClosed = true;
-                if (previousSibling is TaskGroup previous)
+                __Lock();
+                var member = firstMember;
+                isClosed = member is null;
+                __Unlock();
+                if (member is null && parent is TaskGroup owner)
                 {
-                    previous.nextSibling = nextSibling;
+                    owner.RemoveChild(this);
                 }
-                else if (parent is TaskGroup owner)
+                return member;
+            }
+
+            void RemoveChild(TaskGroup child)
+            {
+                __Lock();
+                if (child.previousSibling is TaskGroup previous)
                 {
-                    owner.firstChild = nextSibling;
+                    previous.nextSibling = child.nextSibling;
                 }
-                if (nextSibling is TaskGroup next)
+                else
                 {
-                    next.previousSibling = previousSibling;
+                    firstChild = child.nextSibling;
                 }
+                if (child.nextSibling is TaskGroup next)
+                {
+                    next.previousSibling = child.previousSibling;
+                }
+                __Unlock();
             }
         }
 
@@ -508,6 +687,7 @@ internal static class Prelude
             public readonly __Work __work;
             public readonly long __due;
             public int __index;
+            public bool __isAdded;
             public bool __isDue;
 
             public __Timer(__Work work, long due)
@@ -517,27 +697,80 @@ internal static class Prelude
             }
         }
 
-        synchronized sealed class __Scheduler
+        // The tasks that one thread has made ready. Other threads take some when they have nothing else to do.
+        synchronized sealed class __Queue : __Shared
+        {
+            __Work? first;
+            __Work? last;
+            public int __turns;
+
+            public bool __IsEmpty => first is null;
+
+            public void __Add(__Work work)
+            {
+                __Lock();
+                if (last is __Work previous)
+                {
+                    previous.__nextReady = work;
+                }
+                else
+                {
+                    first = work;
+                }
+                last = work;
+                __UnlockInOrder();
+            }
+
+            public __Work? __Take()
+            {
+                if (first is null)
+                {
+                    return null;
+                }
+                __Lock();
+                var work = first;
+                if (work != null)
+                {
+                    first = work.__nextReady;
+                    if (first is null)
+                    {
+                        last = null;
+                    }
+                    work.__nextReady = null;
+                }
+                __Unlock();
+                return work;
+            }
+        }
+
+        // The lock protects the timers. The state is 1 while a thread is on its way to look for ready tasks, so that
+        // making many tasks ready wakes the threads one after the other: each wakes the next if there is more to do.
+        synchronized sealed class __Scheduler : __Shared
         {
             public static readonly __Scheduler __instance = new __Scheduler();
             public static readonly Task __finishedTask = CreateFinishedTask();
 
-            // The group that a task belongs to if the code that runs now starts it.
-            public TaskGroup __group;
-            readonly TaskGroup root;
-            __Work? firstReady;
-            __Work? lastReady;
+            public readonly TaskGroup __root;
+            readonly __Queue[] queues;
 
             // A heap: each timer is due no later than the two at twice its index plus one and two.
             __Timer?[] timers = new __Timer?[16];
             int timerCount;
+            long nextDue = 9223372036854775807L;
 
             __Scheduler()
             {
                 var group = TaskGroup.__Create(null);
-                root = group;
-                __group = group;
+                __root = group;
+                queues = new __Queue[ava_pool_size()](index => new __Queue());
+                ava_set_task_group(group);
             }
+
+            [Import("ava_pool_wake")]
+            static extern void WakeThread(() -> void worker);
+
+            [Import("ava_pool_wait"), Blocking]
+            static extern int WaitForWork();
 
             static Task CreateFinishedTask()
             {
@@ -546,69 +779,182 @@ internal static class Prelude
                 return task;
             }
 
-            public void __AddReady(__Work work)
+            // The group that a task belongs to if the code that runs now starts it.
+            public static TaskGroup __CurrentGroup()
             {
-                if (lastReady is __Work last)
+                if (ava_task_group() is TaskGroup group)
                 {
-                    last.__nextReady = work;
+                    return group;
                 }
-                else
+                return __instance.__root;
+            }
+
+            // Unless the task is urgent, this thread must soon look for something to do itself.
+            public void __AddReady(__Work work, bool isUrgent)
+            {
+                var index = ava_pool_index();
+                if (index < 0)
                 {
-                    firstReady = work;
+                    queues[0].__Add(work);
+                    CallThread();
+                    return;
                 }
-                lastReady = work;
+                queues[index].__Add(work);
+                if (isUrgent)
+                {
+                    CallThread();
+                }
+            }
+
+            void CallThread()
+            {
+                if (__state == 0 && __ChangeState(0, 1))
+                {
+                    unsafe
+                    {
+                        WakeThread(Work);
+                    }
+                }
+            }
+
+            // What every thread of the pool does, except for the one that runs Main.
+            static void Work()
+            {
+                var index = ava_pool_index();
+                // The thread was created because there is something to do, and must first say that it is looking.
+                __instance.WaitAndRun(index);
+                while (true)
+                {
+                    __instance.RunNext(index);
+                }
             }
 
             // Runs everything that is left to do.
             public void __Run()
             {
-                var untilTimers = 0;
-                while (root.__firstMember is not null)
+                while (__root.__HasMembers)
                 {
-                    if (untilTimers == 0 || firstReady is null)
-                    {
-                        WakeTimers();
-                        untilTimers = 64;
-                    }
-                    if (firstReady is __Work work)
-                    {
-                        firstReady = work.__nextReady;
-                        if (firstReady is null)
-                        {
-                            lastReady = null;
-                        }
-                        work.__nextReady = null;
-                        untilTimers = untilTimers - 1;
-                        work.__Continue();
-                    }
-                    else if (timers[0] is __Timer timer)
-                    {
-                        ava_sleep_until(timer.__due);
-                    }
-                    else
-                    {
-                        ava_panic_deadlock();
-                    }
+                    RunNext(0);
                 }
+            }
+
+            void RunNext(int index)
+            {
+                var own = queues[index];
+                own.__turns = own.__turns + 1;
+                if (own.__turns == 64)
+                {
+                    own.__turns = 0;
+                    WakeTimers();
+                }
+                if (FindReady(index) is __Work work)
+                {
+                    work.__Continue();
+                    return;
+                }
+                WakeTimers();
+                if (own.__IsEmpty)
+                {
+                    WaitAndRun(index);
+                }
+            }
+
+            void WaitAndRun(int index)
+            {
+                var result = 0;
+                unsafe
+                {
+                    result = WaitForWork();
+                }
+                if (result == 0)
+                {
+                    HandleTimers();
+                    return;
+                }
+                var work = FindReady(index);
+                __ExchangeState(0);
+                // What became ready until now did not wake a thread.
+                if (work is null)
+                {
+                    work = FindReady(index);
+                }
+                if (work != null)
+                {
+                    if (IsAnyReady())
+                    {
+                        CallThread();
+                    }
+                    work.__Continue();
+                }
+            }
+
+            __Work? FindReady(int index)
+            {
+                var offset = 0;
+                while (offset < queues.Length)
+                {
+                    var queue = queues[(index + offset) % queues.Length];
+                    if (queue.__Take() is __Work work)
+                    {
+                        if (!queue.__IsEmpty)
+                        {
+                            CallThread();
+                        }
+                        return work;
+                    }
+                    offset = offset + 1;
+                }
+                return null;
+            }
+
+            bool IsAnyReady()
+            {
+                var index = 0;
+                while (index < queues.Length)
+                {
+                    if (!queues[index].__IsEmpty)
+                    {
+                        return true;
+                    }
+                    index = index + 1;
+                }
+                return false;
             }
 
             void WakeTimers()
             {
-                if (timerCount == 0)
+                if (nextDue != 9223372036854775807L && nextDue <= ava_clock())
                 {
-                    return;
+                    HandleTimers();
                 }
-                var now = ava_clock();
-                while (timers[0] is __Timer timer && timer.__due <= now)
+            }
+
+            void HandleTimers()
+            {
+                __Lock();
+                if (timerCount != 0)
                 {
-                    __RemoveTimer(timer);
-                    timer.__isDue = true;
-                    timer.__work.__Wake();
+                    var now = ava_clock();
+                    while (timers[0] is __Timer timer && timer.__due <= now)
+                    {
+                        Remove(timer);
+                        timer.__isDue = true;
+                        timer.__work.__Signal(false);
+                    }
                 }
+                AnnounceTimer();
+                __Unlock();
+            }
+
+            void AnnounceTimer()
+            {
+                nextDue = timers[0] switch { __Timer timer => timer.__due, null => 9223372036854775807L };
+                ava_pool_set_timer(nextDue);
             }
 
             public void __AddTimer(__Timer timer)
             {
+                __Lock();
                 if (timerCount == timers.Length)
                 {
                     var larger = new __Timer?[timerCount * 2];
@@ -620,11 +966,32 @@ internal static class Prelude
                     }
                     timers = larger;
                 }
+                timer.__isAdded = true;
                 timerCount = timerCount + 1;
                 MoveUp(timer, timerCount - 1);
+                if (timer.__index == 0)
+                {
+                    AnnounceTimer();
+                }
+                __Unlock();
             }
 
             public void __RemoveTimer(__Timer timer)
+            {
+                __Lock();
+                if (timer.__isAdded && !timer.__isDue)
+                {
+                    Remove(timer);
+                    // Threads that wait for a timer that is gone only wake up too early, unless it was the last one.
+                    if (timerCount == 0)
+                    {
+                        AnnounceTimer();
+                    }
+                }
+                __Unlock();
+            }
+
+            void Remove(__Timer timer)
             {
                 timerCount = timerCount - 1;
                 if (timers[timerCount] is __Timer last)
@@ -690,6 +1057,354 @@ internal static class Prelude
                 return null;
             }
         }
+
+        synchronized sealed class __MutexWait
+        {
+            __MutexWait() { }
+
+            [Import("ava_mutex_wait")]
+            public static extern void __Wait(__Shared mutex, int offset);
+        }
+
+        // An object that one thread at a time can use. The lock is 0 if it is free, 1 if a thread has it, and 2 if
+        // others may be asleep until it is free.
+        synchronized sealed class Mutex<T> : __Shared
+        {
+            readonly T value;
+            long owner;
+
+            public Mutex(sendable () -> T create) => value = create();
+
+            public R With<R>(sendable (T) -> R use) where R : sendable
+            {
+                var thread = ava_thread_id();
+                if (owner == thread)
+                {
+                    ava_panic_locked_mutex();
+                }
+                if (!ava_atomic_compare_exchange(this, 16, 0, 1))
+                {
+                    WaitUntilFree();
+                }
+                owner = thread;
+                var result = use(value);
+                owner = 0L;
+                if (ava_atomic_exchange(this, 16, 0) == 2)
+                {
+                    ava_mutex_wake(this);
+                }
+                return result;
+            }
+
+            void WaitUntilFree()
+            {
+                var attempt = 0;
+                while (attempt < 100)
+                {
+                    if (__lock == 0 && ava_atomic_compare_exchange(this, 16, 0, 1))
+                    {
+                        return;
+                    }
+                    ava_spin(attempt);
+                    attempt = attempt + 1;
+                }
+                while (ava_atomic_exchange(this, 16, 2) != 0)
+                {
+                    unsafe
+                    {
+                        __MutexWait.__Wait(this, 16);
+                    }
+                }
+            }
+        }
+
+        // Something that waits until it can be sent or received.
+        synchronized sealed class __Transfer<T> where T : sendable
+        {
+            public readonly __Work __work;
+            public Option<T> __value;
+            public bool __isDone;
+            public bool __isAccepted;
+            public __Transfer<T>? __previous;
+            public __Transfer<T>? __next;
+
+            public __Transfer(__Work work, Option<T> value)
+            {
+                __work = work;
+                __value = value;
+            }
+        }
+
+        synchronized sealed class Channel<T> : __Shared where T : sendable
+        {
+            // Those from 'first' on hold values. After the last one comes the first.
+            readonly Option<T>[] items;
+            int first;
+            int count;
+            bool isClosed;
+
+            // Either senders, while all items are in use, or receivers, while none are.
+            __Transfer<T>? firstWaiting;
+            __Transfer<T>? lastWaiting;
+
+            public Channel(int capacity)
+            {
+                if (capacity < 1)
+                {
+                    panic();
+                }
+                items = new Option<T>[capacity](index => None);
+            }
+
+            // Whether the channel took the value, which it does not once it is closed.
+            public Task<bool> Send(T value)
+            {
+                var task = Task<bool>.__Create();
+                if (task.__group.__IsCanceled)
+                {
+                    task.__Stop();
+                    return task;
+                }
+                __Lock();
+                if (isClosed)
+                {
+                    __Unlock();
+                    task.__Complete(false);
+                    return task;
+                }
+                if (count == items.Length)
+                {
+                    var transfer = new __Transfer<T>(task, Some(value));
+                    Append(transfer);
+                    __Unlock();
+                    task.__Start(() =>
+                    {
+                        if (MustWait(transfer))
+                        {
+                            task.__WaitForSignal();
+                        }
+                        else if (transfer.__isDone)
+                        {
+                            task.__Complete(transfer.__isAccepted);
+                        }
+                        else
+                        {
+                            task.__Stop();
+                        }
+                    });
+                    return task;
+                }
+                if (firstWaiting is __Transfer<T> receiver)
+                {
+                    Unlink(receiver);
+                    receiver.__value = Some(value);
+                    receiver.__isDone = true;
+                    __Unlock();
+                    receiver.__work.__Signal(true);
+                }
+                else
+                {
+                    Put(Some(value));
+                    __Unlock();
+                }
+                task.__Complete(true);
+                return task;
+            }
+
+            // The next value, or None once the channel is closed and empty.
+            public Task<Option<T>> Receive()
+            {
+                var task = Task<Option<T>>.__Create();
+                if (task.__group.__IsCanceled)
+                {
+                    task.__Stop();
+                    return task;
+                }
+                __Lock();
+                if (count == 0 && !isClosed)
+                {
+                    var transfer = new __Transfer<T>(task, None);
+                    Append(transfer);
+                    __Unlock();
+                    task.__Start(() =>
+                    {
+                        if (MustWait(transfer))
+                        {
+                            task.__WaitForSignal();
+                        }
+                        else if (transfer.__isDone)
+                        {
+                            task.__Complete(transfer.__value);
+                        }
+                        else
+                        {
+                            task.__Stop();
+                        }
+                    });
+                    return task;
+                }
+                if (count == 0)
+                {
+                    __Unlock();
+                    task.__Complete(None);
+                    return task;
+                }
+                var value = items[first];
+                items[first] = None;
+                first = (first + 1) % items.Length;
+                count = count - 1;
+                if (firstWaiting is __Transfer<T> sender)
+                {
+                    Unlink(sender);
+                    Put(sender.__value);
+                    sender.__isAccepted = true;
+                    sender.__isDone = true;
+                    __Unlock();
+                    sender.__work.__Signal(true);
+                }
+                else
+                {
+                    __Unlock();
+                }
+                task.__Complete(value);
+                return task;
+            }
+
+            // Values that are in the channel can still be received.
+            public void Close()
+            {
+                __Lock();
+                isClosed = true;
+                while (firstWaiting is __Transfer<T> transfer)
+                {
+                    Unlink(transfer);
+                    transfer.__isDone = true;
+                    transfer.__work.__Signal(true);
+                }
+                __Unlock();
+            }
+
+            // Withdraws the transfer if its task is canceled.
+            bool MustWait(__Transfer<T> transfer)
+            {
+                if (transfer.__isDone)
+                {
+                    return false;
+                }
+                if (!transfer.__work.__group.__IsCanceled)
+                {
+                    return true;
+                }
+                __Lock();
+                if (!transfer.__isDone)
+                {
+                    Unlink(transfer);
+                }
+                __Unlock();
+                return false;
+            }
+
+            void Put(Option<T> value)
+            {
+                var index = (int)(((long)first + (long)count) % (long)items.Length);
+                items[index] = value;
+                count = count + 1;
+            }
+
+            void Append(__Transfer<T> transfer)
+            {
+                transfer.__previous = lastWaiting;
+                if (lastWaiting is __Transfer<T> last)
+                {
+                    last.__next = transfer;
+                }
+                else
+                {
+                    firstWaiting = transfer;
+                }
+                lastWaiting = transfer;
+            }
+
+            void Unlink(__Transfer<T> transfer)
+            {
+                if (transfer.__previous is __Transfer<T> previous)
+                {
+                    previous.__next = transfer.__next;
+                }
+                else
+                {
+                    firstWaiting = transfer.__next;
+                }
+                if (transfer.__next is __Transfer<T> next)
+                {
+                    next.__previous = transfer.__previous;
+                }
+                else
+                {
+                    lastWaiting = transfer.__previous;
+                }
+                transfer.__previous = null;
+                transfer.__next = null;
+            }
+        }
+
+        synchronized sealed class AtomicInt
+        {
+            int value;
+
+            public AtomicInt(int value) => this.value = value;
+
+            public int Load() => value;
+            public void Store(int value)
+            {
+                ava_atomic_exchange(this, 16, value);
+            }
+
+            // Returns the new value.
+            public int Add(int amount)
+            {
+                while (true)
+                {
+                    var current = value;
+                    var sum = current + amount;
+                    if (ava_atomic_compare_exchange(this, 16, current, sum))
+                    {
+                        return sum;
+                    }
+                }
+            }
+
+            public bool CompareExchange(int expected, int value) => ava_atomic_compare_exchange(this, 16, expected, value);
+        }
+
+        synchronized sealed class AtomicLong
+        {
+            long value;
+
+            public AtomicLong(long value) => this.value = value;
+
+            public long Load() => value;
+            public void Store(long value)
+            {
+                ava_atomic_exchange_long(this, 16, value);
+            }
+
+            // Returns the new value.
+            public long Add(long amount)
+            {
+                while (true)
+                {
+                    var current = value;
+                    var sum = current + amount;
+                    if (ava_atomic_compare_exchange_long(this, 16, current, sum))
+                    {
+                        return sum;
+                    }
+                }
+            }
+
+            public bool CompareExchange(long expected, long value) => ava_atomic_compare_exchange_long(this, 16, expected, value);
+        }
         """;
 
     private static readonly AvaType VoidPointer = new PointerType(AvaType.Unit);
@@ -704,9 +1419,20 @@ internal static class Prelude
         ["ava_arena_reset"] = AvaType.Unit,
         ["ava_arena_dispose"] = AvaType.Unit,
         ["ava_clock"] = AvaType.Long,
-        ["ava_sleep_until"] = AvaType.Unit,
-        ["ava_panic_deadlock"] = AvaType.Unit,
+        ["ava_spin"] = AvaType.Unit,
+        ["ava_atomic_exchange"] = AvaType.Int,
+        ["ava_atomic_exchange_long"] = AvaType.Long,
+        ["ava_atomic_compare_exchange"] = AvaType.Bool,
+        ["ava_atomic_compare_exchange_long"] = AvaType.Bool,
+        ["ava_mutex_wake"] = AvaType.Unit,
+        ["ava_thread_id"] = AvaType.Long,
+        ["ava_pool_size"] = AvaType.Int,
+        ["ava_pool_index"] = AvaType.Int,
+        ["ava_pool_wake_main"] = AvaType.Unit,
+        ["ava_pool_set_timer"] = AvaType.Unit,
+        ["ava_set_task_group"] = AvaType.Unit,
         ["ava_panic_closed_group"] = AvaType.Unit,
+        ["ava_panic_locked_mutex"] = AvaType.Unit,
     };
 
     /// <summary>

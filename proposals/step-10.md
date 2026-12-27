@@ -1,6 +1,6 @@
 # Proposal: threads and async (step 10)
 
-Approved on 2026-12-27 as recommended, and recorded in `DESIGN.md` as D152–D162. Part 1 (`async` on one thread) is built; see `LANGUAGE.md`. Mutexes, channels, atomics, and several threads do not exist yet. "Already decided" refers to `DESIGN.md`.
+Approved on 2026-12-27 as recommended, and recorded in `DESIGN.md` as D152–D162. Parts 1 and 2 (`async`, threads, mutexes, channels, and atomics) are built; see `LANGUAGE.md`. Waiting for files and sockets does not exist yet. "Already decided" refers to `DESIGN.md`.
 
 ## At a glance
 

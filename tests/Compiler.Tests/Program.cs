@@ -775,6 +775,7 @@ internal static partial class Program
         .. UnsafeTests,
         .. SendabilityTests.All,
         .. AsyncTests.All,
+        .. ThreadTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -1329,7 +1330,7 @@ internal static partial class Program
     }
 
     /// <param name="stress">Pass false for programs that allocate too much to collect every time.</param>
-    private static (int ExitCode, string Error) BuildAndRun(
+    internal static (int ExitCode, string Error) BuildAndRun(
         string source,
         (string Name, string Value)[]? environment = null,
         bool stress = true)

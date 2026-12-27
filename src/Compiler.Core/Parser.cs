@@ -16,7 +16,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     {
         var types = new List<TypeDeclarationSyntax>();
         do types.Add(ParseTypeDeclaration()); while (Current.Kind != TokenKind.End);
-        return new SourceFile(types, tokens.Any(token => token.Text is TaskRules.TaskClass or "TaskGroup"));
+        return new SourceFile(types, tokens.Any(token => token.Text is TaskRules.TaskClass or "TaskGroup" or "Channel"));
     }
 
     private TypeDeclarationSyntax ParseTypeDeclaration()

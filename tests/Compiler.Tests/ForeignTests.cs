@@ -46,6 +46,9 @@ internal static partial class Program
         ("callback panic", () => AssertProgramPanic("", "[Import(\"atexit\")] static extern int AtExit(() -> void f); static void F() { panic(); } static int Main() { unsafe { AtExit(F); } return 42; }", "Ava panic")),
         ("collection during callback", CollectionDuringCallback),
         ("collection during blocking call", CollectionDuringBlockingCall),
+        ("tasks on threads of C", () => AssertWithC(
+            "class Program { static readonly Channel<int> C = new Channel<int>(1); [Import(\"start\"), Blocking] static extern void Start(() -> void f); static async Task Later(int x) { await Task.Delay(1); await C.Send(x); } static void Work() { _ = C.Send(1); _ = Later(2); } static async Task<int> Main() { var i = 0; while (i < 14) { unsafe { Start(Work); } i = i + 1; } var sum = 0; while (i > 0) { i = i - 1; if ((await C.Receive(), await C.Receive()) is (Some(var x), Some(var y))) { sum = sum + x + y; } } return sum; } }",
+            "#include <pthread.h>\n#include <semaphore.h>\n#include \"ava_runtime.h\"\nstatic sem_t ready; static void *run(void *f) { ava_thread_register(); sem_post(&ready); ((void (*)(void))f)(); ava_thread_unregister(); return 0; }\nvoid start(void (*f)(void)) { pthread_t t; sem_init(&ready, 0, 0); pthread_create(&t, 0, run, (void *)f); pthread_detach(t); sem_wait(&ready); }")),
         ("callback on unregistered thread", () =>
         {
             var (exitCode, error) = BuildWithC(

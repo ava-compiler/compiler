@@ -1255,6 +1255,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             {
                 if (call.Name is "Some" or "Ok" or "Err")
                     return BindVariant(call, flow);
+                if (call.Name == "ava_task_group" && Prelude.Declares(owner.Definition))
+                    return new HirRuntimeCall(call.Name, [], new NullableType(symbols.Types.Find("TaskGroup")!.Instantiate([])));
                 if (Prelude.RuntimeFunctions.TryGetValue(call.Name, out var runtimeResult) && Prelude.Declares(owner.Definition))
                     return new HirRuntimeCall(call.Name, call.Arguments.Select(argument => BindValue(argument, flow)).ToArray(), runtimeResult);
                 if (Resolve(call.Name) is not null || (call.TypeArguments.Count == 0 && HasField(call.Name)))

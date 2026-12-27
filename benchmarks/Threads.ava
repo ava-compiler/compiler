@@ -1,0 +1,123 @@
+// Shares work between threads: calculating, allocating, a mutex that all of them want, and a channel.
+class Total
+{
+    long sum;
+    public long Sum => sum;
+    public void Add(long amount) => sum = sum + amount;
+}
+
+class Node(int value, Node? next)
+{
+    public readonly int Value = value;
+    public readonly Node? Next = next;
+}
+
+class Program
+{
+    static long Calculate(int seed)
+    {
+        var state = (long)seed;
+        var count = 0;
+        while (count < 5000000)
+        {
+            state = (state * 48271L + 11L) % 2147483647L;
+            count = count + 1;
+        }
+        return state;
+    }
+
+    static long Allocate(int seed)
+    {
+        var sum = 0L;
+        var round = 0;
+        while (round < 500)
+        {
+            Node? list = null;
+            var count = 0;
+            while (count < 5000)
+            {
+                list = new Node(count, list);
+                count = count + 1;
+            }
+            while (list != null)
+            {
+                sum = sum + (long)(list.Value % seed);
+                list = list.Next;
+            }
+            round = round + 1;
+        }
+        return sum;
+    }
+
+    // Runs the function 64 times and adds the results.
+    static async Task<long> RunAll(sendable (int) -> long work) => await TaskGroup.Open(async group =>
+    {
+        var total = new Mutex<Total>(() => new Total());
+        await TaskGroup.Open(async inner =>
+        {
+            var index = 1;
+            while (index <= 64)
+            {
+                var seed = index;
+                _ = inner.Run(() =>
+                {
+                    var result = work(seed);
+                    total.With(t => t.Add(result));
+                    return 0;
+                });
+                index = index + 1;
+            }
+        });
+        return total.With(t => t.Sum);
+    });
+
+    static async Task<long> Lock()
+    {
+        var total = new Mutex<Total>(() => new Total());
+        await RunAll(seed =>
+        {
+            var count = 0;
+            while (count < 20000)
+            {
+                total.With(t => t.Add(1L));
+                count = count + 1;
+            }
+            return 0L;
+        });
+        return total.With(t => t.Sum);
+    }
+
+    static async Task<long> Pass()
+    {
+        var channel = new Channel<int>(64);
+        return await TaskGroup.Open(async group =>
+        {
+            _ = group.RunAsync(async () =>
+            {
+                var next = 1;
+                while (next <= 500000)
+                {
+                    await channel.Send(next);
+                    next = next + 1;
+                }
+                channel.Close();
+                return 0;
+            });
+            var sum = 0L;
+            while (await channel.Receive() is Some(var value))
+            {
+                sum = sum + (long)value;
+            }
+            return sum;
+        });
+    }
+
+    static async Task<int> Main()
+    {
+        var calculated = await RunAll(seed => Calculate(seed));
+        var allocated = await RunAll(seed => Allocate(seed));
+        var locked = await Lock();
+        var passed = await Pass();
+        return (calculated > 0L && allocated > 0L && locked == 1280000L && passed == 125000250000L) switch { true => 0, _ => 1 };
+    }
+}

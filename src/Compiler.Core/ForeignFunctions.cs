@@ -17,6 +17,9 @@ internal static class ForeignFunctions
     /// <summary>Requires a signature that C code can have too.</summary>
     public static void Check(FunctionSymbol function)
     {
+        // The library passes objects to the runtime, which knows how to deal with them.
+        if (Prelude.Declares(function.Owner))
+            return;
         if (function.AllParameters.Count != 0)
             throw new CompilationException("An 'extern' function and the type that contains it cannot be generic.", function.Position);
         foreach (var (type, syntax) in function.ParameterTypes.Zip(function.Syntax.Parameters))

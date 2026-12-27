@@ -841,7 +841,7 @@ A `static extern` function with `[Import("name")]` stands for the C function of 
 - **Strings** are copied for the call, with a zero at the end. C must not keep the pointer or free it. A string that itself contains a zero character panics. `null` becomes a null pointer.
 - **Functions:** the argument must be the name of a static function that is not generic, or `null` if the parameter allows it. C may keep the pointer and call it at any time, except in a signal handler. A panic in it ends the program.
 - **`[Blocking]`** is for a C function that may wait or run for long. Other threads can then collect garbage in the meantime. Without it, they wait until the function returns or calls back.
-- **Threads** that C code creates must call `ava_thread_register()` from `ava_runtime.h` before they call an Ava function, and `ava_thread_unregister()` before they exit. They cannot use tasks yet.
+- **Threads** that C code creates must call `ava_thread_register()` from `ava_runtime.h` before they call an Ava function, and `ava_thread_unregister()` before they exit. They can start tasks and send to channels, but not wait for them.
 - C code must not jump out of or through Ava code, as `longjmp` and C++ exceptions do.
 
 Object files and libraries to link with are listed after the program:
@@ -901,7 +901,8 @@ A type is **sendable** if several threads can hold the same value without a data
 | Classes and interfaces | If declared `readonly` |
 | `sendable (A) -> R` | Yes |
 | `(A) -> R` | No, because it may have captured something that can change |
-| `Task<T>` and `TaskGroup` | Yes |
+| `Task<T>`, `TaskGroup`, `Channel<T>`, `AtomicInt`, and `AtomicLong` | Yes |
+| `Mutex<T>` | Yes, even if `T` is not |
 | Arrays and slices | No, because their elements can change |
 | Type parameters | With `where T : sendable` |
 
@@ -996,7 +997,7 @@ class Program
 
 An `async` function returns a `Task<T>`, which stands for work that may not be done yet. `Task` is short for `Task<()>`, for work without a result. Inside the function, `return` takes the `T` itself.
 
-Calling the function runs it until it has to wait for the first time. Then the caller goes on. `await task` pauses the function around it until the task ends, and has the value of its result. Other tasks run in the meantime. A finished task can be awaited any number of times.
+Calling the function runs it, on the caller's thread, until it has to wait for the first time. Then the caller goes on. `await task` pauses the function around it until the task ends, and has the value of its result. Other tasks run in the meantime. A finished task can be awaited any number of times.
 
 - `await` binds like `-x`, so `await a + await b` adds two results. To use a member of a result, write `(await f()).X`.
 - Lambdas can be async too: `async x => await Fetch(x) + 1`.
@@ -1005,7 +1006,15 @@ Calling the function runs it until it has to wait for the first time. Then the c
 - An abstract or interface method is declared without `async`, as `Task<int> F();`.
 - The program ends once every task has ended, even if `Main` returns earlier.
 
-All tasks run on one thread for now. A function that calculates for long without `await` therefore holds up the others. `await Task.Delay(0)` lets them run.
+### Threads
+
+Tasks share a pool of threads, one for each processor core. The environment variable `AVA_THREADS` changes the number for a compiled program. After an `await`, a function may go on on another thread. That never matters to the function itself, and the [rules for sharing](#sharing-values-with-tasks) rule out data races.
+
+Calling an async function does not use another thread until it first waits. To calculate in parallel, use [`group.Run`](#groups).
+
+A thread runs a task until its next `await`. Tasks that calculate for long on every thread therefore hold up the others. `await Task.Delay(0)` lets them run.
+
+### Functions for tasks
 
 | Function | What it does |
 |---|---|
@@ -1079,7 +1088,7 @@ class Program
 
 Every task belongs to a group, and a group waits for all of its tasks. No task can therefore be forgotten or outlive the code that depends on it. `TaskGroup.Open(f)` creates a group, passes it to `f`, and ends when `f` and all tasks of the group have. The result is that of `f`.
 
-- **`group.Run(f)`** adds a task that calls an ordinary function. It starts when the current task pauses.
+- **`group.Run(f)`** adds a task that calls an ordinary function, usually on another thread and at the same time as the code that follows.
 - **`group.RunAsync(f)`** does the same for a function that returns a task.
 - Calling an async function adds its task to the group of the task that calls it. The function given to `Open` belongs to the group around the new one.
 - Both functions must be `sendable`, and so must their results.
@@ -1126,6 +1135,108 @@ class Program
 
 `Dispose()` cannot use `await`.
 
+### Mutexes
+
+```csharp
+class Scores
+{
+    int best;
+
+    public int Best => best;
+
+    public void Add(int score)
+    {
+        if (score > best) { best = score; }
+    }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var scores = new Mutex<Scores>(() => new Scores());
+        await TaskGroup.Open(async group =>
+        {
+            _ = group.Run(() => { scores.With(s => s.Add(30)); return 0; });
+            _ = group.Run(() => { scores.With(s => s.Add(42)); return 0; });
+        });
+        return scores.With(s => s.Best);
+    }
+}
+```
+
+A `Mutex<T>` lets tasks share an object that can change. It creates the object itself, and only one thread at a time can use it, through `mutex.With(f)`. The result is that of `f`.
+
+- Both functions must be `sendable`, and so must the result of `f`. The object can therefore not get out.
+- `f` cannot use `await`. Keep it short, because other threads wait for it.
+- Locking a mutex again inside its own `With` panics.
+- Two tasks that lock the same two mutexes in opposite orders can wait for each other forever. This is not detected.
+
+### Channels
+
+```csharp
+class Program
+{
+    static async Task<int> Main()
+    {
+        var channel = new Channel<int>(2);
+        return await TaskGroup.Open(async group =>
+        {
+            _ = group.RunAsync(async () =>
+            {
+                await channel.Send(20);
+                await channel.Send(21);
+                await channel.Send(1);
+                channel.Close();
+                return 0;
+            });
+            var sum = 0;
+            while (await channel.Receive() is Some(var value))
+            {
+                sum = sum + value;
+            }
+            return sum;
+        });
+    }
+}
+```
+
+A `Channel<T>` passes values from task to task, in order. The number is how many values it holds at most, and must be at least 1. `T` must be sendable.
+
+| Function | Result |
+|---|---|
+| `await channel.Send(value)` | Waits while the channel is full. `true`, or `false` if the channel is closed and did not take the value. |
+| `await channel.Receive()` | Waits while the channel is empty. `Some(value)`, or `None` once it is closed and empty. |
+| `channel.Close()` | Ends every `Send` that waits, with `false`. Values in the channel can still be received. |
+
+Each value goes to one receiver. If a task is canceled just as it receives a value, that value is lost.
+
+### Atomic numbers
+
+```csharp
+class Program
+{
+    static async Task<int> Main()
+    {
+        var count = new AtomicInt(0);
+        await TaskGroup.Open(async group =>
+        {
+            _ = group.Run(() => count.Add(40));
+            _ = group.Run(() => count.Add(2));
+        });
+        return count.Load();
+    }
+}
+```
+
+`AtomicInt` and `AtomicLong` are numbers that threads can change at the same time.
+
+| Function | What it does |
+|---|---|
+| `Load()` and `Store(value)` | Reads or replaces the number |
+| `Add(amount)` | Adds, and returns the new number. Panics on overflow. |
+| `CompareExchange(expected, value)` | Replaces the number only if it is the expected one, and returns whether it was |
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -1139,7 +1250,9 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - running out of heap memory;
 - in unsafe code, a negative allocation size or a disposed arena;
 - a negative delay, or using a task group that has ended;
-- tasks that all wait for each other.
+- a channel without room for a value;
+- locking a mutex again while using its object;
+- tasks that all wait for each other, unless a thread that C code created is registered and could still end the wait.
 
 Running out of stack, for example through endless recursion, also ends the program, but as a segmentation fault without a message.
 
@@ -1154,5 +1267,5 @@ Running out of stack, for example through endless recursion, also ends the progr
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)
-- More than one thread, and waiting for files and sockets
+- Waiting for files and sockets without blocking a thread
 - Programs of more than one file, namespaces, and packages

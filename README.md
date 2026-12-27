@@ -53,12 +53,12 @@ An interface, virtual, or function-value call loads the target from a table inde
 
 Objects and arrays are managed by a precise, generational, compacting, stop-the-world collector (`runtime/gc.c`). New objects go in a nursery. Minor collections copy its survivors to the old generation, and full collections also slide the live old objects together.
 
-Environment variables of the compiled program control it:
+Environment variables of the compiled program control it. `AVA_THREADS` sets the number of threads that run tasks, which is otherwise the number of processor cores.
 
 | Variable | Meaning |
 |---|---|
 | `AVA_GC_HEAP_LIMIT` | Largest old generation, in MiB. The default is the machine's memory. |
-| `AVA_GC_NURSERY` | Nursery size, in MiB. The default is 8. |
+| `AVA_GC_NURSERY` | Nursery size, in MiB. The default is 8 for each thread, up to 64. |
 | `AVA_GC_STATS=1` | Prints collection counts and pause times at exit. |
 | `AVA_GC_STRESS=1` | Collects at every opportunity, to find bugs in the compiler or in C code. |
 

@@ -75,6 +75,9 @@ struct ava_thread {
     char *next;
     char *limit;
     struct foreign_call *foreign_calls; /* Those under way, latest first. */
+    char *dirty; /* Memory that was just allocated and that the thread has yet to clear. */
+    size_t dirty_size;
+    struct ava_object *task_group; /* The one that code running now adds tasks to, or null. */
     enum thread_state state;
     struct context *context; /* The Ava code that is stopped, if any. */
     struct ava_thread *previous_thread;
@@ -106,6 +109,7 @@ static pthread_cond_t thread_stopped = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t world_resumed = PTHREAD_COND_INITIALIZER;
 static bool collecting;
 static struct ava_thread *threads;
+static int32_t thread_count;
 static struct ava_handle *handles;
 
 /* ---- Heap ---- */
@@ -116,10 +120,13 @@ enum { CARD_SHIFT = 9, CARD_SIZE = 1 << CARD_SHIFT };
 #define KIB ((size_t)1024)
 #define MIB (1024 * KIB)
 #define LOCAL_BUFFER_SIZE (32 * KIB)
+enum { NURSERY_THREADS = 8 }; /* With more threads than this, the nursery no longer grows. */
 #define MINIMUM_THRESHOLD (32 * MIB)
 #define POISON_LIMIT (16 * MIB)
 
-static size_t nursery_size = 8 * MIB;
+static size_t nursery_size = 8 * MIB; /* Of the part in use, which grows with the number of threads. */
+static size_t nursery_capacity;
+static size_t nursery_size_per_thread;
 static char *nursery;
 static char *old_start;
 static char *old_top;
@@ -178,7 +185,7 @@ __attribute__((noreturn)) static void out_of_memory(void) {
 }
 
 static bool is_young(const void *address) {
-    return (uintptr_t)address - (uintptr_t)nursery < nursery_size;
+    return (uintptr_t)address - (uintptr_t)nursery < nursery_capacity;
 }
 
 /* Null and constant strings, which are read-only parts of the program, are neither young nor old. */
@@ -368,8 +375,10 @@ static void visit_roots(visitor visit) {
         visit(&handle->object);
     for (uint32_t index = 0; index < ava_static_root_count; index++)
         visit(ava_static_roots[index]);
-    for (struct ava_thread *thread = threads; thread != NULL; thread = thread->next_thread)
+    for (struct ava_thread *thread = threads; thread != NULL; thread = thread->next_thread) {
         visit_stack(thread, visit);
+        visit(&thread->task_group);
+    }
     /* A pin keeps its object alive, and minor collections never move it into the old generation. */
     for (size_t index = 0; index < pinned_count; index++)
         visit_object(pinned[index], visit);
@@ -617,7 +626,7 @@ static void record_pause(double pause) {
 /* Fits every survivor of the nursery, which each collection must be able to rely on. */
 static bool has_headroom(size_t size) {
     size_t available = (size_t)(old_end - old_top);
-    return available >= nursery_size && available - nursery_size >= size;
+    return available >= nursery_capacity && available - nursery_capacity >= size;
 }
 
 /* The caller holds the lock and no other collection is under way. */
@@ -662,6 +671,9 @@ static void collect(bool full) {
         memset(nursery_next, 0xDB, (size_t)(end - nursery_next));
     }
     next_gap = 0;
+    size_t wanted_size = nursery_size_per_thread * (size_t)thread_count;
+    if (wanted_size > nursery_size)
+        nursery_size = wanted_size < nursery_capacity ? wanted_size : nursery_capacity;
     advance_nursery();
 
     allocated_before = statistics.allocated;
@@ -697,6 +709,13 @@ static void leave_runtime(void) {
     pthread_mutex_unlock(&lock);
 }
 
+/* A collection cannot start before this is done, because the thread is still running. */
+static void clear_allocated(void) {
+    if (ava_thread.dirty_size != 0)
+        memset(ava_thread.dirty, 0, ava_thread.dirty_size);
+    ava_thread.dirty_size = 0;
+}
+
 static bool stress_full(void) {
     return ++stress_count % 4 == 0;
 }
@@ -715,7 +734,9 @@ static char *take_from_nursery(size_t needed, size_t wanted, char **limit) {
     *limit = start + size;
     nursery_next += size;
     statistics.allocated += size;
-    return memset(start, 0, size);
+    ava_thread.dirty = start;
+    ava_thread.dirty_size = size;
+    return start;
 }
 
 static char *allocate_young(size_t size) {
@@ -738,14 +759,15 @@ static char *allocate_old(size_t size) {
     statistics.allocated += size;
     if (start < old_untouched) {
         size_t dirty = (size_t)(old_untouched - start);
-        memset(start, 0, dirty < size ? dirty : size);
+        ava_thread.dirty = start;
+        ava_thread.dirty_size = dirty < size ? dirty : size;
     }
     if (old_top > old_untouched)
         old_untouched = old_top;
     return start;
 }
 
-/* The caller has entered the runtime. Objects too large to copy cheaply start out old. */
+/* The caller has entered the runtime and clears the memory after leaving it. Objects too large to copy cheaply start out old. */
 static struct ava_object *allocate(size_t size) {
     bool collected = false;
     bool collected_fully = false;
@@ -790,8 +812,9 @@ __attribute__((used)) void ava_runtime_allocate_object(struct context *context) 
     uint64_t type_index = context->registers[R11];
     enter_runtime(context);
     struct ava_object *object = allocate(ava_types[type_index]->size);
-    object->header = type_index;
     leave_runtime();
+    clear_allocated();
+    object->header = type_index;
     context->registers[RAX] = (uint64_t)object;
 }
 
@@ -813,6 +836,7 @@ __attribute__((used)) void ava_runtime_allocate_array(struct context *context) {
         enter_runtime(context);
         array = allocate(size);
         leave_runtime();
+        clear_allocated();
     }
     array->header = type_index;
     array->length = (int32_t)length;
@@ -902,20 +926,29 @@ static char *reserve(size_t size) {
 static void initialize(void) {
     size_t physical = (size_t)sysconf(_SC_PHYS_PAGES) * (size_t)sysconf(_SC_PAGESIZE);
     size_t limit = size_setting("AVA_GC_HEAP_LIMIT", physical / MIB * MIB);
-    nursery_size = size_setting("AVA_GC_NURSERY", nursery_size);
+    size_t nursery_setting = size_setting("AVA_GC_NURSERY", 0);
+    if (nursery_setting != 0)
+        nursery_size = nursery_capacity = nursery_setting;
+    else
+        nursery_capacity = nursery_size * NURSERY_THREADS;
+    nursery_size_per_thread = nursery_size;
     const char *stress_setting = getenv("AVA_GC_STRESS");
     stress = stress_setting != NULL && strcmp(stress_setting, "0") != 0;
     const char *statistics_setting = getenv("AVA_GC_STATS");
     statistics.enabled = statistics_setting != NULL && strcmp(statistics_setting, "0") != 0;
 
     /* Address space may be restricted, in which case a smaller heap is better than none. */
-    size_t size = nursery_size + limit + nursery_size; /* The last part is headroom for survivors. */
+    size_t size = nursery_capacity + limit + nursery_capacity; /* The last part is headroom for survivors. */
     while ((nursery = reserve(size)) == NULL) {
         size = size / 2 / MIB * MIB;
-        if (size < nursery_size * 3)
-            out_of_memory();
+        if (size < nursery_capacity * 3) {
+            /* Rather have a small nursery than none. */
+            nursery_capacity = nursery_size;
+            if (size < nursery_size * 3)
+                out_of_memory();
+        }
     }
-    old_start = old_top = old_untouched = nursery + nursery_size;
+    old_start = old_top = old_untouched = nursery + nursery_capacity;
     old_end = nursery + size;
     unsigned char *cards = (unsigned char *)reserve((size >> CARD_SHIFT) + 1);
     starts = (unsigned char *)reserve((size >> CARD_SHIFT) + 1);
@@ -945,6 +978,7 @@ void ava_thread_register(void) {
     if (threads != NULL)
         threads->previous_thread = &ava_thread;
     threads = &ava_thread;
+    __atomic_fetch_add(&thread_count, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&lock);
 }
 
@@ -963,9 +997,27 @@ void ava_thread_unregister(void) {
         threads = ava_thread.next_thread;
     if (ava_thread.next_thread != NULL)
         ava_thread.next_thread->previous_thread = ava_thread.previous_thread;
+    __atomic_fetch_sub(&thread_count, 1, __ATOMIC_RELAXED);
     ava_thread.state = THREAD_UNREGISTERED;
     ava_thread.next = ava_thread.limit = NULL;
     pthread_mutex_unlock(&lock);
+}
+
+int32_t ava_registered_threads(void) {
+    return __atomic_load_n(&thread_count, __ATOMIC_RELAXED);
+}
+
+struct ava_object *ava_task_group(void) {
+    return ava_thread.task_group;
+}
+
+void ava_set_task_group(struct ava_object *group) {
+    ava_thread.task_group = group;
+}
+
+/* Identifies the thread as long as it runs. */
+int64_t ava_thread_id(void) {
+    return (int64_t)(intptr_t)&ava_thread;
 }
 
 void ava_thread_enter(void) {

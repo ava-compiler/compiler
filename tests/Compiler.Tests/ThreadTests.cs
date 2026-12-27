@@ -1,0 +1,83 @@
+using static Ava.Compiler.Tests.Program;
+
+namespace Ava.Compiler.Tests;
+
+/// <summary>Tasks on several threads, and what they share.</summary>
+internal static class ThreadTests
+{
+    private const string Types = "class Data { public int Value; public void Add(int x) { Value = Value + x; } } ";
+
+    public static readonly (string Name, Action Body)[] All =
+    [
+        Runs("many tasks", "return await TaskGroup.Open(async group => { var tasks = new Task<int>?[100]; var i = 0; while (i < 100) { var n = i; tasks[i] = group.Run(() => n); i = i + 1; } var sum = 0; while (i > 0) { i = i - 1; if (tasks[i] is Task<int> t) { sum = sum + await t; } } return sum - 4908; });"),
+        // Both functions wait until the other one runs.
+        ("threads: tasks run in parallel", () => AssertThreads("return await TaskGroup.Open(async group => { var a = new AtomicInt(0); var x = group.Run(() => { a.Add(1); while (a.Load() < 2) { } return 20; }); var y = group.Run(() => { a.Add(1); while (a.Load() < 2) { } return 22; }); return await x + await y; });", "2", "4")),
+        ("threads: timer during a long calculation", () => AssertThreads("return await TaskGroup.Open(async group => { var stop = new AtomicInt(0); var x = group.Run(() => { while (stop.Load() == 0) { } return 42; }); await Task.Delay(5); stop.Store(1); return await x; });", "2", "4")),
+        ("threads: wrong setting", () => AssertFailure("AVA_THREADS", "0", 2, "AVA_THREADS must be a number from 1 to 1024")),
+
+        // Mutex.
+        Runs("mutex", "var m = new Mutex<Data>(() => new Data()); await TaskGroup.Open(async group => { var i = 0; while (i < 20) { _ = group.Run(() => { var k = 0; while (k < 50) { m.With(d => d.Add(1)); k = k + 1; } return 0; }); i = i + 1; } }); return m.With(d => d.Value) - 958;"),
+        Runs("mutex inside another", "var a = new Mutex<Data>(() => new Data()); var b = new Mutex<Data>(() => new Data()); return a.With(d => { d.Value = 40; return b.With(e => { e.Value = 2; return e.Value; }) + 0; }) + a.With(d => d.Value);"),
+        Runs("mutex in a static field", "M.With(d => { d.Value = 42; }); return M.With(d => d.Value);", "static readonly Mutex<Data> M = new Mutex<Data>(() => new Data());"),
+        ("threads: mutex locked twice", () => AssertProgramPanic(Types, "static int Main() { var m = new Mutex<Data>(() => new Data()); return m.With(d => m.With(e => 1)); }", "this code has already locked the mutex")),
+        Rejects("mutex value as a result", "var m = new Mutex<Data>(() => new Data()); return m.With(d => d).Value;", "'Data' is not sendable, which 'R' requires"),
+        Rejects("mutex value assigned to a variable", "var m = new Mutex<Data>(() => new Data()); var x = new Data(); m.With(d => { x = d; }); return x.Value;", "is not sendable, because"),
+        Rejects("mutex around a shared value", "var d = new Data(); var m = new Mutex<Data>(() => d); return 0;", "it captures 'd'"),
+        Rejects("await in a mutex", "var m = new Mutex<Data>(() => new Data()); await m.With(async d => { await Task.Delay(1); d.Value = 1; }); return 0;", "cannot be used as 'sendable (T) -> R' here"),
+
+        // Atomic numbers.
+        Runs("atomic numbers", "var a = new AtomicInt(0); var b = new AtomicLong(5000000000L); await TaskGroup.Open(async group => { var i = 0; while (i < 20) { _ = group.Run(() => { var k = 0; while (k < 50) { a.Add(1); b.Add(-1L); k = k + 1; } return 0; }); i = i + 1; } }); if (b.Load() != 4999999000L) { return 1; } b.Store(7L); if (b.CompareExchange(6L, 1L) || !b.CompareExchange(7L, 8L) || b.Load() != 8L || b.Add(2L) != 10L) { return 2; } if (a.CompareExchange(1, 0) || !a.CompareExchange(1000, 41)) { return 3; } return a.Add(1);"),
+        ("threads: atomic overflow", () => AssertProgramPanic("", "static int Main() { var a = new AtomicInt(2147483647); return a.Add(1); }", "integer overflow")),
+        ("threads: atomic long overflow", () => AssertProgramPanic("", "static int Main() { var a = new AtomicLong(-9223372036854775807L); a.Add(-2L); return 0; }", "integer overflow")),
+
+        // Channels.
+        Runs("channel in order", "var c = new Channel<int>(2); return await TaskGroup.Open(async group => { _ = group.RunAsync(async () => { var i = 0; while (i < 50) { await c.Send(i); i = i + 1; } c.Close(); return 0; }); var next = 0; while (await c.Receive() is Some(var x)) { if (x != next) { return 1; } next = next + 1; } return next - 8; });"),
+        Runs("channel between many tasks", "var c = new Channel<int>(3); var sum = new AtomicInt(0); await TaskGroup.Open(async group => { var i = 0; while (i < 5) { _ = group.RunAsync(async () => { var k = 0; while (k < 20) { await c.Send(k); k = k + 1; } return 0; }); _ = group.RunAsync(async () => { var k = 0; while (k < 20) { if (await c.Receive() is Some(var x)) { sum.Add(x); } k = k + 1; } return 0; }); i = i + 1; } }); return sum.Load() - 908;"),
+        Runs("closed channel", "var c = new Channel<string>(2); if (!await c.Send(\"a\")) { return 1; } c.Close(); c.Close(); if (await c.Send(\"b\")) { return 2; } if (await c.Receive() is Some(\"a\")) { if (await c.Receive() is None) { return 42; } } return 3;"),
+        Runs("close wakes senders and receivers", "var full = new Channel<int>(1); var empty = new Channel<int>(1); await full.Send(1); var s = full.Send(2); var r = empty.Receive(); full.Close(); empty.Close(); if (!await s && await r is None && await full.Receive() is Some(1) && await full.Receive() is None) { return 42; } return 1;"),
+        Runs("canceled receiver takes nothing", "var c = new Channel<int>(1); var r = await Task.Timeout(1, () => c.Receive()); await c.Send(42); if (r is Some(_)) { return 1; } return await c.Receive() switch { Some(var x) => x, None => 0 };"),
+        Runs("canceled sender sends nothing", "var c = new Channel<int>(1); await c.Send(42); var r = await Task.Timeout(1, () => c.Send(1)); if (r is Some(_)) { return 1; } var x = await c.Receive(); c.Close(); if (await c.Receive() is Some(_)) { return 2; } return x switch { Some(var y) => y, None => 0 };"),
+        ("threads: channel without room", () => AssertProgramPanic("", "static int Main() { var c = new Channel<int>(0); return 0; }", "Ava panic")),
+        ("threads: nobody sends", () => AssertProgramPanic("", "static async Task Main() { var c = new Channel<int>(1); await c.Receive(); }", "every task is waiting for another one")),
+        Rejects("channel of arrays", "var c = new Channel<int[]>(1); return 0;", "'int[]' is not sendable, which 'T' requires"),
+
+        // Tasks and groups before Main and on other threads.
+        Runs("task in a static field", "return await T;", "static readonly Task<int> T = Later(42);"),
+        Runs("random trees of tasks", "var seed = 1; while (seed <= 8) { var open = new AtomicInt(0); var s = seed; await Task.Timeout(3, async () => await Node(open, s, 3)); if (open.Load() != 0) { return seed; } seed = seed + 1; } return 42;",
+            "static int Next(int seed, int n) => (int)(((long)seed * 48271L + (long)n * 7919L + 11L) % 2147483647L); static async Task<int> Node(AtomicInt open, int seed, int depth) { open.Add(1); using var held = new Held(open); if (depth == 0) { await Task.Delay(seed % 3); return 1; } var kind = Next(seed, 1) % 4; var result = await TaskGroup.Open(async group => { var i = 0; while (i < 3) { var n = Next(seed, 10 + i); _ = group.RunAsync(() => Node(open, n, depth - 1)); i = i + 1; } if (kind == 0) { group.Cancel(); } if (kind == 1) { await Task.Delay(1); group.Cancel(); } return 1; }).Outcome(); return 1; }",
+            "readonly class Held(AtomicInt open) : IDisposable { readonly AtomicInt open = open; public void Dispose() { open.Add(-1); } } "),
+    ];
+
+    private const string Helpers = "static async Task<int> Later(int x) { await Task.Delay(1); return x; } ";
+
+    private static string Source(string types, string members, string body) =>
+        $"{Types}{types} class Program {{ {Helpers}{members} static async Task<int> Main() {{ {body} }} }}";
+
+    /// <summary>Runs the program on one thread, on a few, and on as many as there are cores.</summary>
+    private static (string, Action) Runs(string name, string body, string members = "", string types = "") => ($"threads: {name}", () =>
+    {
+        AssertProgram(Types + types, $"{Helpers}{members} static async Task<int> Main() {{ {body} }}", 42);
+        AssertThreads(body, ["1", "3"], members, types);
+    });
+
+    private static (string, Action) Rejects(string name, string body, string message) =>
+        ($"threads reject: {name}", () => AssertProgramError(Types, $"{Helpers} static async Task<int> Main() {{ {body} }}", message));
+
+    private static void AssertThreads(string body, params string[] counts) => AssertThreads(body, counts, "", "");
+
+    private static void AssertThreads(string body, string[] counts, string members, string types)
+    {
+        foreach (var count in counts)
+        {
+            var result = BuildAndRun(Source(types, members, body), [("AVA_THREADS", count)], stress: false);
+            Assert.Equal(42, result.ExitCode, $"With {count} threads: {result}.");
+        }
+    }
+
+    private static void AssertFailure(string variable, string value, int exitCode, string message)
+    {
+        var result = BuildAndRun(Source("", "", "return 42;"), [(variable, value)], stress: false);
+        Assert.Equal(exitCode, result.ExitCode, $"{result}");
+        Assert.True(result.Error.Contains(message, StringComparison.Ordinal), $"{result}");
+    }
+}

@@ -25,4 +25,9 @@ enum { STRING_TYPE = 3 };
 
 __attribute__((noreturn)) void ava_fatal(const char *message);
 
+uint32_t ava_identity_hash(struct ava_object *object);
+
+/* How many threads have registered and not unregistered since. */
+int32_t ava_registered_threads(void);
+
 #endif
