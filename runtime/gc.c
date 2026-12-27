@@ -995,5 +995,5 @@ void ava_handle_free(struct ava_handle *handle) {
 }
 
 void *ava_object_contents(struct ava_object *object) {
-    return object->contents;
+    return object == NULL ? NULL : object->contents;
 }

@@ -68,6 +68,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private bool isConstructor;
     private int nextVariableId;
 
+    // Whether the code being bound is in an unsafe function or block, and in an 'unchecked' expression.
+    private bool isUnsafe;
+    private bool isUnchecked;
+
+    // Pointers that 'fixed' declared, which are valid only while their arrays are pinned.
+    private readonly HashSet<int> fixedPointers = [];
+
     /// <summary>The constructor that the bound constructor calls through ': this(...)'.</summary>
     public ConstructorSymbol? ChainedConstructor { get; private set; }
 
@@ -85,7 +92,36 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// <summary>How many of the type's fields come from its base class. They come first.</summary>
     private int InheritedFieldCount => (owner.Type as ClassType)?.BaseType?.Fields.Count ?? 0;
 
-    private AvaType ResolveType(TypeSyntax syntax) => symbols.Types.Resolve(syntax, typeScope);
+    private AvaType ResolveType(TypeSyntax syntax)
+    {
+        var type = symbols.Types.Resolve(syntax, typeScope);
+        RequireSafeType(type, syntax.Position);
+        return type;
+    }
+
+    private void RequireUnsafe(string user, int position)
+    {
+        if (!isUnsafe)
+            throw new CompilationException($"{user} can only be used in unsafe code, which is an 'unsafe' block or function.", position);
+    }
+
+    private void RequireSafeType(AvaType type, int position)
+    {
+        if (!isUnsafe && type.Contains(part => part is PointerType))
+            RequireUnsafe("Pointers", position);
+    }
+
+    private void RequireSafeCall(CallableSymbol target, int position)
+    {
+        if (target.IsUnsafe)
+        {
+            RequireUnsafe(
+                target is not FunctionSymbol function ? $"This constructor of '{target.OwnerType}'"
+                    : function.Property is null ? $"Function '{function.Name}'"
+                    : $"Property '{function.Property}'",
+                position);
+        }
+    }
 
     /// <summary>The type a name refers to where a value could also be meant, or null.</summary>
     private AvaType? FindType(ExpressionSyntax syntax) => syntax switch
@@ -133,6 +169,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     public HirFunction BindFunction(FunctionSymbol function)
     {
         returnType = function.ReturnType;
+        isUnsafe = function.IsUnsafe;
         var flow = new FlowState();
         if (!function.Syntax.IsStatic)
         {
@@ -191,6 +228,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (constructor.Syntax is { CallsBase: false, ChainedArguments: { } chainedArguments })
         {
             scopes.Add(parameterScope);
+            isUnsafe = constructor.IsUnsafe;
             ChainedConstructor = BindChainedCall(owner.Type, constructor, chainedArguments, flow, body);
         }
         else
@@ -199,6 +237,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             scopes.Add(constructor.Syntax is null ? parameterScope : new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
             BindInitializers(constructor.Position, flow, body);
             scopes[0] = parameterScope;
+            isUnsafe = constructor.IsUnsafe;
             if (flow.CanContinue)
                 BindBaseCall(constructor, flow, body);
         }
@@ -243,6 +282,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var position = constructor.Position;
         var arguments = argumentSyntax.Select(argument => BindValue(argument, flow)).ToArray();
         var target = ResolveConstructor(type, arguments, argumentSyntax, position, isChained: true);
+        RequireSafeCall(target, position);
         var parameterTypes = ((IDeclaredType)type).Substitution().Apply(target.ParameterTypes);
         arguments = ConvertArguments(arguments, parameterTypes, argumentSyntax);
         var method = new MethodReference(target, ((IDeclaredType)type).Arguments);
@@ -518,6 +558,17 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 output.Add(new HirWhile(condition, body, whileStatement.Position));
                 break;
             }
+            case UnsafeStatement unsafeStatement:
+            {
+                var wasUnsafe = isUnsafe;
+                isUnsafe = true;
+                output.AddRange(BindScopedStatements(unsafeStatement.Body, flow));
+                isUnsafe = wasUnsafe;
+                break;
+            }
+            case FixedStatement fixedStatement:
+                output.Add(BindFixed(fixedStatement, flow));
+                break;
             case BreakStatement breakStatement:
                 if (loops.Count == 0)
                     throw new CompilationException("'break' must be inside a loop.", breakStatement.Position);
@@ -534,6 +585,31 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             default:
                 throw new InvalidOperationException($"Unknown statement {statement.GetType().Name}.");
         }
+    }
+
+    private HirStatement BindFixed(FixedStatement syntax, FlowState flow)
+    {
+        RequireUnsafe("'fixed'", syntax.Position);
+        var type = ResolveType(syntax.Type);
+        var target = BindExpression(syntax.Target, flow);
+        if (Diverges(target))
+        {
+            flow.CanContinue = false;
+            return new HirExpressionStatement(target, syntax.Position);
+        }
+        RequireNonNull(target, syntax.Target);
+        if (ElementType(target.Type) is not { } elementType)
+            throw new CompilationException($"'fixed' needs an array or a slice, not '{target.Type}'.", syntax.Target.Position);
+        if (type is not PointerType pointer || pointer.Element != elementType)
+            throw new CompilationException($"A fixed '{target.Type}' needs a pointer of type '{elementType}*', not '{type}'.", syntax.Type.Position);
+
+        scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+        var variable = DeclareVariable(syntax.Name, type, syntax.NamePosition);
+        fixedPointers.Add(variable.Id);
+        MarkAssigned(new HirVariable(variable), flow);
+        var body = BindScopedStatements(syntax.Body, flow);
+        scopes.RemoveAt(scopes.Count - 1);
+        return new HirFixed(variable, target, body, syntax.Position);
     }
 
     private IReadOnlyList<HirStatement> BindScopedStatements(
@@ -558,6 +634,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             AssignmentStatement assignment => TargetNames(assignment.Target),
             IfStatement branch => AssignedNames(branch.ThenBody.Concat(branch.ElseBody ?? [])),
             WhileStatement loop => AssignedNames(loop.Body),
+            UnsafeStatement block => AssignedNames(block.Body),
+            FixedStatement pin => AssignedNames(pin.Body),
             _ => [],
         });
 
@@ -698,6 +776,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         HirTuple tuple => tuple.Elements.Any(Diverges),
         HirFieldAccess field => Diverges(field.Target),
         HirElementAccess element => Diverges(element.Target) || Diverges(element.Index),
+        HirDereference access => Diverges(access.Pointer) || (access.Index is not null && Diverges(access.Index)),
         HirSlice slice => Diverges(slice.Target) ||
             (slice.Start is not null && Diverges(slice.Start)) ||
             (slice.End is not null && Diverges(slice.End)),
@@ -719,6 +798,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         expression is HirLiteral { Scalar: ScalarType.Bool, Value: 0 };
 
     private HirExpression BindExpression(ExpressionSyntax expression, FlowState flow)
+    {
+        var value = BindAnyExpression(expression, flow);
+        RequireSafeType(value.Type, expression.Position);
+        return value;
+    }
+
+    /// <summary>Binds an expression that might need unsafe code because of its type.</summary>
+    private HirExpression BindAnyExpression(ExpressionSyntax expression, FlowState flow)
     {
         switch (expression)
         {
@@ -745,6 +832,22 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                     lambda,
                     lambda.Parameters.Select(parameter => parameter.Type is null ? null : ResolveType(parameter.Type)).ToArray(),
                     flow.Clone());
+            case UncheckedExpression unchecking:
+            {
+                RequireUnsafe("'unchecked'", unchecking.Position);
+                var wasUnchecked = isUnchecked;
+                isUnchecked = true;
+                var value = BindValue(unchecking.Operand, flow);
+                isUnchecked = wasUnchecked;
+                return value;
+            }
+            case SizeOfExpression size:
+            {
+                RequireUnsafe("'sizeof'", size.Position);
+                var type = ResolveType(size.Type);
+                TypeResolver.RequireUnmanaged(type, "'sizeof' cannot measure", size.Type.Position);
+                return new HirLiteral((ulong)type.Size, ScalarType.Int);
+            }
             case InvokeExpression invoke:
                 return BindInvoke(BindExpression(invoke.Target, flow), invoke.Target, invoke.Arguments, invoke.Position, flow);
             case SwitchExpression choice:
@@ -765,6 +868,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 var target = BindExpression(index.Target, flow);
                 if (target.Type == AvaType.Never)
                     return target;
+                if (target.Type is PointerType pointer)
+                {
+                    RequirePointee(pointer, index.Position);
+                    return new HirDereference(target, ConvertToOffset(BindExpression(index.Index, flow), index.Index.Position), pointer.Element);
+                }
                 RequireNonNull(target, index.Target);
                 var elementType = ElementType(target.Type) ?? throw new CompilationException(
                     $"Type '{target.Type}' cannot be indexed.", index.Position);
@@ -816,6 +924,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             case UnaryExpression unary:
             {
                 var operand = BindExpression(unary.Operand, flow);
+                if (unary.Operator == UnaryOperator.Dereference)
+                {
+                    if (operand.Type == AvaType.Never)
+                        return operand;
+                    if (operand.Type is not PointerType pointer)
+                        throw new CompilationException($"Only a pointer can be dereferenced, not a value of type '{operand.Type}'.", unary.Position);
+                    RequirePointee(pointer, unary.Position);
+                    return new HirDereference(operand, null, pointer.Element);
+                }
                 if (unary.Operator == UnaryOperator.Negate)
                 {
                     RequireNumeric(operand.Type, unary.Position);
@@ -835,7 +952,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 }
                 return new HirUnary(
                     unary.Operator == UnaryOperator.Negate ? HirUnaryOperator.Negate : HirUnaryOperator.Not,
-                    operand);
+                    operand,
+                    isUnchecked);
             }
             case CastExpression cast:
                 return BindCast(cast, flow);
@@ -848,6 +966,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                     return operand;
                 if (operand is HirNonNull narrowed)
                     operand = narrowed.Operand;
+                if (operand.Type is PointerType)
+                    return new HirBinary(ConvertOperator(equality.Operator), operand, new HirZeroValue(operand.Type), AvaType.Bool);
                 if (operand.Type is not (NullableType or NullType))
                     throw new CompilationException($"A value of type '{operand.Type}' is never null.", equality.Position);
                 return new HirNullCheck(operand, equality.Operator == BinaryOperator.Equal);
@@ -870,6 +990,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             {
                 if (call.Name is "Some" or "Ok" or "Err")
                     return BindVariant(call, flow);
+                if (Prelude.RuntimeFunctions.TryGetValue(call.Name, out var runtimeResult) && Prelude.Declares(owner.Definition))
+                    return new HirRuntimeCall(call.Name, call.Arguments.Select(argument => BindValue(argument, flow)).ToArray(), runtimeResult);
                 if (Resolve(call.Name) is not null || (call.TypeArguments.Count == 0 && HasField(call.Name)))
                 {
                     var name = new NameExpression(call.Name, call.Position);
@@ -898,6 +1020,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException($"Type '{operand.Type}' does not implement '{target}'.", cast.Position);
             return new HirBox(operand, targetInterface);
         }
+        if (target is PointerType || operand.Type is PointerType)
+            return BindPointerCast(operand, target, cast.Position);
         if (!target.IsNumeric)
         {
             if (CanConvert(operand, target))
@@ -905,7 +1029,76 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             throw new CompilationException($"Cannot cast to '{target}'. Use 'is' to test for a type.", cast.Position);
         }
         RequireNumeric(operand.Type, cast.Position);
-        return new HirConversion(operand, target);
+        return new HirConversion(operand, target, isUnchecked);
+    }
+
+    /// <summary>Between pointer types, or between a pointer and its address as an integer.</summary>
+    private static HirExpression BindPointerCast(HirExpression operand, AvaType target, int position)
+    {
+        if (CanConvert(operand, target))
+            return ConvertPointer(operand, target);
+        if (target is PointerType && operand.Type.IsNumeric)
+            return new HirConversion(ConvertToOffset(operand, position), target, IsUnchecked: true);
+        if (operand.Type is PointerType && (target is PointerType || target == AvaType.Long || target == AvaType.ULong))
+            return new HirConversion(operand, target, IsUnchecked: true);
+        throw new CompilationException(
+            $"Cannot cast '{operand.Type}' to '{target}'. A pointer converts only to other pointers, 'long', and 'ulong'.", position);
+    }
+
+    private static HirExpression ConvertPointer(HirExpression operand, AvaType target) =>
+        operand.Type == AvaType.Null ? new HirZeroValue(target) : new HirConversion(operand, target);
+
+    private static void RequirePointee(PointerType pointer, int position)
+    {
+        if (pointer.Element == AvaType.Unit)
+            throw new CompilationException("A 'void*' does not say what it points to. Cast it to another pointer type first.", position);
+    }
+
+    /// <summary>Converts a number to a long, keeping the bits of a ulong.</summary>
+    private static HirExpression ConvertToOffset(HirExpression number, int position)
+    {
+        RequireNumeric(number.Type, position);
+        return number.Type == AvaType.Long || number.Type == AvaType.Never ? number : new HirConversion(number, AvaType.Long, IsUnchecked: true);
+    }
+
+    /// <summary>
+    /// Pointer plus or minus integer, the distance between two pointers in elements, or which of two
+    /// comes first. The arithmetic is that of the machine, without overflow checks.
+    /// </summary>
+    private static HirExpression BindPointerArithmetic(BinaryOperator operation, HirExpression left, HirExpression right, int position)
+    {
+        var pointer = (PointerType)(left.Type is PointerType ? left.Type : right.Type);
+        var isPair = !left.Type.IsNumeric && !right.Type.IsNumeric;
+        if (operation is BinaryOperator.Less or BinaryOperator.LessEqual or BinaryOperator.Greater or BinaryOperator.GreaterEqual &&
+            isPair && (CanConvert(left, right.Type) || CanConvert(right, left.Type)))
+            return new HirBinary(ConvertOperator(operation), Address(left, AvaType.ULong), Address(right, AvaType.ULong), AvaType.Bool);
+
+        var isDistance = operation == BinaryOperator.Subtract && isPair && CanConvert(left, right.Type);
+        var isOffset = (operation == BinaryOperator.Add && (IsNumericOrNever(left.Type) || IsNumericOrNever(right.Type))) ||
+            (operation == BinaryOperator.Subtract && left.Type is PointerType && IsNumericOrNever(right.Type));
+        if (!isDistance && !isOffset)
+        {
+            throw new CompilationException(
+                $"This operator is not defined for '{left.Type}' and '{right.Type}'. Pointers allow '+' and '-' with an integer, and '-' and comparisons with a pointer of the same type.",
+                position);
+        }
+        RequirePointee(pointer, position);
+        var size = new HirLiteral((ulong)pointer.Element.Size, ScalarType.Long);
+        if (isDistance)
+        {
+            var bytes = new HirBinary(
+                HirBinaryOperator.Subtract, Address(left, AvaType.Long), Address(right, AvaType.Long), AvaType.Long, IsUnchecked: true);
+            return new HirBinary(HirBinaryOperator.Divide, bytes, size, AvaType.Long);
+        }
+        var sum = new HirBinary(ConvertOperator(operation), Operand(left), Operand(right), AvaType.Long, IsUnchecked: true);
+        return new HirConversion(sum, pointer, IsUnchecked: true);
+
+        HirExpression Operand(HirExpression value) => value.Type is PointerType
+            ? Address(value, AvaType.Long)
+            : new HirBinary(HirBinaryOperator.Multiply, ConvertToOffset(value, position), size, AvaType.Long, IsUnchecked: true);
+
+        static HirExpression Address(HirExpression value, AvaType type) =>
+            value.Type == AvaType.Never ? value : new HirConversion(value, type, IsUnchecked: true);
     }
 
     private HirExpression BindVariant(CallExpression call, FlowState flow)
@@ -1052,6 +1245,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         var syntax = lambda.Syntax;
         var (savedReturnType, savedIsConstructor, savedLoops, savedReturns) = (returnType, isConstructor, loops, inferredReturns);
+        // Whether arithmetic is checked in a lambda does not depend on the expression that it is part of.
+        var wasUnchecked = isUnchecked;
+        isUnchecked = false;
         returnType = wantedReturn ?? AvaType.Unit;
         isConstructor = false;
         loops = new Stack<LoopState>();
@@ -1088,6 +1284,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         scopes.RemoveAt(scopes.Count - 1);
         lambdas.RemoveAt(lambdas.Count - 1);
+        isUnchecked = wasUnchecked;
         (returnType, isConstructor, loops, inferredReturns) = (savedReturnType, savedIsConstructor, savedLoops, savedReturns);
 
         if (wantedReturn is null)
@@ -1123,6 +1320,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     private static HirPattern BindComparePattern(ComparePatternSyntax syntax, AvaType valueType)
     {
+        if (valueType is PointerType)
+            throw new CompilationException("Patterns cannot test a pointer. Compare it with '==' instead.", syntax.Position);
         if (syntax.Literal is NullExpression)
         {
             if (valueType is not NullableType)
@@ -1373,6 +1572,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             return BindCall(accessor, accessorOwner, self, [], [], position, flow, isBaseCall);
 
         RequireAccess($"The setter of property '{name}'", accessor.Owner, accessor.Syntax.Access, self?.Type, accessorOwner, position);
+        RequireSafeCall(accessor, position);
         var declared = (IDeclaredType)accessorOwner;
         var propertyType = declared.Substitution().Apply(accessor.ParameterTypes[0]);
         var call = CreateCall(
@@ -1430,6 +1630,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireAccess(
             function.Property is null ? $"Function '{function.Name}'" : $"Property '{function.Property}'",
             function.Owner, function.Syntax.Access, self?.Type, functionOwner, position);
+        RequireSafeCall(function, position);
         if (argumentSyntax.Count != function.ParameterTypes.Count)
         {
             throw new CompilationException(
@@ -1604,6 +1805,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         var arguments = creation.Arguments.Select(argument => BindArgument(argument, flow)).ToArray();
         var target = ResolveConstructor(type, arguments, creation.Arguments, creation.Position);
+        RequireSafeCall(target, creation.Position);
         var method = new MethodReference(target, ((IDeclaredType)type).Arguments);
         var parameterTypes = ((IDeclaredType)type).Substitution().Apply(target.ParameterTypes);
         arguments = ConvertArguments(arguments, parameterTypes, creation.Arguments);
@@ -1731,7 +1933,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
     }
 
-    private HirBinary BindBinary(BinaryExpression syntax, HirExpression left, HirExpression right)
+    private HirExpression BindBinary(BinaryExpression syntax, HirExpression left, HirExpression right)
     {
         var operation = syntax.Operator;
         if (operation is BinaryOperator.And or BinaryOperator.Or)
@@ -1758,13 +1960,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             return new HirBinary(ConvertOperator(operation), left, right, AvaType.Bool);
         }
 
+        if (left.Type is PointerType || right.Type is PointerType)
+            return BindPointerArithmetic(operation, left, right, syntax.Position);
+
         var numericType = PromoteNumeric(ref left, ref right, syntax.Position);
         var resultType = operation is BinaryOperator.Equal or BinaryOperator.NotEqual
             or BinaryOperator.Less or BinaryOperator.LessEqual
             or BinaryOperator.Greater or BinaryOperator.GreaterEqual
             ? AvaType.Bool
             : numericType;
-        return new HirBinary(ConvertOperator(operation), left, right, resultType);
+        return new HirBinary(ConvertOperator(operation), left, right, resultType, isUnchecked);
     }
 
     private AvaType PromoteNumeric(
@@ -1821,6 +2026,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         if (expression is HirSwitch choice)
             return ConvertSwitch(choice, targetType, position);
+        if (targetType is PointerType)
+            return ConvertPointer(expression, targetType);
         return new HirConversion(expression, targetType);
     }
 
@@ -1866,6 +2073,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             return source == AvaType.Null ||
                 CanConvert(source is NullableType sourceNullable ? sourceNullable.Element : source, nullable.Element);
         }
+
+        if (target is PointerType pointer)
+            return source == AvaType.Null || (source is PointerType && pointer.Element == AvaType.Unit);
 
         if (target is ClassType)
             return source.SelfAndBases().Contains(target);
@@ -1944,7 +2154,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             case NameExpression name:
             {
                 if (Resolve(name.Name) is { } variable)
+                {
+                    if (fixedPointers.Contains(variable.Id) && variableDepths[variable.Id] < lambdas.Count)
+                        throw new CompilationException($"A lambda cannot use '{name.Name}', because it could run after the array is no longer fixed.", name.Position);
                     return Narrow(UseVariable(variable), flow);
+                }
                 if (!HasOwnField(name.Name) &&
                     BindProperty(owner.Type, name.Name, null, isStatic: false, isTarget, name.Position, flow) is { } property)
                     return property;
@@ -2145,6 +2359,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             place = narrowed.Operand;
         if (syntax is ThisExpression)
             throw new CompilationException("'this' cannot be assigned.", syntax.Position);
+        RequireSafeType(place.Type, syntax.Position);
+        if (place is HirVariable { Variable: var target } && fixedPointers.Contains(target.Id))
+            throw new CompilationException($"'{target.Name}' belongs to a 'fixed' statement and cannot be assigned.", syntax.Position);
         RequireAssignable(place, syntax.Position);
         var container = place;
         while (container is HirFieldAccess access)
@@ -2179,7 +2396,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException("A struct's methods cannot change it. Return a changed copy instead.", position);
             if (place is HirStaticField)
                 throw new CompilationException("Static fields are readonly.", position);
-            if (place is HirVariable or HirElementAccess or HirObjectField or HirProperty)
+            if (place is HirVariable or HirElementAccess or HirObjectField or HirProperty or HirDereference)
                 return;
             place = target ?? throw new CompilationException(
                 "Only variables, fields, and elements can be assigned.", position);

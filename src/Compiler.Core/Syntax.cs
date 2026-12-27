@@ -14,6 +14,9 @@ internal sealed record ArrayTypeSyntax(TypeSyntax Element, int Position) : TypeS
 
 internal sealed record NullableTypeSyntax(TypeSyntax Element, int Position) : TypeSyntax(Position);
 
+/// <summary><c>T*</c>, or <c>void*</c>, whose element is the unit type.</summary>
+internal sealed record PointerTypeSyntax(TypeSyntax Element, int Position) : TypeSyntax(Position);
+
 internal sealed record TupleTypeSyntax(IReadOnlyList<TypeSyntax> Elements, int Position) : TypeSyntax(Position);
 
 /// <summary><c>(int, bool) -&gt; string</c>.</summary>
@@ -52,6 +55,7 @@ internal enum MethodModifiers
     Abstract = 2,
     Override = 4,
     Sealed = 8,
+    Unsafe = 16,
 }
 
 /// <param name="BaseArguments">The arguments of the primary constructor's call to the base class, or null.</param>
@@ -104,7 +108,10 @@ internal sealed record ConstructorSyntax(
     bool CallsBase,
     IReadOnlyList<StatementSyntax> Body,
     Access Access,
-    int Position);
+    int Position)
+{
+    public bool IsUnsafe { get; init; }
+}
 
 internal sealed record ParameterSyntax(string Name, TypeSyntax Type, int Position);
 
@@ -178,6 +185,17 @@ internal sealed record WhileStatement(
     IReadOnlyList<StatementSyntax> Body,
     int Position) : StatementSyntax(Position);
 
+internal sealed record UnsafeStatement(IReadOnlyList<StatementSyntax> Body, int Position) : StatementSyntax(Position);
+
+/// <summary><c>fixed (T* name = target) { ... }</c>.</summary>
+internal sealed record FixedStatement(
+    TypeSyntax Type,
+    string Name,
+    int NamePosition,
+    ExpressionSyntax Target,
+    IReadOnlyList<StatementSyntax> Body,
+    int Position) : StatementSyntax(Position);
+
 internal sealed record BreakStatement(int Position) : StatementSyntax(Position);
 
 internal sealed record ContinueStatement(int Position) : StatementSyntax(Position);
@@ -187,6 +205,11 @@ internal sealed record ReturnStatement(ExpressionSyntax? Value, int Position) : 
 internal abstract record ExpressionSyntax(int Position);
 
 internal sealed record PanicExpression(int Position) : ExpressionSyntax(Position);
+
+/// <summary><c>unchecked(operand)</c>, in which arithmetic wraps around and casts truncate.</summary>
+internal sealed record UncheckedExpression(ExpressionSyntax Operand, int Position) : ExpressionSyntax(Position);
+
+internal sealed record SizeOfExpression(TypeSyntax Type, int Position) : ExpressionSyntax(Position);
 
 internal sealed record LiteralExpression(ulong Value, ScalarType Type, int Position) : ExpressionSyntax(Position);
 
@@ -277,6 +300,7 @@ internal enum UnaryOperator
 {
     Negate,
     Not,
+    Dereference,
 }
 
 internal sealed record UnaryExpression(UnaryOperator Operator, ExpressionSyntax Operand, int Position)

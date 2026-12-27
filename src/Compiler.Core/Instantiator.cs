@@ -65,8 +65,8 @@ internal sealed class Instantiator
 
     private MirProgram Run()
     {
-        // Code that needs no type arguments is generated whether or not Main can reach it.
-        foreach (var symbol in program.Functions.Keys.Where(symbol => symbol.AllParameters.Count == 0))
+        // The program's code that needs no type arguments is generated whether or not Main can reach it.
+        foreach (var symbol in program.Functions.Keys.Where(symbol => symbol.AllParameters.Count == 0 && !Prelude.Declares(symbol.Owner)))
         {
             var method = new MethodReference(symbol, []);
             if (symbol is StaticInitializerSymbol initializer)

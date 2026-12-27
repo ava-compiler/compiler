@@ -345,7 +345,8 @@ internal sealed class InstructionSelector
                     break;
                 }
                 Emit(new MachineNegate(destination, is64Bit));
-                Emit(new MachinePanicIf(MachineCondition.Overflow, PanicKind.Overflow));
+                if (!unary.IsUnchecked)
+                    Emit(new MachinePanicIf(MachineCondition.Overflow, PanicKind.Overflow));
                 break;
             }
             case MirBinary binary when IsComparison(binary.Operator):
@@ -414,7 +415,7 @@ internal sealed class InstructionSelector
     }
 
     private MachineAddress SelectAddress(MirAddress address) => new(
-        UseRegister(address.Base, ScalarType.Reference),
+        UseRegister(address.Base, ScalarType.Long),
         address.Index is int index ? UseRegister(index, ScalarType.Long) : null,
         address.Scale,
         address.Displacement);
@@ -425,7 +426,7 @@ internal sealed class InstructionSelector
         var is64Bit = type.Is64Bit();
         var destination = registers[binary.Destination];
 
-        if (binary.Operator == MirBinaryOperator.Multiply && type.IsUnsigned())
+        if (binary.Operator == MirBinaryOperator.Multiply && type.IsUnsigned() && !binary.IsUnchecked)
         {
             // imul only reports signed overflow, so unsigned products need the widening form.
             var right = UseRegister(binary.Right, type);
@@ -453,6 +454,8 @@ internal sealed class InstructionSelector
         var operand = UseRegisterOrImmediate32(binary.Right, type);
         Emit(new MachineMove(destination, Use(binary.Left), is64Bit));
         Emit(new MachineBinary(operation, destination, operand, is64Bit));
+        if (binary.IsUnchecked)
+            return;
         Emit(new MachinePanicIf(
             type.IsUnsigned() ? MachineCondition.Carry : MachineCondition.Overflow,
             PanicKind.Overflow));
@@ -521,8 +524,18 @@ internal sealed class InstructionSelector
         var (sourceMinimum, sourceMaximum) = source.IntegerRange();
         var (targetMinimum, targetMaximum) = target.IntegerRange();
         var operand = UseRegister(conversion.Operand, source);
+        var destination = registers[conversion.Destination];
 
-        if (sourceMinimum < targetMinimum && sourceMaximum <= targetMaximum)
+        if (conversion.IsUnchecked)
+        {
+            // Small types are always kept extended to 32 bits.
+            if (target.Size() < 4)
+            {
+                Emit(new MachineExtend(destination, operand, target.Size(), !target.IsUnsigned()));
+                return;
+            }
+        }
+        else if (sourceMinimum < targetMinimum && sourceMaximum <= targetMaximum)
         {
             Emit(new MachineCompare(operand, Zero, is64Bit));
             Emit(new MachinePanicIf(MachineCondition.Negative, PanicKind.Overflow));
@@ -542,7 +555,6 @@ internal sealed class InstructionSelector
                 PanicKind.Overflow));
         }
 
-        var destination = registers[conversion.Destination];
         if (!is64Bit && target.Is64Bit())
             Emit(new MachineExtend(destination, operand, SourceSize: 4, !source.IsUnsigned()));
         else
