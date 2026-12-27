@@ -34,7 +34,7 @@ internal abstract class CallableSymbol(
     protected internal abstract string NamePart { get; }
 
     /// <summary>Keeps '_' free as the separator. Identifiers cannot contain '.', but symbols can.</summary>
-    protected static string Mangle(string name) => name.Replace('_', '.').Replace(' ', '_');
+    protected static string Mangle(string name) => name.Replace('_', '.').Replace("$", "..").Replace(' ', '_');
 }
 
 internal sealed class FunctionSymbol(
@@ -64,6 +64,8 @@ internal sealed class FunctionSymbol(
 
     /// <summary>What C calls to call this function.</summary>
     public CallbackSymbol Callback => callback ??= new CallbackSymbol(this);
+
+    public bool IsAsync => syntax.Modifiers.HasFlag(MethodModifiers.Async);
 
     public bool IsAbstract => syntax.Modifiers.HasFlag(MethodModifiers.Abstract);
 
@@ -121,13 +123,16 @@ internal sealed class UnboxingSymbol(FunctionSymbol target)
 }
 
 /// <summary>The code of a lambda. Its first parameter is the object that holds what it captured.</summary>
-internal sealed class LambdaSymbol(CallableSymbol enclosing, FunctionType type, int position)
+/// <param name="isAsyncBody">Whether this is instead the body of the enclosing async function, which stops at 'await' and is called again to go on.</param>
+internal sealed class LambdaSymbol(CallableSymbol enclosing, FunctionType type, int position, bool isAsyncBody = false)
     : CallableSymbol(enclosing.Owner, enclosing.OwnParameters, type.ReturnType, type.Parameters, position)
 {
     /// <summary>Set once the body is bound.</summary>
     public HirFunction? Function { get; set; }
 
-    protected internal override string NamePart => $"{enclosing.NamePart}_lambda_{Position}";
+    public bool IsAsyncBody => isAsyncBody;
+
+    protected internal override string NamePart => enclosing.NamePart + (isAsyncBody ? "_async" : $"_lambda_{Position}");
 }
 
 /// <summary>Lets C code call a static function.</summary>
@@ -139,11 +144,11 @@ internal sealed class CallbackSymbol(FunctionSymbol target)
     protected internal override string NamePart => $"callback_{Mangle(target.Name)}";
 }
 
-/// <summary>The program's entry point when Main returns a Result: reports an error, if any.</summary>
-internal sealed class ResultMainSymbol(FunctionSymbol main)
+/// <summary>The program's entry point if there is more to do than calling Main.</summary>
+internal sealed class EntryPointSymbol(FunctionSymbol main)
     : CallableSymbol(main.Owner, [], AvaType.Int, [], main.Position)
 {
-    protected internal override string NamePart => "main_result";
+    protected internal override string NamePart => "main_entry";
 }
 
 internal sealed record TypeMembers(
@@ -214,6 +219,18 @@ internal sealed class ProgramSymbols
             inaccessible ??= (function, owner);
         }
         return inaccessible;
+    }
+
+    /// <summary>Calls a function of the library, which has an object unless it is static.</summary>
+    public HirCall CallLibrary(AvaType type, string name, params HirExpression[] arguments)
+    {
+        var (function, owner) = FindFunction(type, name)!.Value;
+        var parameterTypes = ((IDeclaredType)owner).Substitution().Apply(function.ParameterTypes);
+        return new HirCall(
+            new MethodReference(function, ((IDeclaredType)owner).Arguments),
+            arguments,
+            function.Syntax.IsStatic ? parameterTypes : [owner, .. parameterTypes],
+            ((IDeclaredType)owner).Substitution().Apply(function.ReturnType));
     }
 
     /// <summary>The method that objects of a class or values of a struct run for an interface or virtual method.</summary>
@@ -314,12 +331,14 @@ internal sealed class ProgramSymbols
         }
         foreach (var function in type.Functions.Values)
         {
+            if (function.IsAsync && !TaskRules.IsTask(function.ReturnType))
+                throw new CompilationException("An async function must return 'Task' or 'Task<T>'.", function.Position);
             if (declaration.Kind == DeclarationKind.Struct && function.Property is not null && function.ReturnType == AvaType.Unit)
             {
                 throw new CompilationException(
                     $"A struct's members cannot change it, so property '{function.Property}' cannot have a setter.", function.Position);
             }
-            var modifiers = function.Syntax.Modifiers & ~MethodModifiers.Unsafe;
+            var modifiers = function.Syntax.Modifiers & ~(MethodModifiers.Unsafe | MethodModifiers.Async);
             if (modifiers == MethodModifiers.None)
                 continue;
             var problem = declaration.Kind == DeclarationKind.Struct ? "The methods of a struct cannot be virtual, because nothing can derive from it."
@@ -383,6 +402,7 @@ internal sealed class ProgramSymbols
             }
             if (function.IsUnsafe && !overridden.IsUnsafe)
                 throw new CompilationException($"This cannot be 'unsafe', because safe code can call it as '{owner}.{function.Description}'.", function.Position);
+            TaskRules.CheckImplementation(function, overridden, substitution);
             function.Overridden = overridden;
             overridden.IsOverridden = true;
         }
@@ -462,6 +482,7 @@ internal sealed class ProgramSymbols
                 }
                 if (function.IsUnsafe)
                     throw new CompilationException($"This cannot be 'unsafe', because safe code can call it as '{implemented}.{method.Description}'.", function.Position);
+                TaskRules.CheckImplementation(function, method, substitution);
             }
         }
     }

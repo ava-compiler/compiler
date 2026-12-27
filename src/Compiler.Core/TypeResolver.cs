@@ -188,6 +188,8 @@ internal sealed class TypeResolver
         }
         if (Find(syntax.Name) is not { } definition)
             throw new CompilationException($"Unknown type '{syntax.Name}'.", syntax.Position);
+        if (arguments.Length == 0 && TaskRules.IsTask(definition))
+            arguments = [AvaType.Unit];
         RequireCount(definition.Parameters.Count);
         CheckArguments(definition.Parameters, arguments, syntax.Position);
         return definition.Instantiate(arguments);

@@ -227,7 +227,7 @@ internal sealed class InstructionSelector
             && block.Instructions.Count != 0
             && block.Instructions[^1].Instruction is MirBinary comparison
             && comparison.Destination == conditional.Condition
-            && IsComparison(comparison.Operator)
+            && MirValues.IsComparison(comparison.Operator)
             && useCounts[comparison.Destination] == 1
                 ? comparison
                 : null;
@@ -352,7 +352,7 @@ internal sealed class InstructionSelector
                     Emit(new MachinePanicIf(MachineCondition.Overflow, PanicKind.Overflow));
                 break;
             }
-            case MirBinary binary when IsComparison(binary.Operator):
+            case MirBinary binary when MirValues.IsComparison(binary.Operator):
             {
                 var condition = SelectComparison(binary);
                 Emit(new MachineSet(condition, registers[binary.Destination]));
@@ -659,93 +659,30 @@ internal sealed class InstructionSelector
     {
         foreach (var phi in block.Phis)
         {
-            registers.Add(phi.Destination, CreateRegister(phi.Type));
+            if (!registers.ContainsKey(phi.Destination))
+                registers.Add(phi.Destination, CreateRegister(phi.Type));
             foreach (var source in phi.Sources.Values)
                 CountUse(source);
         }
 
-        foreach (var located in block.Instructions)
+        foreach (var (instruction, _) in block.Instructions)
         {
-            switch (located.Instruction)
+            if (instruction is MirConstant constant)
             {
-                case MirConstant constant:
-                    constants.Add(constant.Destination, new Immediate(constant.Type.Is64Bit()
-                        ? unchecked((long)constant.Value)
-                        : unchecked((int)constant.Value)));
-                    break;
-                case MirUnary unary:
-                    registers.Add(unary.Destination, CreateRegister(unary.OperandType));
-                    CountUse(unary.Operand);
-                    break;
-                case MirConversion conversion:
-                    registers.Add(conversion.Destination, CreateRegister(conversion.TargetType));
-                    CountUse(conversion.Operand);
-                    break;
-                case MirBinary binary:
-                    registers.Add(binary.Destination, CreateRegister(
-                        IsComparison(binary.Operator) ? ScalarType.Bool : binary.OperandType));
-                    CountUse(binary.Left);
-                    CountUse(binary.Right);
-                    break;
-                case MirCall call:
-                    foreach (var (leaf, destination) in call.ReturnType.Leaves.Zip(call.Destinations))
-                        registers.Add(destination, CreateRegister(leaf.Type));
-                    foreach (var value in call.Arguments.SelectMany(argument => argument.Values))
-                        CountUse(value);
-                    if (call.Hidden is int hidden)
-                        CountUse(hidden);
-                    break;
-                case MirSymbolAddress address:
-                    registers.Add(address.Destination, CreateRegister(address.Type));
-                    break;
-                case MirAllocateObject allocation:
-                    registers.Add(allocation.Destination, CreateRegister(ScalarType.Reference));
-                    CountUse(allocation.TypeIndex);
-                    break;
-                case MirAllocateArray allocation:
-                    registers.Add(allocation.Destination, CreateRegister(ScalarType.Reference));
-                    CountUse(allocation.Length);
-                    CountUse(allocation.TypeIndex);
-                    break;
-                case MirBoundsCheck check:
-                    CountUse(check.Index);
-                    CountUse(check.Limit);
-                    break;
-                case MirScale scale:
-                    registers.Add(scale.Destination, CreateRegister(ScalarType.Long));
-                    CountUse(scale.Index);
-                    break;
-                case MirLoad load:
-                    registers.Add(load.Destination, CreateRegister(load.Type));
-                    CountUses(load.Address);
-                    break;
-                case MirOverlay overlay:
-                    foreach (var (leaf, destination) in overlay.Loads)
-                        registers.Add(destination, CreateRegister(leaf.Type));
-                    foreach (var (_, value) in overlay.Stores)
-                        CountUse(value);
-                    break;
-                case MirStore store:
-                    CountUses(store.Address);
-                    CountUse(store.Value);
-                    break;
+                constants.Add(constant.Destination, new Immediate(constant.Type.Is64Bit()
+                    ? unchecked((long)constant.Value)
+                    : unchecked((int)constant.Value)));
+                continue;
             }
-        }
 
-        if (block.Terminator is MirBranch branch)
-            CountUse(branch.Condition);
-        else if (block.Terminator is MirReturn returnStatement)
-        {
-            foreach (var value in returnStatement.Values)
+            // Values that a paused function loads again have several definitions.
+            foreach (var (value, type) in MirValues.Definitions(instruction).Where(definition => !registers.ContainsKey(definition.Value)))
+                registers.Add(value, CreateRegister(type));
+            foreach (var value in MirValues.Uses(instruction))
                 CountUse(value);
         }
-    }
-
-    private void CountUses(MirAddress address)
-    {
-        CountUse(address.Base);
-        if (address.Index is int index)
-            CountUse(index);
+        foreach (var value in MirValues.Uses(block.Terminator))
+            CountUse(value);
     }
 
     private void CountUse(int value) => useCounts[value] = useCounts.GetValueOrDefault(value) + 1;
@@ -850,12 +787,4 @@ internal sealed class InstructionSelector
         postorder.Reverse();
         return postorder.ToArray();
     }
-
-    private static bool IsComparison(MirBinaryOperator operation) => operation
-        is MirBinaryOperator.Equal
-        or MirBinaryOperator.NotEqual
-        or MirBinaryOperator.Less
-        or MirBinaryOperator.LessEqual
-        or MirBinaryOperator.Greater
-        or MirBinaryOperator.GreaterEqual;
 }

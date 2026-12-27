@@ -41,6 +41,8 @@ internal sealed class Instantiator
 
     public RuntimeTables Tables => tables;
 
+    public ProgramSymbols Symbols => program.Symbols;
+
     public static MirProgram Instantiate(HirProgram program) => new Instantiator(program).Run();
 
     public static bool NeedsDictionary(MethodReference method) =>

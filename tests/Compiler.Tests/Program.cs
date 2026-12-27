@@ -774,6 +774,7 @@ internal static partial class Program
         .. UsingTests,
         .. UnsafeTests,
         .. SendabilityTests.All,
+        .. AsyncTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -828,7 +829,7 @@ internal static partial class Program
                 ? example.Replace("class Program\n{", "class Program\n{ static void Main() { }", StringComparison.Ordinal)
                 : $"{example} class Program {{ static void Main() {{ }} }}";
         var (exitCode, error) = BuildAndRun(source);
-        var expected = !hasMain ? 0 : example.Contains("> Main()", StringComparison.Ordinal) ? 1 : 42;
+        var expected = !hasMain ? 0 : example.Contains(" Result<(), NotFound> Main()", StringComparison.Ordinal) ? 1 : 42;
         Assert.Equal(expected, exitCode, $"Expected '{expected}', got '{exitCode}'. {error}\n{example}");
         Assert.Equal(expected == 1, error.StartsWith("Error: ", StringComparison.Ordinal), error);
     }
@@ -924,8 +925,8 @@ internal static partial class Program
     private static void AssertMainResult(string body, int expectedExitCode, string expectedError, string errorType = "Bad")
     {
         var (exitCode, error) = BuildAndRun($$"""
-            class Bad(string text) : IError { string text = text; public string Message() { return text; } }
-            struct Code : IError { int value; public Code(int v) { value = v; } public string Message() { if (value == 7) { return "seven"; } return "other"; } }
+            readonly class Bad(string text) : IError { readonly string text = text; public string Message() { return text; } }
+            readonly struct Code : IError { readonly int value; public Code(int v) { value = v; } public string Message() { if (value == 7) { return "seven"; } return "other"; } }
             class Program { static Result<int, Bad> Fail() { return Err(new Bad("é failed")); } static Result<(), {{errorType}}> Main() { {{body}} } }
             """);
         Assert.Equal(expectedExitCode, exitCode);
@@ -959,11 +960,18 @@ internal static partial class Program
         Assert.Equal(expectedExitCode, exitCode, $"Expected '{expectedExitCode}', got '{exitCode}'. {error}");
     }
 
-    private static void AssertProgramPanic(string types, string members, string expectedMessage)
+    internal static void AssertProgramPanic(string types, string members, string expectedMessage)
     {
         var (exitCode, error) = BuildAndRun($"{types} {WrapClass(members)}");
         Assert.Contains(expectedMessage, error);
         Assert.True(exitCode != 0, "Expected a panic, but the program succeeded.");
+    }
+
+    internal static void AssertProgramFailure(string types, string members, int expectedExitCode, string expectedError)
+    {
+        var (exitCode, error) = BuildAndRun($"{types} {WrapClass(members)}");
+        Assert.Equal(expectedExitCode, exitCode);
+        Assert.Equal(expectedError, error);
     }
 
     internal static void AssertProgramError(string types, string members, string expectedMessage)

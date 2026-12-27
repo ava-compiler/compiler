@@ -14,6 +14,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         function.Position)
     {
         Captures = function.Captures.Select(Rewrite).ToArray(),
+        AsyncTask = RewriteOptional(function.AsyncTask),
     };
 
     private AvaType Rewrite(AvaType type)
@@ -108,6 +109,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirVariant variant => new HirVariant(Rewrite(variant.ValueType), variant.Case, RewriteOptional(variant.Payload)),
         HirPropagate propagate => new HirPropagate(
             Rewrite(propagate.Operand), Rewrite(propagate.PayloadType), (VariantType)Rewrite(propagate.ReturnType)),
+        HirAwait wait => new HirAwait(Rewrite(wait.Operand), Rewrite(wait.ResultType)),
         HirStaticField field => new HirStaticField(Rewrite(field.Owner), field.Index, Rewrite(field.FieldType)),
         HirLambda lambda => new HirLambda(
             Rewrite(lambda.Method), lambda.Captures.Select(Rewrite).ToArray(), (FunctionType)Rewrite(lambda.FunctionType)),

@@ -19,6 +19,9 @@ internal sealed record HirFunction(
 {
     /// <summary>For a lambda, the variables that it captured, in the order of the closure's fields.</summary>
     public IReadOnlyList<VariableSymbol> Captures { get; init; } = [];
+
+    /// <summary>For the body of an async function, the task that it completes instead of returning a value.</summary>
+    public VariableSymbol? AsyncTask { get; init; }
 }
 
 /// <summary>A function together with arguments for its owner's type parameters and then its own.</summary>
@@ -226,6 +229,9 @@ internal sealed record HirVariant(AvaType ValueType, VariantCase Case, HirExpres
 /// <summary>Unwraps an Option or Result, or returns its failure as the function's result.</summary>
 internal sealed record HirPropagate(HirExpression Operand, AvaType PayloadType, VariantType ReturnType)
     : HirExpression(PayloadType);
+
+/// <summary>Pauses the function until a task ends, and has the value of the task's result.</summary>
+internal sealed record HirAwait(HirExpression Operand, AvaType ResultType) : HirExpression(ResultType);
 
 /// <param name="Owner">The type that declares the field. Each instantiation has its own storage.</param>
 /// <param name="Index">Position among the owner's static fields.</param>

@@ -16,7 +16,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     {
         var types = new List<TypeDeclarationSyntax>();
         do types.Add(ParseTypeDeclaration()); while (Current.Kind != TokenKind.End);
-        return new SourceFile(types);
+        return new SourceFile(types, tokens.Any(token => token.Text is TaskRules.TaskClass or "TaskGroup"));
     }
 
     private TypeDeclarationSyntax ParseTypeDeclaration()
@@ -43,7 +43,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             throw new CompilationException("A class cannot be both 'abstract' and 'sealed'.", Current.Position);
         if (synchronizedPosition is not null && !isLibrary)
             throw new CompilationException("Only the standard library can declare a 'synchronized' class.", synchronizedPosition.Value);
-        if (synchronizedPosition is not null && (!isSealed || isReadonly))
+        if (synchronizedPosition is not null && (!(isSealed || isAbstract) || isReadonly))
         {
             throw new CompilationException(
                 "A 'synchronized' type must be a sealed class, so that no other class can add unprotected fields.", synchronizedPosition.Value);
@@ -293,6 +293,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             var import = values.FindText("Import");
             CheckForeign(import is not null, isExtern, isStatic, values.Has("Blocking"), name.Position);
             IReadOnlyList<StatementSyntax> body = [];
+            if (modifiers.HasFlag(MethodModifiers.Async) && (isExtern || modifiers.HasFlag(MethodModifiers.Abstract)))
+                throw new CompilationException("This cannot be 'async', because it has no body. It can still return a task.", modifiersPosition);
             if (isExtern)
                 Expect(TokenKind.Semicolon, "Expected ';', because an 'extern' function has no body.");
             else if (modifiers.HasFlag(MethodModifiers.Abstract))
@@ -309,6 +311,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         }
         if (isExtern)
             throw new CompilationException("Only a function can be 'extern'.", modifiersPosition);
+        if (modifiers.HasFlag(MethodModifiers.Async))
+            throw new CompilationException("Only a function or a lambda can be 'async'.", modifiersPosition);
 
         if (Current.Kind is TokenKind.LeftBrace or TokenKind.Arrow)
         {
@@ -471,7 +475,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     {
         var seen = new HashSet<TokenKind>();
         while (Current.Kind is TokenKind.Static or TokenKind.Readonly or TokenKind.Virtual or TokenKind.Abstract
-            or TokenKind.Override or TokenKind.Sealed or TokenKind.Unsafe or TokenKind.Extern)
+            or TokenKind.Override or TokenKind.Sealed or TokenKind.Unsafe or TokenKind.Extern or TokenKind.Async)
         {
             if (!seen.Add(Current.Kind))
                 throw new CompilationException($"'{Current.Text}' is repeated.", Current.Position);
@@ -481,7 +485,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             (seen.Contains(TokenKind.Abstract) ? MethodModifiers.Abstract : 0) |
             (seen.Contains(TokenKind.Override) ? MethodModifiers.Override : 0) |
             (seen.Contains(TokenKind.Sealed) ? MethodModifiers.Sealed : 0) |
-            (seen.Contains(TokenKind.Unsafe) ? MethodModifiers.Unsafe : 0);
+            (seen.Contains(TokenKind.Unsafe) ? MethodModifiers.Unsafe : 0) |
+            (seen.Contains(TokenKind.Async) ? MethodModifiers.Async : 0);
         return (seen.Contains(TokenKind.Static), seen.Contains(TokenKind.Readonly), seen.Contains(TokenKind.Extern), modifiers);
     }
 
@@ -639,7 +644,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 
     /// <summary>Whether evaluating the expression may be useful without its value.</summary>
     public static bool CanBeStatement(ExpressionSyntax expression) => expression
-        is CallExpression or MethodCallExpression or InvokeExpression or NewObjectExpression or PropagateExpression or PanicExpression;
+        is CallExpression or MethodCallExpression or InvokeExpression or NewObjectExpression or PropagateExpression or AwaitExpression or PanicExpression;
 
     /// <summary>An 'else if' is an 'else' block that holds only the second 'if'.</summary>
     private IfStatement ParseIf()
@@ -995,6 +1000,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     /// <summary>Whether a name or a parenthesized list comes next that '=>' follows.</summary>
     private bool IsLambda()
     {
+        if (Current.Kind == TokenKind.Async)
+            return true;
         if (Current.Kind == TokenKind.Identifier)
             return Next.Kind == TokenKind.Arrow;
         if (Current.Kind != TokenKind.LeftParen)
@@ -1013,10 +1020,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     private LambdaExpression ParseLambda()
     {
         var start = Current.Position;
+        var isAsync = Match(TokenKind.Async);
+        if (isAsync && !IsLambda())
+            throw new CompilationException("Expected a lambda after 'async'.", Current.Position);
         var parameters = new List<LambdaParameterSyntax>();
         if (Current.Kind == TokenKind.Identifier)
         {
-            parameters.Add(new LambdaParameterSyntax(tokens[position++].Text, null, start));
+            parameters.Add(new LambdaParameterSyntax(Current.Text, null, Current.Position));
+            position++;
         }
         else if (Next.Kind == TokenKind.RightParen)
         {
@@ -1035,11 +1046,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         }
         Expect(TokenKind.Arrow, "Expected '=>'.");
         if (Current.Kind == TokenKind.LeftBrace)
-            return new LambdaExpression(parameters, null, ParseBlock(), start);
+            return new LambdaExpression(parameters, null, ParseBlock(), start) { IsAsync = isAsync };
         var value = ParseExpression();
         if (!Match(TokenKind.Assign))
-            return new LambdaExpression(parameters, value, null, start);
-        return new LambdaExpression(parameters, null, [new AssignmentStatement(value, ParseExpression(), value.Position)], start);
+            return new LambdaExpression(parameters, value, null, start) { IsAsync = isAsync };
+        return new LambdaExpression(parameters, null, [new AssignmentStatement(value, ParseExpression(), value.Position)], start) { IsAsync = isAsync };
     }
 
     private ExpressionSyntax ParseOr() => ParseLogical(
@@ -1178,6 +1189,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
                 return new CastExpression(target, ParseUnary(), start);
         }
 
+        if (Current.Kind == TokenKind.Await)
+        {
+            var start = tokens[position++].Position;
+            return new AwaitExpression(ParseUnary(), start);
+        }
         if (Current.Kind is TokenKind.Minus or TokenKind.Bang or TokenKind.Star)
         {
             var token = Current;
@@ -1204,7 +1220,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         {
             var isNumeric = type is KeywordTypeSyntax { Type.IsNumeric: true };
             if (isNumeric || type is FunctionTypeSyntax or PointerTypeSyntax || (type is NamedTypeSyntax && Current.Kind is TokenKind.Identifier or TokenKind.This
-                    or TokenKind.New or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer
+                    or TokenKind.New or TokenKind.Await or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer
                     or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger))
                 return type;
         }

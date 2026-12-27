@@ -63,7 +63,7 @@ internal static class SendabilityTests
         Rejects("readonly class with an array", "readonly class C(int[] a) { readonly int[] a = a; }", "", "Readonly class 'C' cannot contain 'a' of type 'int[]', whose elements can change."),
         Rejects("readonly struct with an array", "readonly struct S { readonly Slice<int> a; }", "", "Readonly struct 'S' cannot contain 'a' of type 'Slice<int>'"),
         Rejects("readonly class with a mutable object", Mutable + "readonly class C { public Mutable? M { get; } }", "", "cannot contain 'M' of type 'Mutable?', whose field 'Value' can change"),
-        Rejects("readonly class with an interface", "readonly class C(IError e) { readonly IError e = e; }", "", "which could be an object that can change"),
+        Rejects("readonly class with an interface", "readonly class C(IDisposable e) { readonly IDisposable e = e; }", "", "which could be an object that can change"),
         Rejects("readonly class with a plain function", "readonly class C(() -> int f) { readonly () -> int f = f; }", "", "which could have captured something that can change, unlike 'sendable () -> int'"),
         Rejects("readonly class with an open field", "readonly class C<T>(T x) { readonly T x = x; }", "", "which could stand for any type without 'where T : sendable'"),
         Rejects("recursion does not hide a mutable field", Mutable + "readonly class A { readonly B? b; } readonly class B { readonly A? a; readonly Mutable? m; }", "", "Readonly class 'B' cannot contain 'm'"),
@@ -156,7 +156,7 @@ internal static class SendabilityTests
         Rejects("static function that needs itself", "class A { public static readonly sendable () -> int F = () => X; public static readonly int X = F(); }", "", "depends on itself"),
         Rejects("static object that needs itself", "readonly class C { public readonly int X; public C() { X = A.Only.X; } } class A { public static readonly C Only = new C(); }", "", "The initial value of static field 'Only' depends on itself."),
         Rejects("static mutable object", "class C { int x; } class A { static readonly C Only = new C(); }", "", "Static field 'Only' has type 'C', which threads cannot safely share: its field 'x' can change."),
-        Rejects("static interface", "class A { static readonly IError? E = null; }", "", "it could be an object that can change"),
+        Rejects("static interface", "class A { static readonly IDisposable? E = null; }", "", "it could be an object that can change"),
         Rejects("static of an open type", "class A<T> { static readonly Option<T> X = None; }", "", "it can contain 'T', which could stand for any type"),
         Rejects("static function captures", "class A { static readonly sendable () -> int F = Make(new int[1]); static sendable () -> int Make(int[] a) => () => a[0]; }", "", "it captures 'a'"),
 

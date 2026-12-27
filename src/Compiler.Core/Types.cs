@@ -433,9 +433,11 @@ internal static class DeclaredTypeExtensions
     public static int Hash(this IDeclaredType type) =>
         type.Arguments.Aggregate(type.Definition.Name.GetHashCode(StringComparison.Ordinal), HashCode.Combine);
 
-    public static string Describe(this IDeclaredType type) => type.Arguments.Count == 0
+    public static string Describe(this IDeclaredType type) => type.Arguments.Count == 0 || TaskRules.IsPlainTask(type)
         ? type.Definition.Name
         : $"{type.Definition.Name}<{string.Join(", ", type.Arguments)}>";
+
+    public static AvaType WithoutNull(this AvaType type) => type is NullableType nullable ? nullable.Element : type;
 
     /// <summary>The type, then the class it derives from, and so on.</summary>
     public static IEnumerable<AvaType> SelfAndBases(this AvaType type)
@@ -798,7 +800,16 @@ internal sealed class ClosureType(LambdaSymbol lambda, IReadOnlyList<AvaType> ar
     public FunctionType FunctionType => (FunctionType)Substitution.Apply(new FunctionType(lambda.ParameterTypes, lambda.ReturnType));
 
     protected override IEnumerable<FieldDeclaration> FieldDeclarations => lambda.Function!.Captures.Select(variable =>
-        new FieldDeclaration(variable.Name, Substitution.Apply(variable.IsHoisted ? new CellType(variable.Type) : variable.Type)));
+        new FieldDeclaration(variable.Name, Substitution.Apply(variable.IsHoisted ? new CellType(variable.Type) : variable.Type)))
+        .Concat(lambda.IsAsyncBody
+            ? [new FieldDeclaration("state", AvaType.Int), new FieldDeclaration("frame", new NullableType(new FrameType(string.Empty)))]
+            : []);
+
+    /// <summary>For an async function: where it goes on, counting from 1, or 0 to start.</summary>
+    public Field StateField => Fields[^2];
+
+    /// <summary>For an async function: the values that it needs once it goes on.</summary>
+    public Field FrameField => Fields[^1];
 
     protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
         arguments.Count == 0 ? this : new ClosureType(lambda, RewriteAll(arguments, replace));
@@ -806,6 +817,24 @@ internal sealed class ClosureType(LambdaSymbol lambda, IReadOnlyList<AvaType> ar
     public override bool Equals(AvaType? other) => other is ClosureType closure && closure.Method.Equals(Method);
     public override int GetHashCode() => Method.GetHashCode();
     public override string ToString() => $"lambda {lambda.AssemblySymbol}";
+}
+
+/// <summary>An object that holds the values that a paused function needs later: references first, then numbers of up to 8 bytes.</summary>
+internal sealed class FrameType(string function) : ObjectType
+{
+    // Both are set once the code of the function is known, before anything needs the layout.
+    public int ReferenceCount { get; set; }
+    public int NumberCount { get; set; }
+
+    protected override IEnumerable<FieldDeclaration> FieldDeclarations =>
+        Enumerable.Range(0, ReferenceCount + NumberCount).Select(index =>
+            new FieldDeclaration($"value{index}", index < ReferenceCount ? new NullableType(AvaType.String) : AvaType.ULong));
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) => this;
+    public override bool Equals(AvaType? other) => other is FrameType frame && frame.Function == function;
+    public string Function => function;
+    public override int GetHashCode() => function.GetHashCode(StringComparison.Ordinal);
+    public override string ToString() => $"paused {function}";
 }
 
 /// <summary>An object that holds one variable, which functions share with the lambdas that captured it (D39).</summary>

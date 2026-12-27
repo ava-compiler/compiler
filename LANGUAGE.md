@@ -26,6 +26,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Calling C](#calling-c)
 - [Struct layout](#struct-layout)
 - [Sendable and readonly types](#sendable-and-readonly-types)
+- [Async functions and tasks](#async-functions-and-tasks)
 - [Panics](#panics)
 - [Not available yet](#not-available-yet)
 
@@ -56,6 +57,7 @@ echo $?   # 42
 | `int` | The returned value, of which Linux keeps the low 8 bits |
 | `void` | 0 |
 | `Result<(), E>` | 0 for `Ok(())`. For `Err(e)`, prints `Error: ` and `e.Message()` to stderr and exits with 1. `E` must implement `IError`. |
+| `Task`, `Task<int>`, or `Task<Result<(), E>>` | The same as for the result of the [task](#async-functions-and-tasks) |
 
 There is no input or output yet, so the exit code and that error message are a program's only results.
 
@@ -128,7 +130,7 @@ later = count + 1;
 (_, var c) = (a, 5L);
 ```
 
-`var` takes the type of the value. A variable must be assigned on every path before it is read. A name cannot be declared again in the same function while an earlier declaration is in scope. `_` discards a value.
+`var` takes the type of the value. A variable must be assigned on every path before it is read. A name cannot be declared again in the same function while an earlier declaration is in scope. `_` discards a value, also on its own: `_ = F();`.
 
 Assignment is a statement, not an expression.
 
@@ -153,7 +155,7 @@ while (true)
 return;
 ```
 
-Braces are always required, and conditions must be `bool`. A call, `new`, `value?`, or `panic()` can be a statement of its own.
+Braces are always required, and conditions must be `bool`. A call, `new`, `value?`, `await task`, or `panic()` can be a statement of its own.
 
 ## Expressions
 
@@ -162,7 +164,7 @@ From the tightest binding to the loosest:
 | Operators | Meaning |
 |---|---|
 | `x.M`, `p->M`, `f(x)`, `a[i]`, `a[i..j]`, `x?` | Member, [member through a pointer](#unsafe-code), call, element, slice, propagation |
-| `-x`, `!x`, `(T)x`, `*p` | Negation, logical not, cast, [dereference](#unsafe-code) |
+| `-x`, `!x`, `(T)x`, `*p`, `await x` | Negation, logical not, cast, [dereference](#unsafe-code), [waiting for a task](#async-functions-and-tasks) |
 | `x switch { ... }` | [Switch](#patterns-and-switch) |
 | `*`, `/`, `%` | Multiplication, division, remainder |
 | `+`, `-` | Addition, subtraction |
@@ -170,7 +172,7 @@ From the tightest binding to the loosest:
 | `==`, `!=` | Equality |
 | `&&` | Logical and, evaluating the right side only if needed |
 | <code>&#124;&#124;</code> | Logical or, evaluating the right side only if needed |
-| `x => e` | [Lambda](#function-types-and-lambdas) |
+| `x => e`, `async x => e` | [Lambda](#function-types-and-lambdas) |
 
 Arithmetic on types smaller than `int` gives an `int`. Mixed operands use the type that fits both: `int` with `long` gives `long`, and `int` with `uint` gives `long`. `ulong` does not mix with signed types, except for literals.
 
@@ -520,7 +522,7 @@ Generic types are invariant: `Box<Dog>` is not a `Box<Animal>`.
 `Option<T>` is `Some(value)` or `None`. `Result<T, E>` is `Ok(value)` or `Err(error)`. These names are built in.
 
 ```csharp
-class NotFound(string what) : IError
+readonly class NotFound(string what) : IError
 {
     readonly string what = what;
     public string Message() => what;
@@ -555,7 +557,7 @@ class Program
 
 `value?` gives the value inside `Some` or `Ok`. For `None` or `Err`, it returns that from the enclosing function, which must return the same kind of type, with the same error type.
 
-`IError` is a built-in interface with the method `string Message()`. There are no exceptions.
+`IError` is a built-in `readonly interface` with the method `string Message()`, so error types must be [readonly](#readonly-types). There are no exceptions.
 
 ## Patterns and switch
 
@@ -839,7 +841,7 @@ A `static extern` function with `[Import("name")]` stands for the C function of 
 - **Strings** are copied for the call, with a zero at the end. C must not keep the pointer or free it. A string that itself contains a zero character panics. `null` becomes a null pointer.
 - **Functions:** the argument must be the name of a static function that is not generic, or `null` if the parameter allows it. C may keep the pointer and call it at any time, except in a signal handler. A panic in it ends the program.
 - **`[Blocking]`** is for a C function that may wait or run for long. Other threads can then collect garbage in the meantime. Without it, they wait until the function returns or calls back.
-- **Threads** that C code creates must call `ava_thread_register()` from `ava_runtime.h` before they call an Ava function, and `ava_thread_unregister()` before they exit.
+- **Threads** that C code creates must call `ava_thread_register()` from `ava_runtime.h` before they call an Ava function, and `ava_thread_unregister()` before they exit. They cannot use tasks yet.
 - C code must not jump out of or through Ava code, as `longjmp` and C++ exceptions do.
 
 Object files and libraries to link with are listed after the program:
@@ -890,7 +892,7 @@ class Program
 
 ## Sendable and readonly types
 
-A type is **sendable** if several threads can hold the same value without a data race. There are no threads yet, but the compiler already checks this for `where T : sendable` and for static fields.
+A type is **sendable** if several threads can hold the same value without a data race. The compiler checks this for `where T : sendable`, for static fields, and for [tasks](#sharing-values-with-tasks).
 
 | Type | Sendable |
 |---|---|
@@ -899,6 +901,7 @@ A type is **sendable** if several threads can hold the same value without a data
 | Classes and interfaces | If declared `readonly` |
 | `sendable (A) -> R` | Yes |
 | `(A) -> R` | No, because it may have captured something that can change |
+| `Task<T>` and `TaskGroup` | Yes |
 | Arrays and slices | No, because their elements can change |
 | Type parameters | With `where T : sendable` |
 
@@ -971,6 +974,158 @@ A lambda can become a `sendable` function if every variable it captures has a se
 
 A sendable function converts to the plain function type, but not the other way around. Its parameters and result can have any type.
 
+## Async functions and tasks
+
+```csharp
+class Program
+{
+    static async Task<int> Fetch(int id)
+    {
+        await Task.Delay(100);
+        return id * 10;
+    }
+
+    static async Task<int> Main()
+    {
+        var first = Fetch(1);          // Starts at once.
+        var second = Fetch(2);         // Runs at the same time.
+        return await first + await second + 12;
+    }
+}
+```
+
+An `async` function returns a `Task<T>`, which stands for work that may not be done yet. `Task` is short for `Task<()>`, for work without a result. Inside the function, `return` takes the `T` itself.
+
+Calling the function runs it until it has to wait for the first time. Then the caller goes on. `await task` pauses the function around it until the task ends, and has the value of its result. Other tasks run in the meantime. A finished task can be awaited any number of times.
+
+- `await` binds like `-x`, so `await a + await b` adds two results. To use a member of a result, write `(await f()).X`.
+- Lambdas can be async too: `async x => await Fetch(x) + 1`.
+- A task that nothing uses is an error, because a forgotten `await` is a common bug. If only its group should wait for it, write `_ = Fetch(1);`.
+- `await` is an error outside async functions and lambdas, and in a `fixed` block.
+- An abstract or interface method is declared without `async`, as `Task<int> F();`.
+- The program ends once every task has ended, even if `Main` returns earlier.
+
+All tasks run on one thread for now. A function that calculates for long without `await` therefore holds up the others. `await Task.Delay(0)` lets them run.
+
+| Function | What it does |
+|---|---|
+| `Task.Delay(milliseconds)` | Ends after that time |
+| `Task.Timeout(milliseconds, f)` | Runs `f`, and [cancels](#cancellation) it if it takes too long |
+| `Task.CheckCanceled()` | Has always ended, so awaiting it only checks for [cancellation](#cancellation) |
+| `task.Outcome()` | Ends with the task, as `Some(result)`, or `None` if it was canceled |
+
+### Sharing values with tasks
+
+A task that is not awaited at once goes on while its caller does. Everything it takes must then be [sendable](#sendable-and-readonly-types): the arguments, the object of a method, what a function value captured, and the result. If the call itself is awaited, the caller is paused, so any value is fine.
+
+```csharp
+class Account
+{
+    long balance;
+
+    public long Balance => balance;
+
+    public async Task Add(long amount)
+    {
+        await Task.Delay(1);
+        balance = balance + amount;
+    }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var account = new Account();
+        await account.Add(42L);              // Fine: awaited at once.
+        // var task = account.Add(1L);       // Error: 'Account' is not sendable.
+        return (int)account.Balance;
+    }
+}
+```
+
+This also applies to a call in a lambda that only passes the task on. Write `async () => await account.Add(1L)` instead of `() => account.Add(1L)`.
+
+Generic code cannot see that calling a `() -> R` starts a task if `R` is a task. Such code therefore only accepts functions that share nothing but sendable values. Declare the parameter as `() -> Task<R>` to accept every async function. For the same reason, an async method cannot implement an interface method that is declared to return a type parameter.
+
+### Groups
+
+```csharp
+class Program
+{
+    static int Sum(int from, int to)
+    {
+        var sum = 0;
+        while (from < to)
+        {
+            sum = sum + from;
+            from = from + 1;
+        }
+        return sum;
+    }
+
+    static async Task<int> Main()
+    {
+        var total = await TaskGroup.Open(async group =>
+        {
+            var left = group.Run(() => Sum(0, 5));
+            var right = group.Run(() => Sum(5, 9));
+            return await left + await right;
+        });
+        return total + 6;
+    }
+}
+```
+
+Every task belongs to a group, and a group waits for all of its tasks. No task can therefore be forgotten or outlive the code that depends on it. `TaskGroup.Open(f)` creates a group, passes it to `f`, and ends when `f` and all tasks of the group have. The result is that of `f`.
+
+- **`group.Run(f)`** adds a task that calls an ordinary function. It starts when the current task pauses.
+- **`group.RunAsync(f)`** does the same for a function that returns a task.
+- Calling an async function adds its task to the group of the task that calls it. The function given to `Open` belongs to the group around the new one.
+- Both functions must be `sendable`, and so must their results.
+- Using a group that has ended panics.
+
+### Cancellation
+
+```csharp
+class Program
+{
+    static async Task<int> Slow()
+    {
+        await Task.Delay(60000);
+        return 1;
+    }
+
+    static async Task<int> Main()
+    {
+        var late = await Task.Timeout(10, () => Slow());
+
+        var canceled = await TaskGroup.Open(async group =>
+        {
+            var task = group.RunAsync(() => Slow());
+            group.Cancel();
+            return await task.Outcome();
+        });
+
+        return (late, canceled) switch
+        {
+            (None, None) => 42,
+            _ => 0,
+        };
+    }
+}
+```
+
+`group.Cancel()` cancels the tasks of a group and of the groups inside it. A canceled task stops at its next `await`, or at the one where it is paused. It leaves the function there as `return` does, so [`using`](#cleanup-with-using) cleans up. A task that finishes before it reaches an `await` keeps its result.
+
+- Awaiting a canceled task cancels the task that awaits it. `task.Outcome()` gives `None` instead.
+- If the function given to `TaskGroup.Open` is canceled, so is the rest of its group.
+- `Task.Timeout` waits until the canceled function has cleaned up. It gives `None`, or `Some(result)` if the function still finished.
+- Code that calculates for long can call `await Task.CheckCanceled()` now and then.
+- If `Main` is canceled, the program prints `Error: Main was canceled` to stderr and exits with 1.
+
+`Dispose()` cannot use `await`.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -982,7 +1137,9 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - a negative array length;
 - passing C a string that contains a zero character;
 - running out of heap memory;
-- in unsafe code, a negative allocation size or a disposed arena.
+- in unsafe code, a negative allocation size or a disposed arena;
+- a negative delay, or using a task group that has ended;
+- tasks that all wait for each other.
 
 Running out of stack, for example through endless recursion, also ends the program, but as a segmentation fault without a message.
 
@@ -997,5 +1154,5 @@ Running out of stack, for example through endless recursion, also ends the progr
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)
-- Threads and `async`
+- More than one thread, and waiting for files and sockets
 - Programs of more than one file, namespaces, and packages

@@ -79,7 +79,7 @@ benchmarks/run.sh
 - `sendable (A) -> R` function types, whose captured variables are verified to be sendable and never to change.
 - Constructors must assign every field that has no zero value, and cannot use `this` before then.
 - Non-nullable references by default. `T?` allows null for any reference type, and must be checked before use. Checks narrow locals and `readonly` fields through `if`, `while`, `&&`, `||`, `!`, and early exits.
-- A unique static `Main()` that returns `int`, `void`, or `Result<(), E>`. An error is printed to stderr as `Error: ` and its message, with exit code 1. `E` must implement `IError`, a built-in interface with the method `string Message()`.
+- A unique static `Main()` that returns `int`, `void`, or `Result<(), E>`, or a task with one of these results. An error is printed to stderr as `Error: ` and its message, with exit code 1. `E` must implement `IError`, a built-in readonly interface with the method `string Message()`.
 - `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, and `bool` parameters and locals, including `var`, assignment, and definite-assignment checks.
 - Case-insensitive `U`, `L`, `UL`, and `LU` literal suffixes, implicit widening, representable `int` literal conversion, and checked casts between every numeric type.
 - Numeric promotion, signed/unsigned comparisons and division, and signed/unsigned overflow trapping.
@@ -112,6 +112,8 @@ benchmarks/run.sh
 - `switch` expressions with `when` guards. They must cover every value, and unreachable cases are errors.
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
 - `string` literals with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`, equality, and hashing. Strings are immutable UTF-8 and have no other operations yet.
+- `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. All tasks run on one thread for now.
+- `TaskGroup.Open`, `Run`, `RunAsync`, and `Cancel`, with `Task.Delay`, `Task.Timeout`, `Task.CheckCanceled`, and `Outcome`. A group waits for all its tasks, and a canceled task stops at its next `await` and runs its `using` cleanup.
 - Calls to C functions with `[Import("name")] static extern`, only in `unsafe` blocks, and functions passed to C. `[Blocking]` lets other threads collect garbage during a call.
 - `[Pack(n)]` and `[Offset(n)]` for the layout of structs, whose fields may then share bytes.
 - The unit type `()`, which is the same type as `void`.
@@ -121,4 +123,4 @@ benchmarks/run.sh
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, string operations, DWARF variable and type information, and concurrency are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.
+`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, string operations, DWARF variable and type information, and several threads are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

@@ -1,0 +1,56 @@
+// Starts, pauses, and finishes many tasks: calls that never pause, long chains, and many timers at once.
+class Program
+{
+    static async Task<int> Next(int x) => x + 1;
+
+    static async Task<int> Pausing(int x)
+    {
+        await Task.Delay(0);
+        return x + 1;
+    }
+
+    static async Task<int> Depth(int n)
+    {
+        if (n == 0)
+        {
+            await Task.Delay(0);
+            return 0;
+        }
+        return await Depth(n - 1) + 1;
+    }
+
+    static async Task<int> Main()
+    {
+        var x = 0;
+        while (x < 5000000)
+        {
+            x = await Next(x);
+        }
+        while (x < 6000000)
+        {
+            x = await Pausing(x);
+        }
+        var round = 0;
+        while (round < 20)
+        {
+            x = x + await Depth(10000);
+            round = round + 1;
+        }
+        var tasks = new Task<int>?[100000];
+        var index = 0;
+        while (index < tasks.Length)
+        {
+            tasks[index] = Pausing(index);
+            index = index + 1;
+        }
+        while (index > 0)
+        {
+            index = index - 1;
+            if (tasks[index] is Task<int> task)
+            {
+                x = x + await task - index;
+            }
+        }
+        return (x == 6300000) switch { true => 0, _ => 1 };
+    }
+}

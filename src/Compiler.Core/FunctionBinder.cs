@@ -87,6 +87,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private bool isUnsafe;
     private int nextVariableId;
 
+    // Whether the code being bound is in an async function or lambda, and in a 'fixed' block.
+    private bool isAsync;
+    private bool isFixed;
+
+    // The operand of the 'await' being bound.
+    private ExpressionSyntax? awaitedOperand;
+
     // Whether the code being bound is in an unsafe function or block, and in an 'unchecked' expression.
     private bool isUnchecked;
 
@@ -212,7 +219,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     public HirFunction BindFunction(FunctionSymbol function)
     {
-        returnType = function.ReturnType;
+        isAsync = function.IsAsync;
+        returnType = isAsync ? TaskRules.ResultOf(function.ReturnType) : function.ReturnType;
         isUnsafe = function.IsUnsafe;
         var flow = new FlowState();
         if (!function.Syntax.IsStatic)
@@ -225,7 +233,144 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var body = BindStatements(function.Syntax.Body, flow);
         if (flow.CanContinue && returnType != AvaType.Unit)
             throw new CompilationException($"Function '{function.Description}' does not return on every path.", function.Syntax.Position);
-        return new HirFunction(function, returnType, parameters, body, function.Syntax.Position);
+        var result = new HirFunction(function, returnType, parameters, body, function.Syntax.Position);
+        return isAsync ? CreateAsync(result, function.ReturnType, parameters) : result;
+    }
+
+    private bool IsLibrary => Prelude.Declares(owner.Definition);
+
+    /// <summary>
+    /// Splits an async function in two. The function itself creates the task, starts its body, and returns the
+    /// task. The body is a closure that captures the parameters, and is called again whenever it can go on.
+    /// </summary>
+    /// <param name="ownParameters">The parameters that the body needs, which the closure of a lambda is not.</param>
+    private HirFunction CreateAsync(HirFunction function, AvaType taskType, IEnumerable<VariableSymbol> ownParameters)
+    {
+        var position = function.Position;
+        var task = new VariableSymbol(nextVariableId++, "task", taskType);
+        VariableSymbol[] captures = [.. ownParameters, .. function.Captures, task];
+        var type = new FunctionType([], AvaType.Unit);
+        var symbol = new LambdaSymbol(function.Symbol, type, position, isAsyncBody: true);
+        var self = new VariableSymbol(nextVariableId++, "closure", new ClosureType(symbol, symbol.AllParameters));
+        symbol.Function = new HirFunction(symbol, AvaType.Unit, [self], function.Body, position) { Captures = captures, AsyncTask = task };
+        var body = new HirLambda(new MethodReference(symbol, symbol.AllParameters), captures, type);
+        return function with
+        {
+            ReturnType = taskType,
+            Body =
+            [
+                new HirLocalDeclaration(task, symbols.CallLibrary(taskType, "$Create"), position),
+                new HirExpressionStatement(symbols.CallLibrary(taskType, "$Start", new HirVariable(task), body), position),
+                new HirReturn(new HirVariable(task), position),
+            ],
+        };
+    }
+
+    private HirExpression BindAwait(AwaitExpression syntax, FlowState flow)
+    {
+        if (!isAsync)
+            throw new CompilationException("'await' can only be used in an async function or lambda.", syntax.Position);
+        if (isFixed)
+            throw new CompilationException("'await' cannot be used in a 'fixed' block, because the array would stay in place for too long.", syntax.Position);
+        awaitedOperand = syntax.Operand;
+        var operand = BindExpression(syntax.Operand, flow);
+        if (operand.Type == AvaType.Never)
+            return operand;
+        RequireNonNull(operand, syntax.Operand);
+        if (!TaskRules.IsTask(operand.Type))
+            throw new CompilationException($"'await' needs a task, not '{operand.Type}'.", syntax.Operand.Position);
+        return new HirAwait(operand, TaskRules.ResultOf(operand.Type));
+    }
+
+    /// <summary>
+    /// Requires that an async call that is not awaited at once shares only sendable values, because it goes on
+    /// while its caller does (D152). Any call that might be async counts as one.
+    /// </summary>
+    private void RequireSendableCall(HirExpression call, int position)
+    {
+        if (!TaskRules.IsTask(call.Type) || IsLibrary)
+            return;
+        IReadOnlyList<HirExpression> arguments;
+        IReadOnlyList<AvaType> parameterTypes;
+        switch (call)
+        {
+            case HirCall { Method.Symbol: FunctionSymbol function } direct
+                when function.IsAsync || (Prelude.Declares(function.Owner) && TaskRules.IsTask(function.ReturnType)):
+                (arguments, parameterTypes) = (direct.Arguments, direct.ParameterTypes);
+                break;
+            case HirDispatchedCall dispatched when dispatched.Method == Prelude.Invoke || TaskRules.IsTask(dispatched.Method.ReturnType):
+                (arguments, parameterTypes) = (dispatched.Arguments, dispatched.ParameterTypes);
+                break;
+            default:
+                return;
+        }
+        const string Advice = "Await the call at once, or use only sendable values.";
+        foreach (var (argument, parameterType) in arguments.Zip(parameterTypes))
+        {
+            // Converting to the parameter's type may have hidden that a function is sendable.
+            var value = argument is HirConversion { TargetType: FunctionType } conversion ? conversion.Operand : argument;
+            if (parameterType.IsSendable || value.Type.IsSendable || value.Type == AvaType.Never)
+                continue;
+            if (value is HirLambda lambda)
+            {
+                if (FindUnsendableCapture(lambda) is var (variable, problem))
+                {
+                    throw new CompilationException(
+                        $"This call starts a task that shares '{variable.Name}' with the code here, {problem}. {Advice}", position);
+                }
+                continue;
+            }
+            throw new CompilationException(
+                $"This call starts a task that shares a '{value.Type}' with the code here, which is not sendable: {Sendability.Explain(value.Type)}. {Advice}", position);
+        }
+        var result = TaskRules.ResultOf(call.Type);
+        if (!result.IsSendable)
+        {
+            throw new CompilationException(
+                $"The result of this task has type '{result}', which is not sendable: {Sendability.Explain(result)}. Await the call at once.", position);
+        }
+    }
+
+    /// <summary>Requires that generic code does not get functions that start tasks without its knowledge.</summary>
+    /// <param name="substitution">The type arguments that the types of the parameters are declared without.</param>
+    private void CheckHiddenTasks(
+        IReadOnlyList<AvaType> declared, Substitution substitution, IReadOnlyList<HirExpression> arguments, IReadOnlyList<ExpressionSyntax> syntax)
+    {
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var position = syntax[index].Position;
+            if (syntax[index] is LambdaExpression lambdaSyntax && declared[index].WithoutNull() is FunctionType function)
+            {
+                // The calls in a lambda are checked where it is, but an async one is itself what is called.
+                if (function.Parameters.FirstOrDefault(type => TaskRules.HidesTask(type, substitution)) is { } parameter)
+                    throw TaskRules.CreateHiddenError(parameter, substitution, position);
+                if (!lambdaSyntax.IsAsync || !TaskRules.HidesTask(function, substitution))
+                    continue;
+                var actual = (FunctionType)substitution.Apply(function);
+                var value = arguments[index];
+                while (value is HirConversion conversion)
+                    value = conversion.Operand;
+                if (FindUnsendableCapture((HirLambda)value) is null && actual.Parameters.Append(TaskRules.ResultOf(actual.ReturnType)).All(type => type.IsSendable))
+                    continue;
+            }
+            if (!TaskRules.HidesTask(declared[index], substitution))
+                continue;
+
+            // Converting to the parameter's type hides that a function is sendable.
+            if (arguments[index] is HirConversion { Operand.Type: FunctionType source } && TaskRules.SharesOnlySendable(source))
+                continue;
+            throw TaskRules.CreateHiddenError(declared[index], substitution, position);
+        }
+    }
+
+    private void CheckHiddenField(Field field, AvaType target, int position)
+    {
+        foreach (var type in target.SelfAndBases().OfType<IDeclaredType>().Where(type => type.Definition == field.Declaration.Owner))
+        {
+            var declared = type.Definition.Fields.First(candidate => candidate.Name == field.Name).Type;
+            if (TaskRules.HidesTask(declared, type.Substitution()))
+                throw TaskRules.CreateHiddenError(declared, type.Substitution(), position);
+        }
     }
 
     public HirFunction BindStaticInitializer(StaticInitializerSymbol initializer)
@@ -329,6 +474,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireSafeCall(target, position);
         var parameterTypes = ((IDeclaredType)type).Substitution().Apply(target.ParameterTypes);
         arguments = ConvertArguments(arguments, parameterTypes, argumentSyntax);
+        CheckHiddenTasks(target.ParameterTypes, ((IDeclaredType)type).Substitution(), arguments, argumentSyntax);
         var method = new MethodReference(target, ((IDeclaredType)type).Arguments);
         if (arguments.Any(Diverges))
             flow.CanContinue = false;
@@ -463,7 +609,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         {
             if (!flow.CanContinue)
                 break;
-            var saved = (scopes, scopes.Count, lambdas.Count, loops, loops.Count, returnType, isConstructor, inferredReturns, isUnsafe, isUnchecked);
+            var saved = (scopes, scopes.Count, lambdas.Count, loops, loops.Count, returnType, isConstructor, inferredReturns, (isUnsafe, isUnchecked, isAsync, isFixed));
             try
             {
                 BindStatement(statement, flow, result);
@@ -471,7 +617,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             catch (CompilationException exception)
             {
                 Error ??= exception;
-                (scopes, var scopeCount, var lambdaCount, loops, var loopCount, returnType, isConstructor, inferredReturns, isUnsafe, isUnchecked) = saved;
+                (scopes, var scopeCount, var lambdaCount, loops, var loopCount, returnType, isConstructor, inferredReturns, (isUnsafe, isUnchecked, isAsync, isFixed)) = saved;
                 scopes.RemoveRange(scopeCount, scopes.Count - scopeCount);
                 lambdas.RemoveRange(lambdaCount, lambdas.Count - lambdaCount);
                 while (loops.Count > loopCount)
@@ -522,6 +668,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 BindPatternAssignment(pattern, value, destructuring.Position, flow, output);
                 break;
             }
+            case AssignmentStatement { Target: NameExpression { Name: "_" } } discard when Resolve("_") is null && !HasField("_"):
+            {
+                var value = BindValue(discard.Value, flow);
+                if (ContainsUnresolved(value.Type))
+                    throw new CompilationException($"Cannot tell the type of '{value.Type}' here.", discard.Value.Position);
+                if (Diverges(value))
+                    flow.CanContinue = false;
+                output.Add(new HirExpressionStatement(value, discard.Position));
+                break;
+            }
             case AssignmentStatement assignment:
             {
                 var pattern = BindTarget(assignment.Target, flow);
@@ -532,6 +688,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             case ExpressionStatement expressionStatement:
             {
                 var expression = BindExpression(expressionStatement.Expression, flow);
+                if (TaskRules.IsTask(expression.Type) && !IsLibrary)
+                {
+                    throw new CompilationException(
+                        "Nothing uses this task. Write 'await' before the call, or '_ =' if only its group should wait for it.", expressionStatement.Position);
+                }
                 if (Diverges(expression))
                     flow.CanContinue = false;
                 output.Add(new HirExpressionStatement(expression, expressionStatement.Position));
@@ -699,7 +860,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var variable = DeclareVariable(syntax.Name, type, syntax.NamePosition);
         fixedPointers.Add(variable.Id);
         MarkAssigned(new HirVariable(variable), flow);
+        var wasFixed = isFixed;
+        isFixed = true;
         var body = BindScopedStatements(syntax.Body, flow);
+        isFixed = wasFixed;
         scopes.RemoveAt(scopes.Count - 1);
         return new HirFixed(variable, target, body, syntax.Position);
     }
@@ -865,6 +1029,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         HirBox box => Diverges(box.Operand),
         HirVariant { Payload: { } payload } => Diverges(payload),
         HirPropagate propagate => Diverges(propagate.Operand),
+        HirAwait wait => Diverges(wait.Operand),
         HirIs test => Diverges(test.Operand),
         HirSwitch choice => Diverges(choice.Operand) || choice.Arms.All(arm => Diverges(arm.Value)),
         HirTuple tuple => tuple.Elements.Any(Diverges),
@@ -893,8 +1058,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     private HirExpression BindExpression(ExpressionSyntax expression, FlowState flow)
     {
+        var isAwaited = ReferenceEquals(expression, awaitedOperand);
         var value = BindAnyExpression(expression, flow);
         RequireSafeType(value.Type, expression.Position);
+        if (!isAwaited)
+            RequireSendableCall(value, expression.Position);
         return value;
     }
 
@@ -919,6 +1087,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException("Expected '.' and a static member after the type.", type.Position);
             case PropagateExpression propagate:
                 return BindPropagate(propagate, flow);
+            case AwaitExpression wait:
+                return BindAwait(wait, flow);
             case IsExpression test:
                 return BindIs(test, flow);
             case LambdaExpression lambda:
@@ -1383,6 +1553,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         var syntax = lambda.Syntax;
         var (savedReturnType, savedIsConstructor, savedLoops, savedReturns, savedScopes) = (returnType, isConstructor, loops, inferredReturns, scopes);
+        var (savedIsAsync, savedIsFixed) = (isAsync, isFixed);
+        var taskType = wantedReturn;
+        if (syntax.IsAsync && wantedReturn is not null)
+        {
+            if (!TaskRules.IsTask(wantedReturn))
+                throw new CompilationException($"An async lambda returns a task, but this one must return '{wantedReturn}'.", syntax.Position);
+            wantedReturn = TaskRules.ResultOf(wantedReturn);
+        }
+        (isAsync, isFixed) = (syntax.IsAsync, false);
         // Whether arithmetic is checked in a lambda does not depend on the expression that it is part of.
         var wasUnchecked = isUnchecked;
         isUnchecked = false;
@@ -1425,14 +1604,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         lambdas.RemoveAt(lambdas.Count - 1);
         isUnchecked = wasUnchecked;
+        (isAsync, isFixed) = (savedIsAsync, savedIsFixed);
         (returnType, isConstructor, loops, inferredReturns, scopes) = (savedReturnType, savedIsConstructor, savedLoops, savedReturns, savedScopes);
 
         if (wantedReturn is null)
         {
             if (canFinish)
                 returns!.Add(new HirUnit());
-            return (null, FindCommonType(returns!) ?? throw new CompilationException(
-                "Cannot tell what this lambda returns. Give the call its type arguments.", syntax.Position));
+            var result = FindCommonType(returns!) ?? throw new CompilationException(
+                "Cannot tell what this lambda returns. Give the call its type arguments.", syntax.Position);
+            return (null, syntax.IsAsync && result != AvaType.Never ? symbols.Types.Find(TaskRules.TaskClass)!.Instantiate([result]) : result);
         }
         if (canFinish && wantedReturn != AvaType.Unit)
             throw new CompilationException($"This lambda must return '{wantedReturn}' on every path.", syntax.Position);
@@ -1443,11 +1624,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             RequireAssigned(new HirVariable(thisSymbol!), new ThisExpression(syntax.Position), lambda.Flow);
         }
 
-        var functionType = new FunctionType(parameterTypes, wantedReturn);
+        var functionType = new FunctionType(parameterTypes, taskType!);
         var symbol = new LambdaSymbol(callable, functionType, syntax.Position);
         var self = new VariableSymbol(nextVariableId++, "closure", new ClosureType(symbol, symbol.AllParameters));
-        symbol.Function = new HirFunction(symbol, wantedReturn, [self, .. ownParameters], body, syntax.Position) { Captures = scope.Captures };
-        return (new HirLambda(new MethodReference(symbol, symbol.AllParameters), scope.Captures, functionType), wantedReturn);
+        var bound = new HirFunction(symbol, wantedReturn, [self, .. ownParameters], body, syntax.Position) { Captures = scope.Captures };
+        symbol.Function = syntax.IsAsync ? CreateAsync(bound, taskType!, ownParameters) : bound;
+        return (new HirLambda(new MethodReference(symbol, symbol.AllParameters), scope.Captures, functionType), taskType!);
     }
 
     /// <summary>Converts the value of each arm. Without a type, the switch stays unresolved.</summary>
@@ -1725,6 +1907,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireSafeCall(accessor, position);
         var declared = (IDeclaredType)accessorOwner;
         var propertyType = declared.Substitution().Apply(accessor.ParameterTypes[0]);
+        if (TaskRules.HidesTask(accessor.ParameterTypes[0], declared.Substitution()))
+            throw TaskRules.CreateHiddenError(accessor.ParameterTypes[0], declared.Substitution(), position);
         var call = CreateCall(
             new MethodReference(accessor, declared.Arguments),
             accessorOwner,
@@ -1810,6 +1994,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (function.IsForeign)
             parameterTypes = ForeignFunctions.WrapperParameterTypes(function);
         arguments = ConvertArguments(arguments, parameterTypes, argumentSyntax);
+        if (function.AllParameters.Count != 0)
+        {
+            CheckHiddenTasks(function.ParameterTypes, substitution, arguments, argumentSyntax);
+            if (TaskRules.HidesTask(function.ReturnType, substitution))
+                throw TaskRules.CreateHiddenError(function.ReturnType, substitution, position);
+        }
         var type = substitution.Apply(function.ReturnType);
         if (self is not null)
         {
@@ -1989,6 +2179,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var method = new MethodReference(target, ((IDeclaredType)type).Arguments);
         var parameterTypes = ((IDeclaredType)type).Substitution().Apply(target.ParameterTypes);
         arguments = ConvertArguments(arguments, parameterTypes, creation.Arguments);
+        CheckHiddenTasks(target.ParameterTypes, ((IDeclaredType)type).Substitution(), arguments, creation.Arguments);
         return type is ClassType classType
             ? new HirNewObject(classType, method, arguments, parameterTypes)
             : new HirCall(method, arguments, parameterTypes, type);
@@ -2229,14 +2420,21 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// </summary>
     private void RequireSendableCaptures(HirLambda lambda, int position)
     {
+        if (FindUnsendableCapture(lambda) is var (variable, problem))
+            throw new CompilationException($"This lambda is not sendable, because it captures '{variable.Name}', {problem}.", position);
+    }
+
+    private (VariableSymbol Variable, string Problem)? FindUnsendableCapture(HirLambda lambda)
+    {
         foreach (var variable in lambda.Captures)
         {
             var problem = known.Reassigned.Contains(variable.Position) ? "which is assigned after its declaration"
                 : !variable.Type.IsSendable ? $"whose type '{variable.Type}' is not sendable: {Sendability.Explain(variable.Type)}"
                 : null;
             if (problem is not null)
-                throw new CompilationException($"This lambda is not sendable, because it captures '{variable.Name}', {problem}.", position);
+                return (variable, problem);
         }
+        return null;
     }
 
     /// <summary>Whether an implicit conversion exists. Literals convert to any type that can hold them.</summary>
@@ -2396,6 +2594,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 RequireAccess($"Field '{name.Name}'", field.Declaration.Owner, field.Declaration.Access, null, owner.Type, name.Position);
                 RequireThisAccess(name.Position, $"Field '{name.Name}'");
                 RequireOverlapAccess(field, name.Position);
+                CheckHiddenField(field, owner.Type, name.Position);
                 return Narrow(ThisField(field), flow);
             }
             case MemberExpression { Target: BaseExpression } member:
@@ -2458,6 +2657,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireAccess(
             $"Field '{field.Name}'", field.Declaration.Owner, field.Declaration.Access, target.Type, target.Type, member.Position);
         RequireOverlapAccess(field, member.Position);
+        CheckHiddenField(field, target.Type, member.Position);
         return Narrow(
             target.Type is ClassType ? new HirObjectField(target, field) : new HirFieldAccess(target, field),
             flow);

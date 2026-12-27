@@ -31,9 +31,9 @@ internal static class Binder
         CheckChains(chains);
         CheckBaseCalls(binders);
         CallableSymbol entryPoint = main;
-        if (main.ReturnType is VariantType resultType)
+        if (main.ReturnType is VariantType || source.UsesTasks)
         {
-            var wrapper = WrapMain(symbols, main, resultType);
+            var wrapper = WrapMain(symbols, main, source.UsesTasks);
             functions.Add(wrapper.Symbol, wrapper);
             entryPoint = wrapper.Symbol;
         }
@@ -85,51 +85,67 @@ internal static class Binder
         var main = candidates[0];
         if (main.IsForeign)
             throw new CompilationException("Main cannot be a C function.", main.Position);
-        var isResult = main.ReturnType is VariantType { IsOption: false } result && result.Arguments[0] == AvaType.Unit;
-        if (main.ParameterTypes.Count != 0 || (main.ReturnType != AvaType.Int && main.ReturnType != AvaType.Unit && !isResult))
+        var result = TaskRules.IsTask(main.ReturnType) ? TaskRules.ResultOf(main.ReturnType) : main.ReturnType;
+        var isResult = result is VariantType { IsOption: false } variant && variant.Arguments[0] == AvaType.Unit;
+        if (main.ParameterTypes.Count != 0 || (result != AvaType.Int && result != AvaType.Unit && !isResult))
         {
             throw new CompilationException(
-                "Main must return 'int', 'void', or 'Result<(), E>', and have no parameters.", main.Position);
+                "Main must return 'int', 'void', or 'Result<(), E>', or a task with one of these results, and have no parameters.", main.Position);
         }
         if (main.AllParameters.Count != 0)
             throw new CompilationException("Main and the class that contains it cannot be generic.", main.Position);
         return main;
     }
 
-    /// <summary>Main's Ok(()) exits with 0; Err(e) prints e's message and exits with 1 (D64).</summary>
-    private static HirFunction WrapMain(ProgramSymbols symbols, FunctionSymbol main, VariantType resultType)
+    /// <summary>
+    /// Calls Main and then runs every task until it has ended (D72). Main's Ok(()) exits with 0; Err(e)
+    /// prints e's message and exits with 1 (D64), and so does a Main that was canceled.
+    /// </summary>
+    private static HirFunction WrapMain(ProgramSymbols symbols, FunctionSymbol main, bool usesTasks)
     {
-        var errorInterface = new InterfaceType(symbols.Types.Find(Prelude.ErrorInterface)!, []);
-        var errorType = resultType.Arguments[1];
-        if (!errorType.FindInterfaces().Contains(errorInterface))
-        {
-            throw new CompilationException(
-                $"Main's error type '{errorType}' must implement '{errorInterface}', so that it can be printed.", main.Position);
-        }
-        var error = new VariableSymbol(0, "error", errorType);
-        var message = symbols.Find(errorInterface)!.Functions.Values.Single();
-        var isError = new HirIs(
-            new HirCall(new MethodReference(main, []), [], [], resultType),
-            new HirCasePattern(resultType, VariantCase.Err, new HirAnyPattern(error)));
-
-        var text = new HirDispatchedCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
         var position = main.Position;
-        return new HirFunction(
-            new ResultMainSymbol(main),
-            AvaType.Int,
-            [],
-            [
-                new HirIf(
-                    isError,
-                    [
-                        new HirExpressionStatement(new HirRuntimeCall("ava_print_error", [text], AvaType.Unit), position),
-                        new HirReturn(new HirLiteral(1, ScalarType.Int), position),
-                    ],
-                    [],
-                    position),
-                new HirReturn(new HirLiteral(0, ScalarType.Int), position),
-            ],
-            position);
+        var body = new List<HirStatement>();
+        var scheduler = symbols.Types.Find("$Scheduler")!.Instantiate([]);
+        var instance = new HirStaticField(scheduler, 0, scheduler);
+        var run = new HirExpressionStatement(symbols.CallLibrary(scheduler, "$Run", instance), position);
+
+        var call = new HirCall(new MethodReference(main, []), [], [], main.ReturnType);
+        var returned = new VariableSymbol(0, "returned", main.ReturnType);
+        body.Add(new HirLocalDeclaration(returned, call, position));
+        if (usesTasks)
+            body.Add(run);
+        HirExpression result = new HirVariable(returned);
+        if (TaskRules.IsTask(main.ReturnType))
+        {
+            body.Add(new HirIf(
+                symbols.CallLibrary(main.ReturnType, "$WasCanceled", result),
+                [Execute("ava_print_canceled"), Exit(1)],
+                [],
+                position));
+            result = symbols.CallLibrary(main.ReturnType, "$Result", result);
+        }
+        if (result.Type is VariantType resultType)
+        {
+            var errorInterface = new InterfaceType(symbols.Types.Find(Prelude.ErrorInterface)!, []);
+            var errorType = resultType.Arguments[1];
+            if (!errorType.FindInterfaces().Contains(errorInterface))
+            {
+                throw new CompilationException(
+                    $"Main's error type '{errorType}' must implement '{errorInterface}', so that it can be printed.", main.Position);
+            }
+            var error = new VariableSymbol(1, "error", errorType);
+            var message = symbols.Find(errorInterface)!.Functions.Values.Single();
+            var isError = new HirIs(result, new HirCasePattern(resultType, VariantCase.Err, new HirAnyPattern(error)));
+            var text = new HirDispatchedCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
+            body.Add(new HirIf(isError, [Execute("ava_print_error", text), Exit(1)], [], position));
+        }
+        body.Add(result.Type == AvaType.Int ? new HirReturn(result, position) : Exit(0));
+        return new HirFunction(new EntryPointSymbol(main), AvaType.Int, [], body, position);
+
+        HirReturn Exit(ulong code) => new(new HirLiteral(code, ScalarType.Int), position);
+
+        HirExpressionStatement Execute(string function, params HirExpression[] arguments) =>
+            new(new HirRuntimeCall(function, arguments, AvaType.Unit), position);
     }
 
     /// <summary>

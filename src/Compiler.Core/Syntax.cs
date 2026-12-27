@@ -26,7 +26,8 @@ internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, 
 /// <summary><c>[Name]</c> or <c>[Name(arguments)]</c>.</summary>
 internal sealed record AttributeSyntax(string Name, IReadOnlyList<ExpressionSyntax> Arguments, int Position);
 
-internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types);
+/// <param name="UsesTasks">Whether it mentions a type for tasks, without which there cannot be any.</param>
+internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types, bool UsesTasks);
 
 internal enum DeclarationKind
 {
@@ -65,6 +66,7 @@ internal enum MethodModifiers
     Override = 4,
     Sealed = 8,
     Unsafe = 16,
+    Async = 32,
 }
 
 /// <param name="BaseArguments">The arguments of the primary constructor's call to the base class, or null.</param>
@@ -267,6 +269,9 @@ internal sealed record TypeExpression(NamedTypeSyntax Type, int Position) : Expr
 /// <summary><c>operand?</c> unwraps an Option or Result, or returns its failure from the function.</summary>
 internal sealed record PropagateExpression(ExpressionSyntax Operand, int Position) : ExpressionSyntax(Position);
 
+/// <summary><c>await operand</c> pauses the function until the task ends, and has the value of its result.</summary>
+internal sealed record AwaitExpression(ExpressionSyntax Operand, int Position) : ExpressionSyntax(Position);
+
 internal sealed record IsExpression(ExpressionSyntax Operand, PatternSyntax Pattern, int Position)
     : ExpressionSyntax(Position);
 
@@ -281,7 +286,10 @@ internal sealed record LambdaExpression(
     IReadOnlyList<LambdaParameterSyntax> Parameters,
     ExpressionSyntax? Value,
     IReadOnlyList<StatementSyntax>? Body,
-    int Position) : ExpressionSyntax(Position);
+    int Position) : ExpressionSyntax(Position)
+{
+    public bool IsAsync { get; init; }
+}
 
 /// <param name="Type">Null if the context decides it.</param>
 internal sealed record LambdaParameterSyntax(string Name, TypeSyntax? Type, int Position);

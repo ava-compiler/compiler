@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 void ava_fatal(const char *message) {
@@ -105,6 +106,31 @@ void ava_print_error(const struct ava_object *message) {
     write_error("Error: ", 7);
     write_error(message->contents, (size_t)message->length);
     write_error("\n", 1);
+}
+
+void ava_print_canceled(void) {
+    write_error("Error: Main was canceled\n", 25);
+}
+
+/* Nanoseconds that only ever increase. */
+int64_t ava_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+void ava_sleep_until(int64_t time) {
+    struct timespec until = { .tv_sec = time / 1000000000, .tv_nsec = time % 1000000000 };
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL) == EINTR)
+        continue;
+}
+
+__attribute__((noreturn)) void ava_panic_deadlock(void) {
+    ava_fatal("Ava panic: every task is waiting for another one\n");
+}
+
+__attribute__((noreturn)) void ava_panic_closed_group(void) {
+    ava_fatal("Ava panic: the task group has already ended\n");
 }
 
 uint64_t ava_hash_64(uint64_t state, uint64_t value) {

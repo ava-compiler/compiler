@@ -234,6 +234,9 @@ internal static class MirBuilder
 
         // Emit what must run on every way out of the statements being built, innermost last.
         private readonly List<Action> cleanups = new();
+
+        // The blocks where an async function pauses, each on the way to where it goes on.
+        private readonly List<int> pauses = new();
         private Block? current;
         private int registerCount;
         private int sourceOffset;
@@ -269,9 +272,9 @@ internal static class MirBuilder
 
             if (current is not null)
             {
-                if (function.ReturnType != AvaType.Unit)
+                if (ResultType != AvaType.Unit)
                     throw new InvalidOperationException($"Function '{symbol}' has an unterminated reachable block.");
-                SetTerminator(current, new MirReturn([]));
+                BuildReturn([]);
                 current = null;
             }
 
@@ -280,7 +283,7 @@ internal static class MirBuilder
             if (!isCallback && blocks.SelectMany(block => block.Instructions).Any(MayRecurse))
                 blocks[0].Instructions.Insert(0, new LocatedMirInstruction(new MirSafepoint(), function.Position));
 
-            var reachable = blocks
+            IReadOnlyList<MirBasicBlock> reachable = blocks
                 .Where(block => block.Id == 0 || block.Predecessors.Count != 0)
                 .Select(block => new MirBasicBlock(
                     block.Id,
@@ -290,6 +293,14 @@ internal static class MirBuilder
                     block.Terminator ?? throw new InvalidOperationException($"Block {block.Id} has no terminator."),
                     block.TerminatorOffset))
                 .ToArray();
+            if (pauses.Count != 0)
+            {
+                var frame = new FrameType(symbol);
+                entities.Add(new TypeIndexEntity(frame));
+                var parameters = Enumerable.Range(0, dictionary is null ? 1 : 2).ToHashSet();
+                reachable = new AsyncLowering(
+                    (ClosureType)function.Parameters[0].Type, frame, (ulong)program.ObjectTypes.IndexOf(frame), parameters, registerCount).Lower(reachable, pauses);
+            }
             var code = new MirFunction(
                 symbol,
                 function.Parameters.Select(parameter => parameter.Type).ToArray(),
@@ -299,6 +310,9 @@ internal static class MirBuilder
                 function.Position) { IsCallback = isCallback };
             return new FunctionCode(code, dictionarySlots, entities, methods, staticReads);
         }
+
+        /// <summary>What 'return' takes, which for an async function is the result of its task.</summary>
+        private AvaType ResultType => function.AsyncTask is null ? function.ReturnType : TaskRules.ResultOf(function.AsyncTask.Type);
 
         /// <summary>Makes the variables that a lambda captured available under their own names.</summary>
         private void LoadCaptures()
@@ -378,7 +392,7 @@ internal static class MirBuilder
                 {
                     var values = returnStatement.Value is null
                         ? []
-                        : BuildExpression(returnStatement.Value, function.ReturnType);
+                        : BuildExpression(returnStatement.Value, ResultType);
                     BuildReturn(values);
                     current = null;
                     break;
@@ -424,7 +438,58 @@ internal static class MirBuilder
         private void BuildReturn(IReadOnlyList<int> values)
         {
             EmitCleanups(0);
+            if (function.AsyncTask is not null && current!.Terminator is null)
+            {
+                CallTask(OwnTask, "$Complete", values);
+                values = [];
+            }
             SetTerminator(current!, new MirReturn(values));
+        }
+
+        private (AvaType Type, IReadOnlyList<int> Values) OwnTask =>
+            (function.AsyncTask!.Type, ReadSlots(firstSlots[function.AsyncTask.Id], function.AsyncTask.Type));
+
+        private IReadOnlyList<int> CallTask((AvaType Type, IReadOnlyList<int> Values) task, string name, params IReadOnlyList<int>[] arguments)
+        {
+            var call = program.Symbols.CallLibrary(task.Type, name);
+            return EmitCall(call, call.ParameterTypes.Zip(arguments.Prepend(task.Values), (type, values) => new MirArgument(type, values)).ToArray());
+        }
+
+        /// <summary>
+        /// Pauses unless the task has already ended. <see cref="AsyncLowering"/> later makes the function return
+        /// there. After that, the function may turn out to be canceled, which leaves it like 'return' does.
+        /// </summary>
+        private IReadOnlyList<int> BuildAwait(HirAwait expression)
+        {
+            var type = expression.Operand.Type;
+            var awaited = BuildExpression(expression.Operand, type);
+            if (current!.Terminator is MirUnreachable)
+                return expression.ResultType.Leaves.Select(_ => NextRegister()).ToArray();
+
+            var hasToPause = CallTask(OwnTask, "$Pause", awaited)[0];
+            var origin = current;
+            var pause = CreateBlock();
+            var next = CreateBlock();
+            SetTerminator(origin, new MirBranch(hasToPause, pause.Id, next.Id));
+            AddEdge(origin, pause);
+            AddEdge(origin, next);
+            SealBlock(pause);
+            EmitGoto(pause, next);
+            pauses.Add(pause.Id);
+            SealBlock(next);
+            current = next;
+
+            var isStopped = CallTask(OwnTask, "$IsStopped", awaited)[0];
+            var stop = CreateBlock();
+            BranchUnless(isStopped, false, stop);
+            SealBlock(stop);
+            next = current;
+            current = stop;
+            EmitCleanups(0);
+            CallTask(OwnTask, "$Stop");
+            SetTerminator(current, new MirReturn([]));
+            current = next;
+            return CallTask((type, awaited), "$Result");
         }
 
         /// <summary>Runs the cleanups after the first ones, innermost first, before control leaves them.</summary>
@@ -640,6 +705,8 @@ internal static class MirBuilder
                     return BuildPropagate(propagate);
                 case HirIs test:
                     return [BuildIs(test)];
+                case HirAwait wait:
+                    return BuildAwait(wait);
                 case HirLambda lambda:
                     return [BuildLambda(lambda)];
                 case HirSwitch choice:

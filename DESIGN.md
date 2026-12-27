@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.29 — high-level design, project identity, and cross-cutting semantics settled (162 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.31 — high-level design, project identity, and cross-cutting semantics settled (170 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-27
@@ -179,13 +179,21 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D153 | Task groups | **`await TaskGroup.Open(async group => ...)`**. `group.Run(f)` starts work on another thread, and the `await` ends when all of the group's tasks have. | 2026-12-27 |
 | D154 | Locks | **`Mutex<T>`** creates and owns its value, which only the lambda given to **`With`** can reach. Both lambdas and the result must be sendable. The lambda cannot use `await`, and locking the same mutex again inside it panics. | 2026-12-27 |
 | D155 | Channels | **`Channel<T>`** always has a fixed capacity, with `Send`, `Receive`, and `Close`. `Send` returns false once the channel is closed, and `Receive` returns `None` once it is closed and empty. | 2026-12-27 |
-| D156 | Cancellation | **`group.Cancel()`**, without tokens. Every `await` is a point where a canceled task can stop, as is `Task.CheckCanceled()`. `task.Outcome()` and `Task.Timeout(milliseconds, f)` return an `Option`, which is `None` if the task was canceled or took too long. | 2026-12-27 |
+| D156 | Cancellation | **`group.Cancel()`**, without tokens. Every `await` is a point where a canceled task can stop, as is `Task.CheckCanceled()` (see D165). `task.Outcome()` and `Task.Timeout(milliseconds, f)` return an `Option`, which is `None` if the task was canceled or took too long. | 2026-12-27 |
 | D157 | Errors across tasks | **`IError` becomes a `readonly interface`**, amending D134, so error types must be readonly. | 2026-12-27 |
 | D158 | Task results | They must be sendable, unless the call is awaited at once. A task that nobody uses, as in `Fetch(1);`, is an **error**. | 2026-12-27 |
 | D159 | Atomic numbers | **`AtomicInt` and `AtomicLong`** with `Load`, `Store`, `Add`, and `CompareExchange`. `Add` panics on overflow. | 2026-12-27 |
 | D160 | Limits of `await` | Async lambdas are allowed. `await` is an error in a `fixed` block and in a function that C calls. `Dispose()` stays synchronous, so there is no `await using`. | 2026-12-27 |
 | D161 | Threads | The pool has **one thread per processor core**, which `AVA_THREADS` changes. Another thread takes over while one is in a `[Blocking]` call. There are no raw threads for now. | 2026-12-27 |
 | D162 | Order of step 10 | **`async` on one thread, then many threads, then waiting for files and sockets.** | 2026-12-27 |
+| D163 | Semaphore | **Not in v0.1; to be added later.** It would limit how many tasks do something at once, for example with `using var slot = await semaphore.Acquire();`, so that cancellation gives the slot back too. Until then, a `Channel<T>` with a fixed capacity (D155) can serve that purpose. | 2026-12-27 |
+| D164 | Async work in groups | **`group.RunAsync(f)`** for functions that return a task, next to `group.Run(f)` for ordinary ones, because methods cannot be overloaded. | 2026-12-27 |
+| D165 | Checking for cancellation | **`await Task.CheckCanceled()`**, amending D156. Without exceptions, only an `await` can end the function around it. | 2026-12-27 |
+| D166 | Discarding a value | **`_ = value;`** is a statement. It is how to start a task that only its group waits for (D158). | 2026-12-27 |
+| D167 | Canceled `Main` | Prints **`Error: Main was canceled`** to stderr and exits with 1. | 2026-12-27 |
+| D168 | Lambdas that forward a task | A lambda such as `() => Use(data)` is not awaiting at once (D152), so if `data` is not sendable it must be **`async () => await Use(data)`**. | 2026-12-27 |
+| D169 | Canceled group function | If the function given to `TaskGroup.Open` is canceled, **so is the rest of its group**. | 2026-12-27 |
+| D170 | Deadlock | The program **panics** if every task is waiting for another one. | 2026-12-27 |
 
 ### 3.1 Accepted outline by area
 
@@ -238,7 +246,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - C# codebase: layered solution (`Compiler.Core`, `Compiler.Cli`, runtime sources, stdlib sources, test projects). Early native output includes DWARF line/source information.
 - Still open: full variable/type debug information, further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
 
-**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D162).**
+**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D170).**
 
 - OS threads plus `async`/`await`; async functions start eagerly and run synchronously until the first incomplete `await`, then return `Task`/`Task<T>`; continuations run on a work-stealing thread pool; Linux I/O uses epoll. No `async void`, no captured synchronization context.
 - Safe code is data-race-free via `Local`/`Sendable` derivation, deep immutability, and trusted synchronized wrappers. Mutable graphs have no exclusive transfer in v1; `unsafe` may implement trusted wrappers.
@@ -288,7 +296,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Null-state narrowing follows stable locals that have not been assigned since the check and are not mutably captured, plus readonly fields after construction. Mutable fields, mutable captures, and arbitrary properties are not narrowed across uses.
 - Zero-filled length-only array creation is available only when zero is a valid value of the element type. In particular, a non-nullable reference or a struct containing one has no implicit zero value. Other arrays require an initial value copied to every element or a per-index initializer; reference elements must not accidentally alias unless the same initial reference is explicitly requested.
 
-**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D162).**
+**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D170).**
 
 - The runtime creates a root task group for `Main`. Direct async calls and explicit group spawns create children of the current group; task-group context follows async execution but is not a synchronization context and never implies thread affinity.
 - Leaving a group waits for all descendants, even if their task handles were ignored. Safe v1 has no detached tasks, fire-and-forget API, or general blocking `Task.Wait`; asynchronous entry points provide the synchronous/runtime bridge. Raw OS-thread creation is `unsafe`; any safe thread wrapper must be scoped and enforce the same `Sendable` rules.
@@ -408,7 +416,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D162 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q64 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D170 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -421,7 +429,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D162 | See Section 3 | Accepted 2026-12-27 |
+| D1–D170 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |
