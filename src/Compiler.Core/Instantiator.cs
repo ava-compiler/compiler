@@ -16,7 +16,7 @@ internal sealed class Instantiator
     private readonly Dictionary<FunctionSymbol, UnboxingSymbol> unboxingSymbols = new();
 
     // What the program uses, with actual types. The lists keep the output deterministic.
-    private readonly List<MethodReference> methods = new();
+    private readonly Stack<MethodReference> pendingMethods = new();
     private readonly HashSet<MethodReference> knownMethods = new();
     private readonly Dictionary<MethodReference, ActualUses> uses = new();
     private readonly HashSet<AvaType> allocatedTypes = new();
@@ -72,9 +72,12 @@ internal sealed class Instantiator
                 UseStatic(new StaticEntity(symbol.OwnerType, initializer.Index));
             else
                 Use(method);
+
+            // Taking the newest first reaches the size limit soon if this never ends. Taking the
+            // oldest first would go through exponentially many instantiations before that.
+            while (pendingMethods.TryPop(out var next))
+                Process(next);
         }
-        for (var index = 0; index < methods.Count; index++)
-            Process(methods[index]);
 
         var thunks = new List<MirThunk>();
         var thunkSymbols = new Dictionary<MethodReference, string>();
@@ -183,7 +186,7 @@ internal sealed class Instantiator
                 "This needs endlessly many instantiations, because it uses itself with ever larger type arguments.",
                 method.Symbol.Position);
         }
-        methods.Add(method);
+        pendingMethods.Push(method);
     }
 
     private void UseType(AvaType type)

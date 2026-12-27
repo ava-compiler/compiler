@@ -168,9 +168,13 @@ static bool is_young(const void *address) {
     return (uintptr_t)address - (uintptr_t)nursery < nursery_size;
 }
 
-/* False for null and for constant strings, which are part of the program. */
+/* Null and constant strings, which are read-only parts of the program, are neither young nor old. */
 static bool is_old(const void *address) {
     return (uintptr_t)address - (uintptr_t)old_start < (uintptr_t)old_end - (uintptr_t)old_start;
+}
+
+static bool is_managed(const void *address) {
+    return is_young(address) || is_old(address);
 }
 
 static size_t align_word(size_t size) {
@@ -416,7 +420,7 @@ static void find_pinned(void) {
     pinned_count = 0;
     for (struct ava_handle *handle = handles; handle != NULL; handle = handle->next) {
         struct ava_object *object = handle->object;
-        if (!handle->pinned || object == NULL || (object->header & FLAG_PINNED))
+        if (!handle->pinned || !is_managed(object) || (object->header & FLAG_PINNED))
             continue;
         object->header |= FLAG_PINNED;
         if (is_young(object)) {
@@ -623,7 +627,7 @@ static void collect(bool full) {
         release_unused();
     }
     for (struct ava_handle *handle = handles; handle != NULL; handle = handle->next) {
-        if (handle->object != NULL)
+        if (is_managed(handle->object))
             handle->object->header &= ~FLAG_PINNED;
     }
     for (struct ava_thread *thread = threads; thread != NULL; thread = thread->next_thread)

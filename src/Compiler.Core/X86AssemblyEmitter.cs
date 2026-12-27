@@ -327,9 +327,6 @@ internal sealed class X86AssemblyEmitter
     }
 
     /// <summary>Describes the frame to the collector as of the call just emitted.</summary>
-    /// 
-
-    ///
     private void RecordSafepoint(MachineInstruction safepoint)
     {
         var registers = new List<PhysicalRegister>();

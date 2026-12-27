@@ -486,6 +486,14 @@ internal static class Program
             42)),
         ("strings from the host compare by value", HostStrings),
         ("GC old boxes of pinned references", GcOldBoxes),
+        ("GC handles to constant strings", GcStringHandles),
+        ("endless branching instantiation diagnostic", () => AssertProgramError("struct P<T> { public T A; public P(T a) { A = a; } }", "static int F<T>(T x, int n) { if (n == 0) { return 0; } return F(new P<T>(x), n - 1) + F(Some(x), n - 1); } static int Main() { return F(1, 3); }", "endlessly many")),
+        ("deeply nested structs", () => AssertProgram(
+            "struct L0 { public int A; } " + string.Join(" ", Enumerable.Range(1, 60).Select(level => $"struct L{level} {{ public L{level - 1} A; public L{level - 1} B; }}")),
+            "static int Main() { return 42; }",
+            42)),
+        ("type test that always succeeds diagnostic", () => AssertProgramError("interface I { } class C : I { }", "static bool F(C c) { return c is I; } static int Main() { return 0; }", "'C' always implements 'I'")),
+        ("type test on a type parameter diagnostic", () => AssertProgramError("class C { }", "static bool F<T>(T c) { return c is C; } static int Main() { return 0; }", "'is' cannot test a value of type parameter 'T'")),
         ("unused None and Ok values", () => AssertProgram("", "static int Main() { var a = 0; (a, _) = (40, None); if ((None, 1) is (_, var b) && None is _) { return a + b + (Ok(2), 1).Item2; } return 0; }", 42)),
         ("hash of None diagnostic", () => AssertProgramError("", "static int Main() { return None.GetHashCode(); }", "has no equality")),
         ("equality of None and None diagnostic", () => AssertProgramError("", "static int Main() { if (None == None) { return 1; } return 0; }", "Operator '==' is not defined for 'None'")),
@@ -925,6 +933,32 @@ internal static class Program
         }
         """,
         ["Ava_Program_Direct", "Ava_Program_Shared", "Ava_Program_Hashes"],
+        result => Assert.Equal(0, result.ExitCode, $"Host failed: {result}."));
+
+    /// <summary>Constant strings are read-only data outside the heap, which collections must not write to.</summary>
+    private static void GcStringHandles() => RunWithHost(
+        NodeType + WrapClass("""
+            static string Text() { return "hello"; }
+            static bool Check(string s) { return s == "hello"; }
+            static void Churn() { var i = 0; while (i < 1000000) { new Node(i, null); i = i + 1; } }
+            static int Main() { return 0; }
+            """),
+        """
+        #include "ava_runtime.h"
+        typedef struct ava_object object;
+        object *Ava_Program_Text(void);
+        bool Ava_Program_Check(object *);
+        void Ava_Program_Churn(void);
+        int main(void) {
+            ava_thread_register();
+            ava_thread_enter();
+            object *text = Ava_Program_Text();
+            struct ava_handle *handle = ava_handle_create(text, false), *pin = ava_handle_create(text, true);
+            Ava_Program_Churn();
+            return ava_handle_get(handle) == text && ava_handle_get(pin) == text && Ava_Program_Check(text) ? 0 : 1;
+        }
+        """,
+        ["Ava_Program_Text", "Ava_Program_Check", "Ava_Program_Churn"],
         result => Assert.Equal(0, result.ExitCode, $"Host failed: {result}."));
 
     /// <summary>With the nursery full of pins, new boxes start out old but may refer to a pinned young object.</summary>

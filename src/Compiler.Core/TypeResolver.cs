@@ -36,9 +36,10 @@ internal sealed class TypeResolver
 
         foreach (var definition in Definitions)
             ResolveFields(definition);
+        var finiteTypes = new HashSet<AvaType>();
         foreach (var definition in Definitions)
         {
-            CheckFinite(definition.Instantiate(definition.Parameters), new HashSet<AvaType>(), definition.Syntax);
+            CheckFinite(definition.Instantiate(definition.Parameters), new HashSet<AvaType>(), finiteTypes, definition.Syntax);
             foreach (var (syntax, field) in definition.Syntax.Fields.Where(field => field.IsStatic).Zip(definition.StaticFields))
             {
                 if (!syntax.IsReadonly)
@@ -214,14 +215,20 @@ internal sealed class TypeResolver
     }
 
     /// <summary>Rejects structs that contain themselves by value, which would need infinite space.</summary>
-    private static void CheckFinite(AvaType type, HashSet<AvaType> containers, TypeDeclarationSyntax start)
+    /// <param name="finished">Types already found to be finite, which need not be visited again.</param>
+    private static void CheckFinite(
+        AvaType type,
+        HashSet<AvaType> containers,
+        HashSet<AvaType> finished,
+        TypeDeclarationSyntax start)
     {
-        if (type is not AggregateType aggregate)
+        if (type is not AggregateType aggregate || finished.Contains(type))
             return;
         if (!containers.Add(type) || type.CountParts() > AvaType.MaximumParts)
             throw new CompilationException($"Struct '{start.Name}' contains itself.", start.Position);
         foreach (var field in aggregate.Declarations)
-            CheckFinite(field.Type, containers, start);
+            CheckFinite(field.Type, containers, finished, start);
         containers.Remove(type);
+        finished.Add(type);
     }
 }

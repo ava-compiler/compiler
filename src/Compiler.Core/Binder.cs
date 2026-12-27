@@ -73,7 +73,7 @@ internal static class Binder
             new HirCall(new MethodReference(main, []), [], [], resultType),
             new HirCasePattern(resultType, VariantCase.Err, new HirAnyPattern(error)));
 
-        // A class is called through its interface, and a struct directly.
+        // The method of a class is known here. Instantiation makes the call direct for a struct too.
         HirExpression text = errorType is ClassType
             ? new HirCall(symbols.FindImplementation(errorType, message), [new HirVariable(error)], [errorType], AvaType.String)
             : new HirInterfaceCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);

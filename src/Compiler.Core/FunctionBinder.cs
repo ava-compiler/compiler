@@ -842,6 +842,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             ClassType or StructType => target.FindInterfaces().Any(candidate => CouldBeSame(candidate, (InterfaceType)source)),
             _ => false,
         });
+        if (!isPossible && source.FindInterfaces().Contains(target))
+        {
+            throw new CompilationException(
+                $"Type '{source}' always implements '{target}', so there is nothing to test. Convert the value instead.", position);
+        }
+        if (!isPossible && source is TypeParameterType)
+            throw new CompilationException($"'is' cannot test a value of type parameter '{source}', only one of an interface type.", position);
         if (!isPossible)
             throw new CompilationException($"A value of type '{valueType}' is never '{target}'.", position);
 
