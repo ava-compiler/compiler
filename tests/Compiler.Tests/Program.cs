@@ -731,6 +731,14 @@ internal static partial class Program
         ("errors after a lambda are reported once it is known diagnostic", () => AssertProgramError("", "static int Main() { var n = 1; () -> void f = () => n = 2; f(); return m; }", "Unknown variable 'm'")),
         ("inaccessible property diagnostic", () => AssertProgramError("class A { int P { get; set; } } class B : A { public int G() => P; }", "static int Main() => 42;", "Property 'P' of 'A' is private")),
         ("interface property with a value diagnostic", () => AssertProgramError("interface I { int X => 1; }", "static int Main() => 42;", "Expected '(' after the method name")),
+        ("enums are sendable", () => AssertProgram("enum Color { Red, Green = 42 } readonly class A(Color c) { public readonly Color C = c; public static readonly A One = new A(Color.Green); }", "static T Share<T>(T x) where T : sendable => x; static int Main() => (int)Share(A.One.C) + (int)Share(Color.Red);", 42)),
+        ("pointers in a readonly class diagnostic", () => AssertProgramError("readonly class A { readonly int* p; public A(int* q) { p = q; } }", "static int Main() => 42;", "p")),
+        ("sendable function captures a pointer diagnostic", () => AssertProgramError("", "static int Main() { unsafe { int* p = null; sendable () -> int f = () => *p; return f(); } }", "not sendable")),
+        ("sendable functions from switch cases", () => AssertProgram("", "static sendable (int) -> int F(Option<int> o) => o switch { Some(var n) => x => x + n, None => x => x }; static int Main() => F(Some(40))(2);", 42)),
+        ("sendable function captures a reassigned pattern variable diagnostic", () => AssertProgramError("", "static int Main() { Option<int> o = Some(1); if (o is Some(var n)) { sendable () -> int f = () => n; n = 2; return f(); } return 0; }", "n")),
+        ("static objects with cleanup and functions", () => AssertProgram("class L { public int V; } readonly class R(sendable (int) -> int f) { readonly sendable (int) -> int f = f; public int Use(int x) { var l = new L(); using (var d = new D(l)) { l.V = f(x); } return l.V; } } class D(L l) : IDisposable { L l = l; public void Dispose() { l.V = l.V + 1; } }  class S { public static readonly int Base = 40; public static readonly R One = new R(x => x + Base); public static readonly int V = One.Use(1); }", "static int Main() => S.V;", 42)),
+        ("static cycle through an object of another field diagnostic", () => AssertProgramError("readonly class R(sendable () -> int f) { readonly sendable () -> int f = f; public int Use() => f(); } class S { public static readonly R One = new R(() => V); public static readonly int V = One.Use(); }", "static int Main() => 42;", "depends on itself")),
+        ("readonly enum diagnostic", () => AssertProgramError("readonly enum Color { Red }", "static int Main() => 42;", "cannot be 'readonly'")),
         ("else if", () => AssertProgram("", "static int Pick(int n) { if (n < 0) { return 1; } else if (n == 0) { return 2; } else if (n < 10) { return 3; } else { return 4; } } static int Main() { return Pick(0 - 5) * 1000 / 100 + Pick(0) * 5 + Pick(5) * 4 + Pick(50) * 2 + 2; }", 42)),
         ("else if without else", () => AssertProgram("", "static int Main() { var n = 5; var r = 40; if (n == 1) { r = 1; } else if (n == 5) { r = r + 2; } return r; }", 42)),
         ("else if assigns on every path", () => AssertProgram("", "static int Main() { var n = 5; int r; if (n == 1) { r = 1; } else if (n == 2) { r = 2; } else { r = 42; } return r; }", 42)),
@@ -765,6 +773,7 @@ internal static partial class Program
         .. EnumTests,
         .. UsingTests,
         .. UnsafeTests,
+        .. SendabilityTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -811,7 +820,7 @@ internal static partial class Program
 
     private static void AssertExample(string example)
     {
-        var hasTypes = Regex.IsMatch(example, @"^(abstract |sealed )?(class|struct|interface|enum) ", RegexOptions.Multiline);
+        var hasTypes = Regex.IsMatch(example, @"^(abstract |sealed |readonly )*(class|struct|interface|enum) ", RegexOptions.Multiline);
         var hasMain = example.Contains(" Main()", StringComparison.Ordinal);
         var source = hasMain ? example
             : !hasTypes ? $"class Program {{ static void Use(int x) {{ }} static void Main() {{ {example} }} }}"
@@ -944,7 +953,7 @@ internal static partial class Program
         Assert.Equal(42, exitCode, $"Expected 42, got {exitCode}. {error}");
     }
 
-    private static void AssertProgram(string types, string members, int expectedExitCode)
+    internal static void AssertProgram(string types, string members, int expectedExitCode)
     {
         var (exitCode, error) = BuildAndRun($"{types} {WrapClass(members)}");
         Assert.Equal(expectedExitCode, exitCode, $"Expected '{expectedExitCode}', got '{exitCode}'. {error}");
@@ -957,7 +966,7 @@ internal static partial class Program
         Assert.True(exitCode != 0, "Expected a panic, but the program succeeded.");
     }
 
-    private static void AssertProgramError(string types, string members, string expectedMessage)
+    internal static void AssertProgramError(string types, string members, string expectedMessage)
     {
         var exception = Assert.Throws<CompilationException>(
             () => AvaCompiler.CompileToAssembly($"{types} {WrapClass(members)}"));

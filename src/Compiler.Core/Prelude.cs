@@ -76,7 +76,7 @@ internal static class Prelude
 
     // Positions refer to the program's source, so everything here counts as being at its start.
     public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } =
-        Parser.Parse(Lexer.Tokenize(Source).Select(token => token with { Position = 0 }).ToArray()).Types;
+        Parser.Parse(Lexer.Tokenize(Source).Select(token => token with { Position = 0 }).ToArray(), isLibrary: true).Types;
 
     public static bool Declares(TypeDefinition definition) => Declarations.Contains(definition.Syntax);
 }

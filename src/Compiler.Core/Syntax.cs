@@ -19,8 +19,9 @@ internal sealed record PointerTypeSyntax(TypeSyntax Element, int Position) : Typ
 
 internal sealed record TupleTypeSyntax(IReadOnlyList<TypeSyntax> Elements, int Position) : TypeSyntax(Position);
 
-/// <summary><c>(int, bool) -&gt; string</c>.</summary>
-internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, TypeSyntax ReturnType, int Position) : TypeSyntax(Position);
+/// <summary><c>(int, bool) -&gt; string</c>, with or without 'sendable' before it.</summary>
+internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, TypeSyntax ReturnType, bool IsSendable, int Position)
+    : TypeSyntax(Position);
 
 internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types);
 
@@ -65,6 +66,8 @@ internal enum MethodModifiers
 
 /// <param name="BaseArguments">The arguments of the primary constructor's call to the base class, or null.</param>
 /// <param name="PrimaryParameters">The parameters after the type name, or null if there are none.</param>
+/// <param name="IsReadonly">Whether its values must be deeply immutable (D69).</param>
+/// <param name="IsSynchronized">Whether its author vouches that threads can share its objects although they change.</param>
 internal sealed record TypeDeclarationSyntax(
     string Name,
     DeclarationKind Kind,
@@ -78,6 +81,8 @@ internal sealed record TypeDeclarationSyntax(
     IReadOnlyList<PropertySyntax> Properties,
     bool IsAbstract,
     bool IsSealed,
+    bool IsReadonly,
+    bool IsSynchronized,
     int Position)
 {
     /// <summary>What an enum consists of. Null for other types.</summary>

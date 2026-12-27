@@ -1,6 +1,7 @@
 namespace Ava.Compiler;
 
-internal sealed class Parser(IReadOnlyList<Token> tokens)
+/// <param name="isLibrary">Whether the code comes with the compiler, which allows 'synchronized' classes.</param>
+internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 {
     private int position;
 
@@ -8,7 +9,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
     private Token Next => tokens[Math.Min(position + 1, tokens.Count - 1)];
     private Token Second => tokens[Math.Min(position + 2, tokens.Count - 1)];
 
-    public static SourceFile Parse(IReadOnlyList<Token> tokens) => new Parser(tokens).ParseSourceFile();
+    public static SourceFile Parse(IReadOnlyList<Token> tokens, bool isLibrary = false) =>
+        new Parser(tokens, isLibrary).ParseSourceFile();
 
     private SourceFile ParseSourceFile()
     {
@@ -24,8 +26,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             Match(TokenKind.Internal);
         var isAbstract = false;
         var isSealed = false;
-        while (Current.Kind is TokenKind.Abstract or TokenKind.Sealed)
+        var isReadonly = false;
+        var synchronizedPosition = Current is { Kind: TokenKind.Identifier, Text: "synchronized" } ? tokens[position++].Position : (int?)null;
+        while (Current.Kind is TokenKind.Abstract or TokenKind.Sealed or TokenKind.Readonly)
         {
+            isReadonly |= Current.Kind == TokenKind.Readonly;
             isAbstract |= Current.Kind == TokenKind.Abstract;
             isSealed |= Current.Kind == TokenKind.Sealed;
             position++;
@@ -34,6 +39,15 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             throw new CompilationException("Only a class can be 'abstract' or 'sealed'.", Current.Position);
         if (isAbstract && isSealed)
             throw new CompilationException("A class cannot be both 'abstract' and 'sealed'.", Current.Position);
+        if (synchronizedPosition is not null && !isLibrary)
+            throw new CompilationException("Only the standard library can declare a 'synchronized' class.", synchronizedPosition.Value);
+        if (synchronizedPosition is not null && (!isSealed || isReadonly))
+        {
+            throw new CompilationException(
+                "A 'synchronized' type must be a sealed class, so that no other class can add unprotected fields.", synchronizedPosition.Value);
+        }
+        if (isReadonly && Current.Kind == TokenKind.Enum)
+            throw new CompilationException("An enum cannot be 'readonly'. Its values never change.", Current.Position);
         if (Match(TokenKind.Enum))
             return ParseEnum();
         var kind = Current.Kind switch
@@ -87,6 +101,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             properties,
             isAbstract,
             isSealed,
+            isReadonly,
+            synchronizedPosition is not null,
             name.Position);
     }
 
@@ -136,7 +152,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
         if (members.Count == 0)
             throw new CompilationException("An enum needs at least one member.", name.Position);
         return new TypeDeclarationSyntax(
-            name.Text, DeclarationKind.Enum, [], null, [], null, [], [], [], [], IsAbstract: false, IsSealed: false, name.Position)
+            name.Text, DeclarationKind.Enum, [], null, [], null, [], [], [], [], IsAbstract: false, IsSealed: false, IsReadonly: false,
+            IsSynchronized: false, name.Position)
         {
             Enum = new EnumSyntax(underlying, members),
         };
@@ -726,6 +743,15 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             return new KeywordTypeSyntax(keyword, token.Position);
         }
 
+        if (token is { Kind: TokenKind.Identifier, Text: "sendable" } && Next.Kind == TokenKind.LeftParen)
+        {
+            // A class could have this name too, as in 'new sendable(1)'.
+            var start = position++;
+            if (TryParseNonArrayType() is FunctionTypeSyntax function)
+                return function with { IsSendable = true, Position = token.Position };
+            position = start;
+        }
+
         if (Match(TokenKind.Identifier))
         {
             var arguments = Current.Kind == TokenKind.Less ? TryParseTypeArguments() : [];
@@ -756,7 +782,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens)
             var returnType = IsVoid
                 ? new KeywordTypeSyntax(AvaType.Unit, tokens[position++].Position)
                 : TryParseType();
-            return returnType is null ? null : new FunctionTypeSyntax(parameters, returnType, token.Position);
+            return returnType is null ? null : new FunctionTypeSyntax(parameters, returnType, IsSendable: false, token.Position);
         }
     }
 
