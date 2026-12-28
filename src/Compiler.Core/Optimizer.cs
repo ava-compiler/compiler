@@ -20,6 +20,8 @@ internal static class Optimizer
     [
         ConstantFolding.Run,
         CopyPropagation.Run,
+        CommonSubexpressions.Run,
+        LoopInvariants.Run,
         DeadCode.Run,
     ];
 

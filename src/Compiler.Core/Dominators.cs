@@ -62,6 +62,27 @@ internal sealed class Dominators
         return place == places[block];
     }
 
+    /// <summary>The loops, inner ones before those around them. Loops with the same header count as one.</summary>
+    /// <returns>For each loop its header, which every way into the loop goes through, and all its blocks.</returns>
+    public IEnumerable<(int Header, HashSet<int> Blocks)> FindLoops(IReadOnlyDictionary<int, MirBasicBlock> blocks)
+    {
+        foreach (var header in order.AsEnumerable().Reverse())
+        {
+            var pending = new Stack<int>(blocks[header].Predecessors.Where(predecessor => Dominates(header, predecessor)));
+            if (pending.Count == 0)
+                continue;
+            var members = new HashSet<int> { header };
+            while (pending.TryPop(out var member))
+            {
+                if (!members.Add(member))
+                    continue;
+                foreach (var predecessor in blocks[member].Predecessors)
+                    pending.Push(predecessor);
+            }
+            yield return (header, members);
+        }
+    }
+
     private int FindCommon(int left, int right)
     {
         while (left != right)

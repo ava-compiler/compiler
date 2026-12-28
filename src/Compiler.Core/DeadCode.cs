@@ -104,47 +104,8 @@ internal static class DeadCode
             }
         }
 
-        /// <summary>Whether the instruction can do more than give a value, such as panic.</summary>
-        private bool HasEffect(MirInstruction instruction) => instruction switch
-        {
-            // References that are not null always point to an object, and a wrong raw pointer has no defined effect.
-            MirConstant or MirSymbolAddress or MirScale or MirLoad or MirOverlay => false,
-            MirUnary unary => unary is { Operator: MirUnaryOperator.Negate, IsUnchecked: false } && !unary.OperandType.IsFloat(),
-            MirConversion conversion => !conversion.IsUnchecked && CanOverflow(conversion.SourceType, conversion.TargetType),
-            MirBinary binary => CanPanic(binary),
-            _ => true,
-        };
-
-        private static bool CanOverflow(ScalarType source, ScalarType target)
-        {
-            if (source.IsFloat() || target.IsFloat())
-                return false;
-            var (sourceMinimum, sourceMaximum) = source.IntegerRange();
-            var (targetMinimum, targetMaximum) = target.IntegerRange();
-            return sourceMinimum < targetMinimum || sourceMaximum > targetMaximum;
-        }
-
-        private bool CanPanic(MirBinary binary)
-        {
-            if (binary.OperandType.IsFloat())
-                return false;
-            switch (binary.Operator)
-            {
-                case MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply:
-                    return !binary.IsUnchecked;
-                case MirBinaryOperator.Divide or MirBinaryOperator.Remainder:
-                {
-                    // Dividing by zero gives zero, but there is no remainder. The smallest number overflows if divided by -1.
-                    long? divisor = instructions.GetValueOrDefault(binary.Right) is MirConstant { Value: var value }
-                        ? binary.OperandType.Is64Bit() ? unchecked((long)value) : unchecked((int)value)
-                        : null;
-                    return binary.Operator == MirBinaryOperator.Remainder && divisor is null or 0
-                        || !binary.OperandType.IsUnsigned() && divisor is null or -1;
-                }
-                default:
-                    return false;
-            }
-        }
+        private bool HasEffect(MirInstruction instruction) =>
+            DeadCode.HasEffect(instruction, value => instructions.GetValueOrDefault(value) as MirConstant);
 
         /// <summary>Lets the predecessors of empty blocks go directly to where these go. Returns whether that made a branch useless.</summary>
         private bool SkipEmptyBlocks()
@@ -252,6 +213,47 @@ internal static class DeadCode
             while (replacements.TryGetValue(value, out var source))
                 value = source;
             return value;
+        }
+    }
+    /// <summary>Whether the instruction can do more than give a value, such as panic.</summary>
+    internal static bool HasEffect(MirInstruction instruction, Func<int, MirConstant?> findConstant) => instruction switch
+    {
+        // References that are not null always point to an object, and a wrong raw pointer has no defined effect.
+        MirConstant or MirSymbolAddress or MirScale or MirLoad or MirOverlay => false,
+        MirUnary unary => unary is { Operator: MirUnaryOperator.Negate, IsUnchecked: false } && !unary.OperandType.IsFloat(),
+        MirConversion conversion => !conversion.IsUnchecked && CanOverflow(conversion.SourceType, conversion.TargetType),
+        MirBinary binary => CanPanic(binary, findConstant),
+        _ => true,
+    };
+
+    private static bool CanOverflow(ScalarType source, ScalarType target)
+    {
+        if (source.IsFloat() || target.IsFloat())
+            return false;
+        var (sourceMinimum, sourceMaximum) = source.IntegerRange();
+        var (targetMinimum, targetMaximum) = target.IntegerRange();
+        return sourceMinimum < targetMinimum || sourceMaximum > targetMaximum;
+    }
+
+    private static bool CanPanic(MirBinary binary, Func<int, MirConstant?> findConstant)
+    {
+        if (binary.OperandType.IsFloat())
+            return false;
+        switch (binary.Operator)
+        {
+            case MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply:
+                return !binary.IsUnchecked;
+            case MirBinaryOperator.Divide or MirBinaryOperator.Remainder:
+            {
+                // Dividing by zero gives zero, but there is no remainder. The smallest number overflows if divided by -1.
+                long? divisor = findConstant(binary.Right) is { Value: var value }
+                    ? binary.OperandType.Is64Bit() ? unchecked((long)value) : unchecked((int)value)
+                    : null;
+                return binary.Operator == MirBinaryOperator.Remainder && divisor is null or 0
+                    || !binary.OperandType.IsUnsigned() && divisor is null or -1;
+            }
+            default:
+                return false;
         }
     }
 }

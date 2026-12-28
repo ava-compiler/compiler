@@ -799,6 +799,8 @@ internal static partial class Program
         .. InlinerTests.All,
         .. DevirtualizationTests.All,
         .. DebugInfoTests.All,
+        .. CommonSubexpressionsTests.All,
+        .. LoopInvariantsTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.

@@ -167,11 +167,25 @@ internal enum MirMemory
     Shared,
 }
 
-internal sealed record MirLoad(int Destination, MirAddress Address, ScalarType Type, MirMemory Memory = MirMemory.Ordinary) : MirInstruction;
+/// <param name="Owner">The class that declares the field, or null if this is not the field of a class.</param>
+/// <param name="IsArray">Whether the result is certainly an array, and not null.</param>
+internal sealed record MirLoad(
+    int Destination,
+    MirAddress Address,
+    ScalarType Type,
+    MirMemory Memory = MirMemory.Ordinary,
+    TypeDefinition? Owner = null,
+    bool IsArray = false) : MirInstruction;
 
 /// <param name="IsStatic">Whether the address is outside the managed heap.</param>
+/// <param name="Owner">The class that declares the field, or null if this is not the field of a class.</param>
 internal sealed record MirStore(
-    MirAddress Address, int Value, ScalarType Type, bool IsStatic = false, MirMemory Memory = MirMemory.Ordinary) : MirInstruction;
+    MirAddress Address,
+    int Value,
+    ScalarType Type,
+    bool IsStatic = false,
+    MirMemory Memory = MirMemory.Ordinary,
+    TypeDefinition? Owner = null) : MirInstruction;
 
 /// <summary>Creates a zeroed object. May collect garbage, and so may move every object.</summary>
 /// <param name="TypeIndex">The value that holds the type index.</param>
@@ -808,7 +822,7 @@ internal static class MirBuilder
         private sealed record OverlapPlace(int FirstSlot, AggregateType Container, int Offset) : Place;
 
         /// <param name="Offset">Byte offset from the start of the object, past its header.</param>
-        private sealed record ObjectPlace(int Object, int Offset, bool IsShared = false) : Place;
+        private sealed record ObjectPlace(int Object, int Offset, TypeDefinition? Owner = null) : Place;
 
         /// <param name="Index">A long, or null.</param>
         /// <param name="Offset">Byte offset within the element.</param>
@@ -857,7 +871,7 @@ internal static class MirBuilder
                     return new ObjectPlace(
                         BuildExpression(access.Target, access.Target.Type)[0],
                         ObjectType.FieldsOffset + access.Field.Offset,
-                        IsShared: access.Field.Declaration.Owner?.Syntax.IsUnsafe == true);
+                        access.Field.Declaration.Owner);
                 case HirProperty property:
                     return new PropertyPlace(property.Call, BuildArguments(property.Call));
                 case HirStaticField field:
@@ -914,7 +928,7 @@ internal static class MirBuilder
             if (place is StaticPlace { Entity: var entity })
                 staticReads.Add(entity);
             return LocateLeaves(place, type)
-                .Select(leaf => Emit(new MirLoad(NextRegister(), leaf.Address, leaf.Type, MemoryOf(place))).Destination)
+                .Select(leaf => Emit(new MirLoad(NextRegister(), leaf.Address, leaf.Type, MemoryOf(place), OwnerOf(place), type is ArrayType)).Destination)
                 .ToArray();
         }
 
@@ -937,14 +951,16 @@ internal static class MirBuilder
                 return;
             }
             foreach (var ((address, leafType), value) in LocateLeaves(place, type).Zip(values))
-                Emit(new MirStore(address, value, leafType, IsStatic: place is StaticPlace, MemoryOf(place)));
+                Emit(new MirStore(address, value, leafType, IsStatic: place is StaticPlace, MemoryOf(place), OwnerOf(place)));
         }
+
+        private static TypeDefinition? OwnerOf(Place place) => (place as ObjectPlace)?.Owner;
 
         /// <summary>Initializers run before anything that reads their fields, so what is read has its final value.</summary>
         private static MirMemory MemoryOf(Place place) => place switch
         {
             StaticPlace => MirMemory.Fixed,
-            PointerPlace or ObjectPlace { IsShared: true } => MirMemory.Shared,
+            PointerPlace or ObjectPlace { Owner.Syntax.IsUnsafe: true } => MirMemory.Shared,
             _ => MirMemory.Ordinary,
         };
 
