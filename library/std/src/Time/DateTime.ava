@@ -1,0 +1,92 @@
+namespace Ava.Time;
+
+// A date and the time of the day in UTC, to the millisecond.
+public unsafe readonly struct DateTime
+{
+    // Since the start of 1970, without leap seconds. Smaller numbers are earlier.
+    public readonly long UnixMilliseconds;
+
+    DateTime(long milliseconds) => UnixMilliseconds = milliseconds;
+
+    [Import("clock_gettime")]
+    static extern int ReadClock(int clock, long* time);
+
+    public static DateTime Now()
+    {
+        fixed (long* time = new long[2])
+        {
+            ReadClock(0, time);
+            return new DateTime(time[0] * 1000 + time[1] / 1000000);
+        }
+    }
+
+    public static DateTime FromUnixMilliseconds(long milliseconds) => new DateTime(milliseconds);
+
+    public int Year => Date().Item1;
+    public int Month => Date().Item2;
+    public int Day => Date().Item3;
+    public int Hour => InDay() / 3600000;
+    public int Minute => InDay() / 60000 % 60;
+    public int Second => InDay() / 1000 % 60;
+    public int Millisecond => InDay() % 1000;
+
+    // The milliseconds since midnight, also before 1970.
+    int InDay()
+    {
+        var rest = (int)(UnixMilliseconds % 86400000);
+        if (rest < 0)
+        {
+            return rest + 86400000;
+        }
+        return rest;
+    }
+
+    // The year, month, and day. The calendar repeats every 400 years, which have 146097 days. Here, years begin in March, so that a leap day is the last day of its year.
+    (int, int, int) Date()
+    {
+        var days = UnixMilliseconds / 86400000 + 719468;
+        if (UnixMilliseconds % 86400000 < 0)
+        {
+            days--;
+        }
+        var period = days / 146097;
+        if (days % 146097 < 0)
+        {
+            period--;
+        }
+        var day = (int)(days - period * 146097);
+        var year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+        var dayOfYear = day - (365 * year + year / 4 - year / 100);
+        var month = (5 * dayOfYear + 2) / 153;
+        var dayOfMonth = dayOfYear - (153 * month + 2) / 5 + 1;
+        var fullYear = (int)(period * 400) + year;
+        if (month < 10)
+        {
+            return (fullYear, month + 3, dayOfMonth);
+        }
+        return (fullYear + 1, month - 9, dayOfMonth);
+    }
+
+    // As in 2026-12-28T14:03:07.250Z.
+    public string ToString()
+    {
+        var (year, month, day) = Date();
+        var sign = "";
+        if (year < 0)
+        {
+            sign = "-";
+            year = -year;
+        }
+        return sign + Pad(year, 4) + "-" + Pad(month, 2) + "-" + Pad(day, 2) + "T" + Pad(Hour, 2) + ":" + Pad(Minute, 2) + ":" + Pad(Second, 2) + "." + Pad(Millisecond, 3) + "Z";
+    }
+
+    static string Pad(int number, int length)
+    {
+        var text = number.ToString();
+        while (text.Length < length)
+        {
+            text = "0" + text;
+        }
+        return text;
+    }
+}

@@ -43,7 +43,7 @@ internal static class Binder
         {
             entryPoint = null;
         }
-        else if (main is not null && main.ReturnType is not UnionType && !TaskRules.IsTask(main.ReturnType) && hooks is null)
+        else if (main is not null && main.ReturnType is not UnionType && !TaskRules.IsTask(main.ReturnType) && !TakesArguments(main) && hooks is null)
         {
             entryPoint = main;
         }
@@ -105,15 +105,17 @@ internal static class Binder
             throw new CompilationException("Main cannot be a C function.", main.Position);
         var result = TaskRules.IsTask(main.ReturnType) ? TaskRules.ResultOf(main.ReturnType) : main.ReturnType;
         var isResult = result is UnionType { IsResult: true } variant && variant.Arguments[0] == AvaType.Unit;
-        if (main.ParameterTypes.Count != 0 || (result != AvaType.Int && result != AvaType.Unit && !isResult))
+        if ((main.ParameterTypes.Count != 0 && !TakesArguments(main)) || (result != AvaType.Int && result != AvaType.Unit && !isResult))
         {
             throw new CompilationException(
-                "Main must return 'int', 'void', or 'Result<(), E>', or a task with one of these results, and have no parameters.", main.Position);
+                "Main must return 'int', 'void', or 'Result<(), E>', or a task with one of these results, and have no parameters or only one of type 'string[]'.", main.Position);
         }
         if (main.AllParameters.Count != 0)
             throw new CompilationException("Main and the class that contains it cannot be generic.", main.Position);
         return main;
     }
+
+    private static bool TakesArguments(FunctionSymbol main) => main.ParameterTypes is [ArrayType { Element: var element }] && element == AvaType.String;
 
     /// <summary>The program's functions with [Test], in the order of their declarations (D203).</summary>
     private static IEnumerable<FunctionSymbol> FindTests(ProgramSymbols symbols)
@@ -159,7 +161,10 @@ internal static class Binder
         var position = main.Position;
         var body = new List<HirStatement>();
 
-        var call = new HirCall(new MethodReference(main, []), [], [], main.ReturnType);
+        HirExpression[] arguments = TakesArguments(main)
+            ? [symbols.CallLibrary(symbols.Types.Names.FindMarked(LanguageTypes.Arguments, position).Instantiate([]), "Create")]
+            : [];
+        var call = new HirCall(new MethodReference(main, []), arguments, main.ParameterTypes, main.ReturnType);
         var returned = new VariableSymbol(variableId, "returned", main.ReturnType);
         body.Add(new HirLocalDeclaration(returned, call, position));
         if (hooks is not null)

@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (253 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (259 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -277,6 +277,12 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D251 | Files and the console | **`File`** with `ReadText`, `ReadBytes`, `WriteText`, `WriteBytes`, `Exists`, `Delete`, and `Open`, also in the forms of D245. Text that is not UTF-8 is an error. **`Console`** with `Write`, `WriteLine`, `WriteError`, and `ReadLine`. | 2026-12-28 |
 | D252 | Network | **`TcpListener`, `TcpStream`, and `UdpSocket`**, all `IDisposable`. Names are looked up with the system's own function, in a `[Blocking]` call. | 2026-12-28 |
 | D253 | Results for canceled tasks | If the awaited task has finished and its result can hold something **`IDisposable`**, `await` **gives it to the waiting task even if that is canceled**, which then stops at its next other `await`. Otherwise nobody could close an open file or connection. | 2026-12-28 |
+| D254 | Arguments | **`Main(string[] args)`**, without the program's name. `Main()` still works. One that is not valid UTF-8 is an error before `Main` runs. `ava run` passes on what comes after `--`. | 2026-12-28 |
+| D255 | Lengths of time | **Plain numbers with the unit in the name**, such as `watch.Milliseconds`. A type for them can come with user-defined operators. | 2026-12-28 |
+| D256 | Date and time | `Ava.Time` has **`Stopwatch`**, and **`DateTime`**, which is always in UTC for now. | 2026-12-28 |
+| D257 | Directories | **`Directory`** with `List`, sorted by name, `Create`, `Delete` for empty ones, `DeleteAll`, and `Exists`, also in async forms. `File.Move` and `File.Copy` never replace anything. **`Path`** works only with the text. | 2026-12-28 |
+| D258 | Environment | **`Environment.Get(name)`** returns an `Option`. Variables cannot be changed, because C code in other threads may be reading them. | 2026-12-28 |
+| D259 | Order of step 12 | Arguments, time, and directories; `ava bench`; constant folding, copy propagation, and removing code without effect; inlining; fewer checks of bounds and overflow; better instruction selection and register allocation. **An optimization stays only if benchmarks show that it helps.** | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -501,7 +507,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D253 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D259 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -514,7 +520,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D253 | See Section 3 | Accepted 2026-12-27 |
+| D1–D259 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

@@ -13,6 +13,7 @@ internal static class LanguageTypes
     public const string Task = "Task";
     public const string Scheduler = "Scheduler";
     public const string Text = "Text";
+    public const string Arguments = "Arguments";
 
     /// <summary>The field of the scheduler that holds the only one there is.</summary>
     public const string SchedulerInstance = "instance";
@@ -20,7 +21,7 @@ internal static class LanguageTypes
     /// <summary>The function of a task that returns what its function returned.</summary>
     public const string TaskResult = "Result";
 
-    public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler, Text];
+    public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler, Text, Arguments];
 
     public static void Check(TypeMembers type)
     {
@@ -51,6 +52,10 @@ internal static class LanguageTypes
             case Text:
                 Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
                 RequireFunctions("Concat", "Slice", "SliceFrom", "Next", "FromChar", "FromBool", "FromLong", "FromULong", "FromFloat", "FromDouble");
+                break;
+            case Arguments:
+                Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
+                Require(type.Functions.GetValueOrDefault("Create") is { Syntax.IsStatic: true, ParameterTypes.Count: 0 } create && create.ReturnType == new ArrayType(AvaType.String), "a class with a function 'static string[] Create()'");
                 break;
         }
 

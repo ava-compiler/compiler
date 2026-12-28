@@ -39,7 +39,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 
 ## Programs
 
-A program consists of classes, structs, interfaces, enums, and unions in one or more `.ava` files, in any order. Exactly one class has a static `Main` without parameters.
+A program consists of classes, structs, interfaces, enums, and unions in one or more `.ava` files, in any order. Exactly one class has a static `Main`.
 
 ```csharp
 class Program
@@ -68,7 +68,25 @@ echo $?   # 42
 | `Result<(), E>` | 0 for `Ok(())`. For `Err(e)`, prints `Error: ` and `e.Message()` to stderr and exits with 1. `E` must implement `IError`. |
 | `Task`, `Task<int>`, or `Task<Result<(), E>>` | The same as for the result of the [task](#async-functions-and-tasks) |
 
-The library has no input or output yet. Unless a program [calls C](#calling-c), its only results are the exit code, that error message, and the message of a [panic](#panics).
+`Main` can have a parameter of type `string[]`, which gets the arguments that the program was started with, without its own name:
+
+```csharp
+using Ava.IO;
+
+class Program
+{
+    static int Main(string[] args)
+    {
+        foreach (var argument in args)
+        {
+            Console.WriteLine(argument);
+        }
+        return 42 - args.Length;
+    }
+}
+```
+
+An argument that is not valid UTF-8 ends the program with an error before `Main` runs.
 
 ## Projects
 
@@ -126,7 +144,7 @@ Any other field is an error.
 - The commands also work in the folders inside a project.
 - The options for linking are `-l <library>`, `-L <directory>`, and the names of `.o` and `.a` files. They add to `link`. `ava test` only uses `link`.
 - `ava build` and `ava run` take [single files](#programs) instead of a project if any are named. `ava.jsonc` is then not used.
-- `ava run` cannot pass arguments to the program.
+- `ava run` passes on to the program what comes after `--`, as in `ava run -- notes.txt`.
 - A command that fails exits with 1, or with 2 if its arguments are wrong.
 
 ## Tests
@@ -321,8 +339,9 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `Ava.Memory` | `Memory`, `Arena` |
 | `Ava.Text` | `TextBuilder`, `Encoding` |
 | `Ava.Collections` | `List`, `Dictionary`, `HashSet`, `Queue`, `Stack` |
-| `Ava.IO` | `File`, `FileMode`, `FileError`, `FileErrorKind`, `Console` |
+| `Ava.IO` | `File`, `FileMode`, `FileError`, `FileErrorKind`, `Directory`, `DirectoryEntry`, `EntryKind`, `Path`, `Environment`, `Console` |
 | `Ava.Net` | `TcpListener`, `TcpStream`, `UdpSocket`, `Address`, `NetworkError`, `NetworkErrorKind` |
+| `Ava.Time` | `DateTime`, `Stopwatch` |
 | `Ava.Testing` | `Assert` |
 
 `string`, `Slice`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
@@ -2030,6 +2049,8 @@ These functions of `File` open and close the file themselves:
 | `File.WriteText(path, text)`, `File.WriteBytes(path, bytes)` | Nothing. They create the file or replace what is in it |
 | `File.Delete(path)` | Nothing. Directories cannot be deleted |
 | `File.Exists(path)` | A `bool`, which is also `true` for a directory |
+| `File.Move(from, to)` | Nothing. It also moves directories. If there is something with the new name, that is an error |
+| `File.Copy(from, to)` | Nothing. The copy has the same permissions. If there is something with its name, that is an error |
 
 `File.Open(path, mode)` gives a `File` to read or write in pieces. It must be closed, for which there is [`using`](#cleanup-with-using). `file.Read(slice)` fills a slice of bytes as far as it can and returns how many there were, or 0 at the end. `file.Write(slice)` writes all of a slice.
 
@@ -2040,9 +2061,52 @@ These functions of `File` open and close the file themselves:
 | `FileMode.Append` | Creates the file, or adds to its end |
 | `FileMode.CreateNew` | Creates the file, which must not exist |
 
-- **Errors:** all but `Exists` return a `Result` with a `FileError`. It has a `Path`, a `Message()` such as `a.txt: No such file or directory`, and a `Kind`: `NotFound`, `AlreadyExists`, `AccessDenied`, `IsDirectory`, `NoSpace`, `NotText`, or `Other`.
+- **Errors:** all but `Exists` return a `Result` with a `FileError`. It has a `Path`, a `Message()` such as `a.txt: No such file or directory`, and a `Kind`: `NotFound`, `AlreadyExists`, `AccessDenied`, `IsDirectory`, `NotEmpty`, `NoSpace`, `NotText`, or `Other`.
 - **Async:** each function has a second form, such as `await File.ReadTextAsync(path)` and `await file.ReadAsync(slice)`. The ordinary form holds up only the task that calls it, while others go on. With the async form, that task can go on too, or wait for several files at once. If the result is not [sendable](#sharing-values-with-tasks), as for `ReadBytesAsync` and `OpenAsync`, it must be awaited at once.
 - **Cancellation** does not interrupt an operation that has begun. The canceled task ends after it.
+
+### Directories, paths, and the environment
+
+```csharp
+using Ava.IO;
+
+class Program
+{
+    static Result<int, FileError> CountFiles(string path)
+    {
+        Directory.Create(Path.Join(path, "inner"))?;
+        File.WriteText(Path.Join(path, "a.txt"), "")?;
+        var count = 0;
+        foreach (var entry in Directory.List(path)?)
+        {
+            if (entry.Kind == EntryKind.File && Path.Extension(entry.Name) == ".txt")
+            {
+                count++;
+            }
+        }
+        Directory.DeleteAll(path)?;
+        return Ok(count);
+    }
+
+    static int Main() => CountFiles("/tmp/ava-example-directory") switch { Ok(var count) => count + 41, Err(_) => 1 };
+}
+```
+
+| Function | Result |
+|---|---|
+| `Directory.List(path)` | A `DirectoryEntry[]`, sorted by name. Each has a `Name` and a `Kind`: `File`, `Directory`, `Link`, or `Other` |
+| `Directory.Create(path)` | Nothing. It also creates missing directories above it, and does nothing if it exists |
+| `Directory.Delete(path)` | Nothing. The directory must be empty |
+| `Directory.DeleteAll(path)` | Nothing. It deletes everything in the directory as well, but not what links lead to |
+| `Directory.Exists(path)` | A `bool` |
+| `Path.Join(a, b)` | Both with one `/` between them |
+| `Path.Name(path)`, `Path.Parent(path)` | What comes after the last `/`, and what comes before it |
+| `Path.Extension(path)` | The end of the name with its point, such as `.txt`, or an empty text |
+| `Environment.Get(name)` | An `Option<string>` with the environment variable |
+
+The functions of `Directory` have async forms too, such as `await Directory.ListAsync(path)`. Those of `Path` only work with the text and look at no files.
+
+### The console
 
 `Console` is for the program's own input and output:
 
@@ -2069,6 +2133,31 @@ class Program
 | `Console.ReadLine()` | Returns the next line without its end, or `None` after the last. Input that is not valid UTF-8 is an error |
 
 Each call writes at once. For many small pieces, it is faster to join them with a `TextBuilder` first.
+
+## Time
+
+```csharp
+using Ava.Time;
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var watch = new Stopwatch();
+        await Task.Delay(5);
+        var date = DateTime.FromUnixMilliseconds(1798466400000L);
+        if (watch.Milliseconds >= 5 && date.ToString() == "2026-12-28T14:00:00.000Z")
+        {
+            return date.Day + date.Hour;
+        }
+        return 0;
+    }
+}
+```
+
+- A **`Stopwatch`** starts when it is created. `Milliseconds` and `Nanoseconds` say how long ago that was, both as a `long`. Changing the computer's clock does not affect it.
+- **`DateTime.Now()`** is the current date and time in UTC, with `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, and `Millisecond`. There are no other time zones yet.
+- `UnixMilliseconds` counts from the start of 1970. Use it to store, compare, and subtract dates.
 
 ## Network
 
@@ -2157,7 +2246,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 |---|---|
 | `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, `Ava.Text`, and functions for strings |
 | `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
-| `ava/std` | [`Ava.Collections`](#collections), [`Ava.IO`](#files-and-the-console), [`Ava.Net`](#network), and `Ava.Testing` |
+| `ava/std` | [`Ava.Collections`](#collections), [`Ava.IO`](#files-and-the-console), [`Ava.Net`](#network), [`Ava.Time`](#time), and `Ava.Testing` |
 
 They are always available, so projects need not list them. Programs can [replace](#replacing-packages) them. Like all packages, they let others use their `public` types and members, but not their `internal` ones.
 
@@ -2172,6 +2261,7 @@ Some syntax needs a type from the library. An attribute tells the compiler which
 | `[Language("Task")]` | A sealed class with one type parameter | `async` and `await` |
 | `[Language("Scheduler")]` | A class | Running tasks |
 | `[Language("Text")]` | A class | Joining and slicing strings, `foreach` over them, and `ToString()` |
+| `[Language("Arguments")]` | A class with `static string[] Create()` | `Main` with a parameter |
 
 A program can have only one type for each of these, and the compiler checks that it has what is needed. The best examples of what `Task`, `Scheduler`, and `Text` must have are those in `library/tasks` and `library/core`.
 
@@ -2179,7 +2269,7 @@ C functions whose names start with `ava_` belong to Ava's runtime. Unlike others
 
 ## Not available yet
 
-- Directories and encrypted connections without calling C, and more of a standard library
+- Starting other programs and encrypted connections without calling C, and more of a standard library
 - Formatting numbers, as with a fixed number of digits
 - Functions such as square roots, and names for values such as infinity
 - Constants

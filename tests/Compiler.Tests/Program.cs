@@ -790,6 +790,7 @@ internal static partial class Program
         .. TextLibraryTests.All,
         .. FileTests.All,
         .. NetworkTests.All,
+        .. SystemTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -851,7 +852,7 @@ internal static partial class Program
 
         // Examples of whole types must show the 'using' that they need.
         Assert.True(!hasTypes || Import(example) == example, "The example lacks a 'using'.");
-        var hasMain = example.Contains(" Main()", StringComparison.Ordinal);
+        var hasMain = example.Contains(" Main(", StringComparison.Ordinal);
         var source = hasMain ? example
             : !hasTypes ? $"class Program {{ static void Use(int x) {{ }} static void Main() {{ {example} }} }}"
             : example.Contains("class Program\n{", StringComparison.Ordinal)

@@ -1,0 +1,87 @@
+namespace Ava.IO;
+
+// Functions for the text of paths. They do not look at any files.
+public sealed class Path
+{
+    Path() { }
+
+    // Puts a slash between the two if there is none.
+    public static string Join(string left, string right)
+    {
+        if (left == "" || right == "")
+        {
+            return left + right;
+        }
+        var start = 0;
+        while (start < right.Length && right[start] == '/')
+        {
+            start++;
+        }
+        if (left.EndsWith("/"))
+        {
+            return left + right[start..];
+        }
+        return left + "/" + right[start..];
+    }
+
+    // What comes after the last slash, as "c.txt" in "/a/b/c.txt".
+    public static string Name(string path)
+    {
+        var text = WithoutEnd(path);
+        return text[NameStart(text)..];
+    }
+
+    // The end of the name from its last point on, as ".txt" in "a/b.txt". Empty if there is none, as in ".profile".
+    public static string Extension(string path)
+    {
+        var name = Name(path);
+        var point = name.Length - 1;
+        while (point > 0 && name[point] != '.')
+        {
+            point--;
+        }
+        if (point <= 0 || point == name.Length - 1)
+        {
+            return "";
+        }
+        return name[point..];
+    }
+
+    // Everything before the name, as "/a/b" in "/a/b/c.txt". Empty if there is nothing.
+    public static string Parent(string path)
+    {
+        var text = WithoutEnd(path);
+        var start = NameStart(text);
+        if (start == 0)
+        {
+            return "";
+        }
+        var parent = WithoutEnd(text[..start]);
+        if (parent == "")
+        {
+            return "/";
+        }
+        return parent;
+    }
+
+    static int NameStart(string text)
+    {
+        var start = text.Length;
+        while (start > 0 && text[start - 1] != '/')
+        {
+            start--;
+        }
+        return start;
+    }
+
+    // Without slashes at the end, so "/" becomes empty.
+    internal static string WithoutEnd(string path)
+    {
+        var end = path.Length;
+        while (end > 0 && path[end - 1] == '/')
+        {
+            end--;
+        }
+        return path[..end];
+    }
+}

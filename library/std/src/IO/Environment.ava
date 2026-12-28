@@ -1,0 +1,24 @@
+namespace Ava.IO;
+
+public unsafe sealed class Environment
+{
+    Environment() { }
+
+    [Import("getenv")]
+    static extern byte* Find(string name);
+
+    // The value of an environment variable. None if there is none, or if it is not valid UTF-8.
+    public static Option<string> Get(string name)
+    {
+        if (name.Contains("\0"))
+        {
+            return None;
+        }
+        var value = Find(name);
+        if (value == null)
+        {
+            return None;
+        }
+        return Bytes.ReadText(value);
+    }
+}

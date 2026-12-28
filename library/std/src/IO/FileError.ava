@@ -6,6 +6,7 @@ public enum FileErrorKind
     AlreadyExists,
     AccessDenied,
     IsDirectory,
+    NotEmpty,
     NoSpace,
     NotText,
     Other,
@@ -37,10 +38,21 @@ public readonly class FileError : IError
         13 => FileErrorKind.AccessDenied,
         30 => FileErrorKind.AccessDenied,
         21 => FileErrorKind.IsDirectory,
+        39 => FileErrorKind.NotEmpty,
         28 => FileErrorKind.NoSpace,
         122 => FileErrorKind.NoSpace,
         _ => FileErrorKind.Other,
     }, path, Descriptor.Describe(code));
+
+    // For the result of a function that returns an error code or 0.
+    internal static Result<(), FileError> Check(int code, string path)
+    {
+        if (code != 0)
+        {
+            return Err(FromCode(code, path));
+        }
+        return Ok(());
+    }
 
     internal static FileError NotText(string path) => new FileError(FileErrorKind.NotText, path, "The text is not valid UTF-8");
 }

@@ -30,7 +30,7 @@ ava test
 |---|---|
 | `ava new <name>` | Creates a project in a new folder. `--library` makes it a library. |
 | `ava build` | Builds the program in `build`, or checks a library for errors |
-| `ava run` | Builds the program and runs it |
+| `ava run` | Builds the program and runs it. Arguments for the program come after `--`. |
 | `ava test [<text>]` | Runs the functions with `[Test]`, or those with this text in their names |
 | `ava add <address>` | Installs a package from a Git repository and adds it to the project. `ava remove` removes it. |
 | `ava restore` | Downloads the project's packages. `--update` chooses their newest versions. |
@@ -153,7 +153,7 @@ benchmarks/run.sh
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
 - Immutable UTF-8 strings with equality, hashing, `Length` and indexes in bytes, slices, `+`, and `foreach` over their characters. Numbers, `bool`, and `char` have `ToString()`.
 - Searching, splitting, and replacing text, reading numbers from it, `TextBuilder`, and conversion to and from UTF-8 bytes.
-- `File` for reading and writing files, at once or in pieces, in ordinary and async forms, with `FileError` for what goes wrong. `Console` for lines of input and output.
+- `File` for reading and writing files, at once or in pieces, in ordinary and async forms, with `FileError` for what goes wrong. `Console` for lines of input and output. `Directory`, `Path`, `Environment`, and `Main(string[] args)`, and `DateTime` and `Stopwatch` for time.
 - `TcpListener`, `TcpStream`, and `UdpSocket` for IPv4 and IPv6, with `NetworkError`. Tasks can share them, and closing one is safe while others use it.
 - `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. Tasks run on a pool of threads and can share `Lock<T>`, `Channel<T>`, `AtomicInt`, and `AtomicLong`.
 - `TaskGroup.Open`, `Run`, `RunAsync`, and `Cancel`, with `Task.Delay`, `Task.Timeout`, `Task.CheckCanceled`, and `Outcome`. A group waits for all its tasks, and a canceled task stops at its next `await` and runs its `using` cleanup.

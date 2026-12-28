@@ -1,0 +1,15 @@
+namespace Ava.Time;
+
+// Measures how long ago it was created. Changing the computer's clock does not affect it.
+public unsafe sealed readonly class Stopwatch
+{
+    readonly long start = Clock();
+
+    public Stopwatch() { }
+
+    [Import("ava_clock"), Direct]
+    static extern long Clock();
+
+    public long Nanoseconds => Clock() - start;
+    public long Milliseconds => Nanoseconds / 1000000;
+}

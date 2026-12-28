@@ -10,6 +10,32 @@ internal unsafe sealed class Descriptor
     [Import("__errno_location")]
     static extern int* ErrorCode();
 
+    [Import("mkdir"), Blocking]
+    static extern int MakeDirectory(string path, int permissions);
+
+    [Import("rmdir"), Blocking]
+    static extern int RemoveDirectory(string path);
+
+    [Import("unlinkat"), Blocking]
+    static extern int UnlinkAt(int directory, byte* name, int flags);
+
+    [Import("openat"), Blocking]
+    static extern int OpenAt(int directory, byte* name, int flags);
+
+    [Import("statx"), Blocking]
+    static extern int FindStatus(int directory, byte* path, int flags, uint wanted, byte* result);
+
+    [Import("renameat2"), Blocking]
+    static extern int Rename(int fromDirectory, string from, int toDirectory, string to, uint flags);
+
+    [Import("fchmod"), Blocking]
+    static extern int ChangeMode(int descriptor, uint mode);
+
+    internal static void ClearError()
+    {
+        *ErrorCode() = 0;
+    }
+
     // Of the C function that this thread has just called.
     internal static int LastError() => *ErrorCode();
 
@@ -155,6 +181,97 @@ internal unsafe sealed class Descriptor
         return *ErrorCode();
     }
 
+    static int CodeOf(int result)
+    {
+        if (result < 0)
+        {
+            return *ErrorCode();
+        }
+        return 0;
+    }
+
+    // These return 0 or an error code.
+    internal static int CreateDirectory(string path)
+    {
+        if (!IsPath(path))
+        {
+            return 22;
+        }
+        return CodeOf(MakeDirectory(path, 511));
+    }
+
+    internal static int DeleteDirectory(string path)
+    {
+        if (!IsPath(path))
+        {
+            return 22;
+        }
+        return CodeOf(RemoveDirectory(path));
+    }
+
+    internal static int DeleteAt(int directory, byte* name, int flags) => CodeOf(UnlinkAt(directory, name, flags));
+
+    // Fails if there is something with the new name.
+    internal static int Move(string from, string to)
+    {
+        if (!IsPath(from) || !IsPath(to))
+        {
+            return 22;
+        }
+        return CodeOf(Rename(-100, from, -100, to, 1U));
+    }
+
+    internal static int SetPermissions(int descriptor, int mode) => CodeOf(ChangeMode(descriptor, (uint)(mode % 512)));
+
+    // Returns the descriptor or a negative error code, as for something that is a link.
+    internal static int OpenDirectoryAt(int directory, byte* name)
+    {
+        var descriptor = OpenAt(directory, name, 0xB0000);
+        if (descriptor < 0)
+        {
+            return -*ErrorCode();
+        }
+        return descriptor;
+    }
+
+    // What there is at the path and its permissions, or 0 if that cannot be found out. Follows links.
+    internal static int FindMode(string path)
+    {
+        if (!IsPath(path))
+        {
+            return 0;
+        }
+        var bytes = path.ToBytes();
+        fixed (byte* start = Bytes.Resize(bytes, bytes.Length, bytes.Length + 1))
+        {
+            return FindModeOf(-100, start, 0);
+        }
+    }
+
+    // The same for something in a directory, but for links themselves.
+    internal static int FindModeAt(int directory, byte* name) => FindModeOf(directory, name, 0x100);
+
+    // The same for an open file.
+    internal static int FindModeOfOpen(int descriptor)
+    {
+        fixed (byte* empty = new byte[1])
+        {
+            return FindModeOf(descriptor, empty, 0x1000);
+        }
+    }
+
+    static int FindModeOf(int directory, byte* path, int flags)
+    {
+        fixed (byte* status = new byte[256])
+        {
+            if (FindStatus(directory, path, flags, 3U, status) != 0)
+            {
+                return 0;
+            }
+            return *(ushort*)(status + 28);
+        }
+    }
+
     internal static bool Exists(string path) => IsPath(path) && Access(path, 0) == 0;
 
     internal static string Describe(int code)
@@ -163,17 +280,12 @@ internal unsafe sealed class Descriptor
         fixed (byte* start = text)
         {
             DescribeError(code, start, 256UL);
+            return Bytes.ReadText(start) switch
+            {
+                Some(var description) => description,
+                None => "Error " + code,
+            };
         }
-        var length = 0;
-        while (text[length] != 0)
-        {
-            length++;
-        }
-        return Encoding.FromUtf8(Bytes.Resize(text, length, length)) switch
-        {
-            Some(var description) => description,
-            None => "Error " + code,
-        };
     }
 }
 
@@ -183,6 +295,17 @@ internal unsafe sealed class Bytes
 
     [Import("ava_string_copy"), Direct]
     internal static extern void Copy(byte[] source, int start, byte[] target, int at, int count);
+
+    // The text up to the zero that ends it. The pointer must stay valid meanwhile.
+    internal static Option<string> ReadText(byte* text)
+    {
+        var length = 0;
+        while (text[length] != 0)
+        {
+            length++;
+        }
+        return Encoding.FromUtf8(new byte[length](index => text[index]));
+    }
 
     // A new array of the size that begins with the first bytes of the other one.
     internal static byte[] Resize(byte[] bytes, int count, int size)

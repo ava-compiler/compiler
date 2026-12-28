@@ -172,6 +172,17 @@ void ava_print_test_canceled(void) {
     write_error("Error: the test was canceled\n", 29);
 }
 
+/* What the C function main received. The list ends with null, and the program's name comes first. */
+static char **arguments;
+
+void ava_set_arguments(int32_t count, char **values) {
+    arguments = count > 0 ? values : NULL;
+}
+
+const char *ava_argument(int32_t index) {
+    return arguments == NULL ? NULL : arguments[index];
+}
+
 /* The number of the test to run, or -1. */
 int32_t ava_chosen_test(void) {
     const char *text = getenv("AVA_TEST");

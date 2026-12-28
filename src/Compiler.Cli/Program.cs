@@ -12,7 +12,7 @@ public static class Program
 
         ava new <name> [--library]       Create a project in a new folder
         ava build [<file.ava>...]        Build the project, or a program from single files
-        ava run [<file.ava>...]          Build and run it
+        ava run [<file.ava>...]          Build and run it. Arguments for it come after '--'
         ava test [<text>]                Run the project's tests, or those with this text in their names
         ava add <address> [<version>]    Use a package, or change its version
         ava remove <address>             Stop using a package
@@ -42,7 +42,13 @@ public static class Program
                     await Build(BuildArguments.Parse(rest, allowsOutput: true));
                     return 0;
                 case ["run", .. var rest]:
-                    return await Run(BuildArguments.Parse(rest, allowsOutput: false));
+                    {
+                    // What comes after '--' is for the program.
+                    var end = Array.IndexOf(rest, "--");
+                    return end < 0
+                        ? await Run(BuildArguments.Parse(rest, allowsOutput: false), [])
+                        : await Run(BuildArguments.Parse(rest[..end], allowsOutput: false), rest[(end + 1)..]);
+                }
                 case ["test", .. var rest]:
                     return await Test(rest);
                 case ["add", var address] when !address.StartsWith('-'):
@@ -143,7 +149,7 @@ public static class Program
             throw new CommandException($"error: '{output}' is one of the files to build from, so the program cannot be written there");
     }
 
-    private static async Task<int> Run(BuildArguments arguments)
+    private static async Task<int> Run(BuildArguments arguments, string[] programArguments)
     {
         if (arguments.Sources.Count == 0)
         {
@@ -155,14 +161,14 @@ public static class Program
             var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library);
             Directory.CreateDirectory(project.BuildDirectory);
             await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], project.ProgramPath);
-            return await Start(project.ProgramPath);
+            return await Start(project.ProgramPath, programArguments);
         }
         var directory = Directory.CreateTempSubdirectory("ava-").FullName;
         try
         {
             var program = Path.Combine(directory, Path.GetFileNameWithoutExtension(arguments.Sources[0]));
             await Toolchain.Link(Toolchain.Compile(arguments.Sources, AvaCompiler.CompileToAssembly), arguments.LinkInputs, program);
-            return await Start(program);
+            return await Start(program, programArguments);
         }
         finally
         {
@@ -171,9 +177,9 @@ public static class Program
     }
 
     /// <summary>Runs a program with the terminal of this one, and returns its exit code.</summary>
-    private static async Task<int> Start(string program)
+    private static async Task<int> Start(string program, string[] arguments)
     {
-        var process = Children.Start(new ProcessStartInfo(program) { UseShellExecute = false });
+        var process = Children.Start(new ProcessStartInfo(program, arguments) { UseShellExecute = false });
         try
         {
             await process.WaitForExitAsync();

@@ -1,0 +1,241 @@
+namespace Ava.IO;
+
+using Ava.Collections;
+
+public enum EntryKind { File, Directory, Link, Other }
+
+// Something in a directory.
+public readonly struct DirectoryEntry
+{
+    public readonly string Name;
+    public readonly EntryKind Kind;
+
+    internal DirectoryEntry(string name, EntryKind kind)
+    {
+        Name = name;
+        Kind = kind;
+    }
+}
+
+public unsafe sealed class Directory
+{
+    Directory() { }
+
+    // What is in the directory, sorted by the bytes of the names.
+    public static Result<DirectoryEntry[], FileError> List(string path)
+    {
+        var descriptor = Descriptor.Open(path, 0x10000);
+        if (descriptor < 0)
+        {
+            return Err(FileError.FromCode(-descriptor, path));
+        }
+        using var reader = new DirectoryReader(descriptor);
+        var entries = new List<DirectoryEntry>();
+        while (reader.MoveNext())
+        {
+            if (Bytes.ReadText(reader.Name) is Some(var name))
+            {
+                entries.Add(new DirectoryEntry(name, reader.Kind));
+            }
+            else
+            {
+                return Err(new FileError(FileErrorKind.NotText, path, "The name of an entry is not valid UTF-8"));
+            }
+        }
+        if (reader.Error != 0)
+        {
+            return Err(FileError.FromCode(reader.Error, path));
+        }
+        entries.Sort((left, right) => IsLess(left.Name, right.Name));
+        return Ok(entries.ToArray());
+    }
+
+    static bool IsLess(string left, string right)
+    {
+        for (var i = 0; i < left.Length && i < right.Length; i++)
+        {
+            if (left[i] != right[i])
+            {
+                return left[i] < right[i];
+            }
+        }
+        return left.Length < right.Length;
+    }
+
+    // Also creates the directories above it. It may exist already.
+    public static Result<(), FileError> Create(string path)
+    {
+        var code = Descriptor.CreateDirectory(path);
+        if (code == 2 && Path.Parent(path) != "")
+        {
+            Create(Path.Parent(path))?;
+            code = Descriptor.CreateDirectory(path);
+        }
+        if (code == 17 && Exists(path))
+        {
+            return Ok(());
+        }
+        return FileError.Check(code, path);
+    }
+
+    // It must be empty.
+    public static Result<(), FileError> Delete(string path) => FileError.Check(Descriptor.DeleteDirectory(path), path);
+
+    // Deletes everything in it as well. Of links, it deletes only the links themselves.
+    public static Result<(), FileError> DeleteAll(string path)
+    {
+        // With a slash at the end, the system would follow a link.
+        var text = Path.WithoutEnd(path);
+        var name = Path.Name(text);
+        if (path != "" && (name == "" || name == "." || name == ".."))
+        {
+            // The system would refuse this only after everything in it is gone.
+            return Err(FileError.FromCode(22, path));
+        }
+        // Not through a link.
+        var descriptor = Descriptor.Open(text, 0x30000);
+        if (descriptor < 0)
+        {
+            return Err(FileError.FromCode(-descriptor, path));
+        }
+        var code = DeleteContents(descriptor);
+        if (code == 0)
+        {
+            code = Descriptor.DeleteDirectory(text);
+        }
+        return FileError.Check(code, path);
+    }
+
+    // Goes from directory to directory by descriptors, so that nobody can lead it elsewhere by replacing one with a link. Closes the descriptor.
+    static int DeleteContents(int descriptor)
+    {
+        using var reader = new DirectoryReader(descriptor);
+        while (reader.MoveNext())
+        {
+            var code = Descriptor.DeleteAt(descriptor, reader.Name, 0);
+            if (code == 21 || code == 1)
+            {
+                var inner = Descriptor.OpenDirectoryAt(descriptor, reader.Name);
+                if (inner >= 0)
+                {
+                    code = DeleteContents(inner);
+                    if (code == 0)
+                    {
+                        code = Descriptor.DeleteAt(descriptor, reader.Name, 0x200);
+                    }
+                }
+                else if (inner != -20 && inner != -40)
+                {
+                    code = -inner;
+                }
+            }
+            // Someone else may have been faster.
+            if (code != 0 && code != 2)
+            {
+                return code;
+            }
+        }
+        return reader.Error;
+    }
+
+    // Whether there is a directory with this name, or a link to one.
+    public static bool Exists(string path) => Descriptor.FindMode(path) / 4096 == 4;
+
+    public static async Task<Result<DirectoryEntry[], FileError>> ListAsync(string path) => await Background<Result<DirectoryEntry[], FileError>>.Run(() => List(path));
+
+    public static async Task<Result<(), FileError>> CreateAsync(string path) => await Background<Result<(), FileError>>.Run(() => Create(path));
+
+    public static async Task<Result<(), FileError>> DeleteAsync(string path) => await Background<Result<(), FileError>>.Run(() => Delete(path));
+
+    public static async Task<Result<(), FileError>> DeleteAllAsync(string path) => await Background<Result<(), FileError>>.Run(() => DeleteAll(path));
+
+    public static async Task<bool> ExistsAsync(string path) => await Background<bool>.Run(() => Exists(path));
+}
+
+// Goes through the entries of a directory in the order of the system, without the two for itself and the one above.
+internal unsafe sealed class DirectoryReader : IDisposable
+{
+    readonly int descriptor;
+    void* stream;
+    byte* entry;
+    bool isClosed;
+
+    internal int Error { get; private set; }
+
+    // Takes over the descriptor.
+    internal DirectoryReader(int descriptor)
+    {
+        this.descriptor = descriptor;
+        stream = OpenStream(descriptor);
+        if (stream == null)
+        {
+            Error = Descriptor.LastError();
+        }
+    }
+
+    [Import("fdopendir")]
+    static extern void* OpenStream(int descriptor);
+
+    [Import("readdir"), Blocking]
+    static extern byte* ReadEntry(void* stream);
+
+    [Import("closedir"), Blocking]
+    static extern int CloseStream(void* stream);
+
+    internal bool MoveNext()
+    {
+        while (stream != null)
+        {
+            // Only the error code tells the end from an error.
+            Descriptor.ClearError();
+            entry = ReadEntry(stream);
+            if (entry == null)
+            {
+                Error = Descriptor.LastError();
+                return false;
+            }
+            if (Name[0] != '.' || (Name[1] != 0 && (Name[1] != '.' || Name[2] != 0)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Until the next call of MoveNext. The text ends with a zero.
+    internal byte* Name => entry + 19;
+
+    // Not every file system says what the entry is.
+    internal EntryKind Kind => (int)entry[18] switch
+    {
+        4 => EntryKind.Directory,
+        8 => EntryKind.File,
+        10 => EntryKind.Link,
+        0 => FromMode(Descriptor.FindModeAt(descriptor, Name)),
+        _ => EntryKind.Other,
+    };
+
+    static EntryKind FromMode(int mode) => (mode / 4096) switch
+    {
+        4 => EntryKind.Directory,
+        8 => EntryKind.File,
+        10 => EntryKind.Link,
+        _ => EntryKind.Other,
+    };
+
+    public void Dispose()
+    {
+        if (isClosed)
+        {
+            return;
+        }
+        isClosed = true;
+        if (stream == null)
+        {
+            Descriptor.Close(descriptor);
+            return;
+        }
+        CloseStream(stream);
+        stream = null;
+    }
+}

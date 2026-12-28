@@ -82,7 +82,7 @@ internal static class FileTests
 
     private static (string, Action) Runs(string name, string body) => ($"files: {name}", () => WithPath(path => Assert.Equal((42, ""), BuildAndRun(Source(body, path)))));
 
-    private static string Source(string body, string path, string members = "") => $$"""
+    internal static string Source(string body, string path, string members = "") => $$"""
         using Ava.IO;
         class Program {
             static readonly string P = "{{path}}";
@@ -98,7 +98,7 @@ internal static class FileTests
         """;
 
     /// <summary>Passes the path of a file that does not exist yet, in a directory of its own.</summary>
-    private static void WithPath(Action<string> action)
+    internal static void WithPath(Action<string> action)
     {
         var directory = Directory.CreateTempSubdirectory("ava-files-");
         try
@@ -112,12 +112,12 @@ internal static class FileTests
     }
 
     /// <summary>Returns the path of the program.</summary>
-    private static string Build(string body, string path)
+    internal static string Build(string body, string path)
     {
         File.WriteAllText(path + ".ava", Source(body, path));
         Assert.Equal(0, CliProgram.Main(["build", path + ".ava", "-o", path + ".exe"]).GetAwaiter().GetResult(), "Build failed.");
         return path + ".exe";
     }
 
-    private static int Shell(string command) => Run("sh", ["-c", command]).ExitCode;
+    internal static int Shell(string command) => Run("sh", ["-c", command]).ExitCode;
 }

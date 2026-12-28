@@ -1,0 +1,47 @@
+namespace Ava;
+
+using Ava.Text;
+
+// What Main gets if it has a parameter.
+[Language("Arguments")]
+internal unsafe sealed class Arguments
+{
+    Arguments() { }
+
+    [Import("ava_argument"), Direct]
+    static extern byte* Find(int index);
+
+    [Import("ava_print_error"), Direct]
+    static extern void PrintError(string message);
+
+    [Import("exit")]
+    static extern void Exit(int code);
+
+    // Without the name of the program, which is the first one for the system.
+    static string[] Create()
+    {
+        var count = 0;
+        while (Find(count + 1) != null)
+        {
+            count++;
+        }
+        return new string[count](index => Read(index + 1));
+    }
+
+    static string Read(int index)
+    {
+        var start = Find(index);
+        var length = 0;
+        while (start[length] != 0)
+        {
+            length++;
+        }
+        var text = Encoding.FromUtf8(new byte[length](i => start[i]));
+        if (text is None)
+        {
+            PrintError("argument " + index + " is not valid UTF-8");
+            Exit(1);
+        }
+        return text switch { Some(var value) => value, None => panic() };
+    }
+}

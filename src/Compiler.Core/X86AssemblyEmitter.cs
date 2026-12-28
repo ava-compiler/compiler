@@ -63,6 +63,7 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine("main:");
         output.AppendLine("    push rbp");
         output.AppendLine("    mov rbp, rsp");
+        output.AppendLine("    call ava_set_arguments"); // Still with the arguments of main.
         output.AppendLine("    call ava_thread_register");
         output.AppendLine("    call ava_thread_enter");
         foreach (var (initializer, dictionary) in program.StaticInitializers)

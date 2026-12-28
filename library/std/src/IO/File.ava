@@ -68,7 +68,7 @@ public unsafe sealed class File : IDisposable
     public Result<(), FileError> Write(Slice<byte> source)
     {
         CheckOpen();
-        return Check(Descriptor.Write(descriptor, source), path);
+        return FileError.Check(Descriptor.Write(descriptor, source), path);
     }
 
     public void Dispose() => Close();
@@ -94,15 +94,6 @@ public unsafe sealed class File : IDisposable
 
     [Import("ava_panic_with"), Direct]
     static extern void Fail(string message);
-
-    static Result<(), FileError> Check(int code, string path)
-    {
-        if (code != 0)
-        {
-            return Err(FileError.FromCode(code, path));
-        }
-        return Ok(());
-    }
 
     public static Result<byte[], FileError> ReadBytes(string path)
     {
@@ -150,7 +141,7 @@ public unsafe sealed class File : IDisposable
         using var file = Open(path, FileMode.Write)?;
         file.Write(bytes[..])?;
         // Some file systems report only now that there was no space.
-        return Check(file.Close(), path);
+        return FileError.Check(file.Close(), path);
     }
 
     public static Result<(), FileError> WriteText(string path, string text) => WriteBytes(path, text.ToBytes());
@@ -158,7 +149,64 @@ public unsafe sealed class File : IDisposable
     // Whether there is something with this name, which can also be a directory.
     public static bool Exists(string path) => Descriptor.Exists(path);
 
-    public static Result<(), FileError> Delete(string path) => Check(Descriptor.Delete(path), path);
+    public static Result<(), FileError> Delete(string path) => FileError.Check(Descriptor.Delete(path), path);
+
+    // Also moves directories. There must be nothing with the new name yet.
+    public static Result<(), FileError> Move(string from, string to)
+    {
+        var code = Descriptor.Move(from, to);
+        if (code == 18 && Descriptor.FindMode(from) / 4096 == 8)
+        {
+            // The system does not move files to another disk.
+            Copy(from, to)?;
+            return Delete(from);
+        }
+        if (code == 17)
+        {
+            return Err(FileError.FromCode(code, to));
+        }
+        return FileError.Check(code, from);
+    }
+
+    // The copy has the same permissions. There must be nothing with its name yet.
+    public static Result<(), FileError> Copy(string from, string to)
+    {
+        using var source = Open(from, FileMode.Read)?;
+        var mode = Descriptor.FindModeOfOpen(source.descriptor);
+        if (mode / 4096 == 4)
+        {
+            return Err(FileError.FromCode(21, from));
+        }
+        using var target = Open(to, FileMode.CreateNew)?;
+        var result = CopyContents(source, target, mode);
+        if (result is Err(_))
+        {
+            // Half a file is worse than none.
+            target.Close();
+            Descriptor.Delete(to);
+        }
+        return result;
+    }
+
+    static Result<(), FileError> CopyContents(File source, File target, int mode)
+    {
+        var bytes = new byte[262144];
+        while (true)
+        {
+            var count = source.Read(bytes[..])?;
+            if (count == 0)
+            {
+                break;
+            }
+            target.Write(bytes[..count])?;
+        }
+        FileError.Check(Descriptor.SetPermissions(target.descriptor, mode), target.path)?;
+        return FileError.Check(target.Close(), target.path);
+    }
+
+    public static async Task<Result<(), FileError>> MoveAsync(string from, string to) => await Background<Result<(), FileError>>.Run(() => Move(from, to));
+
+    public static async Task<Result<(), FileError>> CopyAsync(string from, string to) => await Background<Result<(), FileError>>.Run(() => Copy(from, to));
 
     public static async Task<Result<File, FileError>> OpenAsync(string path, FileMode mode)
     {
