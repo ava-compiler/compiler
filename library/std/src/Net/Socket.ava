@@ -1,0 +1,331 @@
+namespace Ava.Net;
+
+using Ava.IO;
+
+// A socket that tasks share. The system soon gives the number of a closed descriptor to something else, so it
+// is only closed once nobody uses it any more. Closing wakes those who wait for it.
+internal unsafe sealed class Socket : ISendable
+{
+    internal readonly int descriptor;
+
+    // How many use the socket, plus 2^30 once it is to be closed.
+    int users;
+
+    // How many operations did not have to wait.
+    int quick;
+
+    Socket(int descriptor) => this.descriptor = descriptor;
+
+    [Import("socket")]
+    static extern int CreateSocket(int family, int type, int protocol);
+
+    [Import("setsockopt")]
+    static extern int SetOption(int descriptor, int level, int name, int* value, uint size);
+
+    [Import("getsockopt")]
+    static extern int GetOption(int descriptor, int level, int name, int* value, uint* size);
+
+    [Import("bind")]
+    static extern int BindTo(int descriptor, byte* address, uint size);
+
+    [Import("listen")]
+    static extern int StartListening(int descriptor, int waiting);
+
+    [Import("connect")]
+    static extern int ConnectTo(int descriptor, byte* address, uint size);
+
+    [Import("accept4")]
+    static extern int AcceptFrom(int descriptor, byte* address, uint* size, int flags);
+
+    [Import("getsockname")]
+    static extern int GetLocal(int descriptor, byte* address, uint* size);
+
+    [Import("getpeername")]
+    static extern int GetRemote(int descriptor, byte* address, uint* size);
+
+    [Import("recvfrom")]
+    static extern long ReceiveFrom(int descriptor, byte* target, ulong size, int flags, byte* address, uint* addressSize);
+
+    [Import("sendto")]
+    static extern long SendTo(int descriptor, byte* source, ulong size, int flags, byte* address, uint addressSize);
+
+    [Import("shutdown")]
+    static extern int Shutdown(int descriptor, int how);
+
+    // These two types are those for TCP and UDP, together with the flags for not blocking and for not
+    // letting other programs have the descriptor.
+    internal static int StreamType() => 0x80801;
+    internal static int MessageType() => 0x80802;
+
+    internal static Result<Socket, NetworkError> Create(Address address, int type)
+    {
+        var descriptor = CreateSocket(address.Family(), type, 0);
+        if (descriptor < 0)
+        {
+            return Err(NetworkError.FromCode(Descriptor.LastError(), address.ToString()));
+        }
+        return Ok(new Socket(descriptor));
+    }
+
+    // Sends small messages at once instead of waiting for more.
+    internal void SetNoDelay() => Set(6, 1);
+
+    // Lets a server start again while old connections still end.
+    internal void SetReuse() => Set(1, 2);
+
+    void Set(int level, int name)
+    {
+        fixed (int* one = new int[1](1))
+        {
+            SetOption(descriptor, level, name, one, 4U);
+        }
+    }
+
+    // The functions from here on return an error code, or 0.
+    internal int Bind(Address address)
+    {
+        fixed (byte* start = address.ToSystem())
+        {
+            return CodeOf(BindTo(descriptor, start, address.Size()));
+        }
+    }
+
+    internal int Listen() => CodeOf(StartListening(descriptor, 4096));
+
+    internal int Connect(Address address)
+    {
+        fixed (byte* start = address.ToSystem())
+        {
+            return CodeOf(ConnectTo(descriptor, start, address.Size()));
+        }
+    }
+
+    // What became of a connection that was not made at once.
+    internal int ConnectionError()
+    {
+        var value = new int[1];
+        fixed (int* start = value)
+        {
+            fixed (uint* size = new uint[1](4U))
+            {
+                GetOption(descriptor, 1, 4, start, size);
+            }
+        }
+        return value[0];
+    }
+
+    static int CodeOf(int result)
+    {
+        if (result < 0)
+        {
+            return Descriptor.LastError();
+        }
+        return 0;
+    }
+
+    internal bool IsConnected() => FindAddress(true) is Some(_);
+
+    internal Address LocalAddress() => FindAddress(false) switch { Some(var address) => address, None => panic() };
+
+    Option<Address> FindAddress(bool isRemote)
+    {
+        fixed (byte* start = Address.CreateSpace())
+        {
+            fixed (uint* size = new uint[1](28U))
+            {
+                var result = 0;
+                if (isRemote)
+                {
+                    result = GetRemote(descriptor, start, size);
+                }
+                else
+                {
+                    result = GetLocal(descriptor, start, size);
+                }
+                if (result < 0)
+                {
+                    return None;
+                }
+                return Some(Address.FromSystem(start));
+            }
+        }
+    }
+
+    // The functions from here on return a negative error code if something is wrong, which is -11 if they would have to wait.
+    internal (int, Address) Accept()
+    {
+        fixed (byte* start = Address.CreateSpace())
+        {
+            fixed (uint* size = new uint[1](28U))
+            {
+                var result = AcceptFrom(descriptor, start, size, 0x80800);
+                return (Negate(result), Address.FromSystem(start));
+            }
+        }
+    }
+
+    internal static Socket Take(int descriptor) => new Socket(descriptor);
+
+    internal int Receive(Slice<byte> target)
+    {
+        fixed (byte* start = target)
+        {
+            return Negate(ReceiveFrom(descriptor, start, (ulong)target.Length, 0, null, null));
+        }
+    }
+
+    // The count is that of the whole message, even if it did not fit.
+    internal (int, Address) ReceiveMessage(Slice<byte> target)
+    {
+        fixed (byte* start = target)
+        {
+            fixed (byte* address = Address.CreateSpace())
+            {
+                fixed (uint* size = new uint[1](28U))
+                {
+                    var count = Negate(ReceiveFrom(descriptor, start, (ulong)target.Length, 0x20, address, size));
+                    return (count, Address.FromSystem(address));
+                }
+            }
+        }
+    }
+
+    // Without the signal that would end the program if nobody reads any more.
+    internal int Send(Slice<byte> source)
+    {
+        fixed (byte* start = source)
+        {
+            return Negate(SendTo(descriptor, start, (ulong)source.Length, 0x4000, null, 0U));
+        }
+    }
+
+    internal int SendMessage(Slice<byte> source, Address address)
+    {
+        fixed (byte* start = source)
+        {
+            fixed (byte* target = address.ToSystem())
+            {
+                return Negate(SendTo(descriptor, start, (ulong)source.Length, 0x4000, target, address.Size()));
+            }
+        }
+    }
+
+    static int Negate(long result)
+    {
+        if (result < 0)
+        {
+            return -Descriptor.LastError();
+        }
+        return (int)result;
+    }
+
+    // Whether an operation should let other tasks run first. Otherwise, one that always finds something to do could keep a thread forever.
+    internal bool IsLongTurn()
+    {
+        quick = (quick + 1) % 64;
+        return quick == 0;
+    }
+
+    internal bool IsClosed => users >= 1073741824;
+
+    // Returns false if the socket is closed. Otherwise it must be left again.
+    internal bool Enter()
+    {
+        while (true)
+        {
+            var current = users;
+            if (current >= 1073741824)
+            {
+                return false;
+            }
+            if (Atomic.CompareExchange(users, current, current + 1))
+            {
+                return true;
+            }
+        }
+    }
+
+    internal void Leave()
+    {
+        while (true)
+        {
+            var current = users;
+            if (Atomic.CompareExchange(users, current, current - 1))
+            {
+                if (current == 1073741825)
+                {
+                    Descriptor.Close(descriptor);
+                }
+                return;
+            }
+        }
+    }
+
+    internal void Close()
+    {
+        while (true)
+        {
+            var current = users;
+            if (current >= 1073741824)
+            {
+                return;
+            }
+            // This is a user too, so that nobody else closes the descriptor before it is shut down.
+            if (Atomic.CompareExchange(users, current, current + 1073741825))
+            {
+                if (current != 0)
+                {
+                    Shutdown(descriptor, 2);
+                }
+                Leave();
+                return;
+            }
+        }
+    }
+}
+
+// One operation, which leaves the socket however it ends.
+internal unsafe sealed class SocketUse : IDisposable
+{
+    readonly Socket socket;
+    readonly bool hasEntered;
+
+    internal SocketUse(Socket socket)
+    {
+        this.socket = socket;
+        hasEntered = socket.Enter();
+    }
+
+    internal bool IsClosed => !hasEntered || socket.IsClosed;
+
+    public void Dispose()
+    {
+        if (hasEntered)
+        {
+            socket.Leave();
+        }
+    }
+}
+
+// Closes the socket unless someone has taken it.
+internal unsafe sealed class NewSocket : IDisposable
+{
+    internal readonly Socket Socket;
+    bool isTaken;
+
+    internal NewSocket(Socket socket) => Socket = socket;
+
+    internal Socket Take()
+    {
+        isTaken = true;
+        return Socket;
+    }
+
+    public void Dispose()
+    {
+        if (!isTaken)
+        {
+            Socket.Close();
+        }
+    }
+}

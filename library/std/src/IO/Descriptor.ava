@@ -10,6 +10,9 @@ internal unsafe sealed class Descriptor
     [Import("__errno_location")]
     static extern int* ErrorCode();
 
+    // Of the C function that this thread has just called.
+    internal static int LastError() => *ErrorCode();
+
     [Import("__xpg_strerror_r")]
     static extern int DescribeError(int code, byte* target, ulong size);
 

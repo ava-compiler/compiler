@@ -1,0 +1,61 @@
+namespace Ava.Net;
+
+using Ava.IO;
+
+public enum NetworkErrorKind
+{
+    // The text is not an address with a port.
+    InvalidAddress,
+    // No such name is known.
+    NotFound,
+    // Nobody listens at the address.
+    Refused,
+    Unreachable,
+    TimedOut,
+    // The other side ended the connection without waiting for everything that was sent.
+    Disconnected,
+    AddressInUse,
+    AccessDenied,
+    // The message does not fit.
+    TooLong,
+    // This program closed the socket.
+    Closed,
+    Other,
+}
+
+// Why something could not be done with a socket.
+public readonly class NetworkError : IError
+{
+    readonly string description;
+
+    public NetworkErrorKind Kind { get; }
+    public string Address { get; }
+
+    internal NetworkError(NetworkErrorKind kind, string address, string description)
+    {
+        Kind = kind;
+        Address = address;
+        this.description = description;
+    }
+
+    public string Message() => Address + ": " + description;
+
+    // For an error code of the operating system.
+    internal static NetworkError FromCode(int code, string address) => new NetworkError(code switch
+    {
+        111 => NetworkErrorKind.Refused,
+        100 => NetworkErrorKind.Unreachable,
+        101 => NetworkErrorKind.Unreachable,
+        113 => NetworkErrorKind.Unreachable,
+        110 => NetworkErrorKind.TimedOut,
+        32 => NetworkErrorKind.Disconnected,
+        104 => NetworkErrorKind.Disconnected,
+        98 => NetworkErrorKind.AddressInUse,
+        1 => NetworkErrorKind.AccessDenied,
+        13 => NetworkErrorKind.AccessDenied,
+        90 => NetworkErrorKind.TooLong,
+        _ => NetworkErrorKind.Other,
+    }, address, Descriptor.Describe(code));
+
+    internal static NetworkError Closed(string address) => new NetworkError(NetworkErrorKind.Closed, address, "The socket is closed");
+}

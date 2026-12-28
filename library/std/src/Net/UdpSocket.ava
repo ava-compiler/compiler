@@ -1,0 +1,90 @@
+namespace Ava.Net;
+
+using Ava.IO;
+
+// Sends and receives single messages, which can get lost or arrive in another order. Tasks can share it.
+public unsafe sealed class UdpSocket : IDisposable, ISendable
+{
+    readonly Socket socket;
+
+    public Address LocalAddress { get; }
+
+    UdpSocket(Socket socket)
+    {
+        this.socket = socket;
+        LocalAddress = socket.LocalAddress();
+    }
+
+    // With port 0, the system chooses a free one, which LocalAddress tells.
+    public static Result<UdpSocket, NetworkError> Bind(string address)
+    {
+        var local = Address.Preferred(Lookup.Find(address)?);
+        using var added = new NewSocket(Socket.Create(local, Socket.MessageType())?);
+        var code = added.Socket.Bind(local);
+        if (code != 0)
+        {
+            return Err(NetworkError.FromCode(code, address));
+        }
+        return Ok(new UdpSocket(added.Take()));
+    }
+
+    public async Task<Result<(), NetworkError>> SendTo(Slice<byte> message, Address remote)
+    {
+        using var use = new SocketUse(socket);
+        if (socket.IsLongTurn())
+        {
+            await Task.Delay(0);
+        }
+        while (!use.IsClosed)
+        {
+            var count = socket.SendMessage(message, remote);
+            if (count == -11)
+            {
+                await Task.UntilWritable(socket.descriptor);
+            }
+            else if (count != -4 && !use.IsClosed)
+            {
+                if (count < 0)
+                {
+                    return Err(NetworkError.FromCode(-count, remote.ToString()));
+                }
+                return Ok(());
+            }
+        }
+        return Err(NetworkError.Closed(LocalAddress.ToString()));
+    }
+
+    // The next message goes into the target. Returns its size and who sent it. If it does not fit, it is lost.
+    public async Task<Result<(int, Address), NetworkError>> ReceiveFrom(Slice<byte> target)
+    {
+        using var use = new SocketUse(socket);
+        if (socket.IsLongTurn())
+        {
+            await Task.Delay(0);
+        }
+        while (!use.IsClosed)
+        {
+            var (count, remote) = socket.ReceiveMessage(target);
+            if (count == -11)
+            {
+                await Task.UntilReadable(socket.descriptor);
+            }
+            else if (count != -4 && !use.IsClosed)
+            {
+                if (count < 0)
+                {
+                    return Err(NetworkError.FromCode(-count, LocalAddress.ToString()));
+                }
+                if (count > target.Length)
+                {
+                    return Err(NetworkError.FromCode(90, remote.ToString()));
+                }
+                return Ok((count, remote));
+            }
+        }
+        return Err(NetworkError.Closed(LocalAddress.ToString()));
+    }
+
+    // Tasks that wait for a message get an error.
+    public void Dispose() => socket.Close();
+}

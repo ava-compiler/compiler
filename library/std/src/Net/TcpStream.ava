@@ -1,0 +1,109 @@
+namespace Ava.Net;
+
+using Ava.IO;
+
+// A connection. Tasks can share it, for example one that reads and one that writes.
+public unsafe sealed class TcpStream : IDisposable, ISendable
+{
+    readonly Socket socket;
+
+    public Address RemoteAddress { get; }
+
+    internal TcpStream(Socket socket, Address remote)
+    {
+        this.socket = socket;
+        RemoteAddress = remote;
+        socket.SetNoDelay();
+    }
+
+    // Tries every address that the name has, one after the other.
+    public static async Task<Result<TcpStream, NetworkError>> Connect(string address)
+    {
+        // An accepted or new connection reaches even a canceled task, so a loop has to stop here.
+        await Task.CheckCanceled();
+        var addresses = (await Lookup.FindAsync(address))?;
+        var code = 0;
+        foreach (var remote in addresses)
+        {
+            using var added = new NewSocket(Socket.Create(remote, Socket.StreamType())?);
+            code = added.Socket.Connect(remote);
+            // It goes on in the background, also after an interruption.
+            if (code == 115 || code == 4)
+            {
+                code = 0;
+                while (code == 0 && !added.Socket.IsConnected())
+                {
+                    await Task.UntilWritable(added.Socket.descriptor);
+                    code = added.Socket.ConnectionError();
+                }
+            }
+            if (code == 0)
+            {
+                return Ok(new TcpStream(added.Take(), remote));
+            }
+        }
+        return Err(NetworkError.FromCode(code, address));
+    }
+
+    // Waits until there is something, and returns how many bytes that is. 0 means that the other side has finished.
+    public async Task<Result<int, NetworkError>> Read(Slice<byte> target)
+    {
+        using var use = new SocketUse(socket);
+        if (socket.IsLongTurn())
+        {
+            await Task.Delay(0);
+        }
+        while (!use.IsClosed)
+        {
+            var count = socket.Receive(target);
+            if (count == -11)
+            {
+                await Task.UntilReadable(socket.descriptor);
+            }
+            else if (count != -4 && !use.IsClosed)
+            {
+                if (count < 0)
+                {
+                    return Err(NetworkError.FromCode(-count, RemoteAddress.ToString()));
+                }
+                return Ok(count);
+            }
+        }
+        return Err(NetworkError.Closed(RemoteAddress.ToString()));
+    }
+
+    // Writes everything. The other side may not have received it yet.
+    public async Task<Result<(), NetworkError>> Write(Slice<byte> source)
+    {
+        using var use = new SocketUse(socket);
+        if (socket.IsLongTurn())
+        {
+            await Task.Delay(0);
+        }
+        var rest = source;
+        while (!use.IsClosed)
+        {
+            if (rest.Length == 0)
+            {
+                return Ok(());
+            }
+            var count = socket.Send(rest);
+            if (count >= 0)
+            {
+                rest = rest[count..];
+            }
+            else if (count == -11)
+            {
+                await Task.UntilWritable(socket.descriptor);
+            }
+            else if (count != -4 && !use.IsClosed)
+            {
+                return Err(NetworkError.FromCode(-count, RemoteAddress.ToString()));
+            }
+        }
+        return Err(NetworkError.Closed(RemoteAddress.ToString()));
+    }
+
+    // Tasks that read or write get an error.
+    public void Dispose() => socket.Close();
+}

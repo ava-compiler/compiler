@@ -154,6 +154,7 @@ benchmarks/run.sh
 - Immutable UTF-8 strings with equality, hashing, `Length` and indexes in bytes, slices, `+`, and `foreach` over their characters. Numbers, `bool`, and `char` have `ToString()`.
 - Searching, splitting, and replacing text, reading numbers from it, `TextBuilder`, and conversion to and from UTF-8 bytes.
 - `File` for reading and writing files, at once or in pieces, in ordinary and async forms, with `FileError` for what goes wrong. `Console` for lines of input and output.
+- `TcpListener`, `TcpStream`, and `UdpSocket` for IPv4 and IPv6, with `NetworkError`. Tasks can share them, and closing one is safe while others use it.
 - `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. Tasks run on a pool of threads and can share `Lock<T>`, `Channel<T>`, `AtomicInt`, and `AtomicLong`.
 - `TaskGroup.Open`, `Run`, `RunAsync`, and `Cancel`, with `Task.Delay`, `Task.Timeout`, `Task.CheckCanceled`, and `Outcome`. A group waits for all its tasks, and a canceled task stops at its next `await` and runs its `using` cleanup.
 - Calls to C functions with `[Import("name")] static extern`, only in `unsafe` blocks, and functions passed to C. `[Blocking]` lets other threads collect garbage and run tasks during a call.

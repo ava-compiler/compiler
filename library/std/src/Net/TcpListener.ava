@@ -1,0 +1,82 @@
+namespace Ava.Net;
+
+using Ava.IO;
+
+// Waits for others to connect. Tasks can share it.
+public unsafe sealed class TcpListener : IDisposable, ISendable
+{
+    readonly Socket socket;
+
+    public Address LocalAddress { get; }
+
+    TcpListener(Socket socket)
+    {
+        this.socket = socket;
+        LocalAddress = socket.LocalAddress();
+    }
+
+    // With port 0, the system chooses a free one, which LocalAddress tells.
+    public static Result<TcpListener, NetworkError> Listen(string address)
+    {
+        var local = Address.Preferred(Lookup.Find(address)?);
+        using var added = new NewSocket(Socket.Create(local, Socket.StreamType())?);
+        added.Socket.SetReuse();
+        var code = added.Socket.Bind(local);
+        if (code == 0)
+        {
+            code = added.Socket.Listen();
+        }
+        if (code != 0)
+        {
+            return Err(NetworkError.FromCode(code, address));
+        }
+        return Ok(new TcpListener(added.Take()));
+    }
+
+    // The next connection.
+    public async Task<Result<TcpStream, NetworkError>> Accept()
+    {
+        // An accepted or new connection reaches even a canceled task, so a loop has to stop here.
+        await Task.CheckCanceled();
+        using var use = new SocketUse(socket);
+        if (socket.IsLongTurn())
+        {
+            await Task.Delay(0);
+        }
+        while (!use.IsClosed)
+        {
+            var (result, remote) = socket.Accept();
+            if (result >= 0)
+            {
+                return Ok(new TcpStream(Socket.Take(result), remote));
+            }
+            if (result == -11)
+            {
+                await Task.UntilReadable(socket.descriptor);
+            }
+            else if (!IsAboutConnection(-result) && !use.IsClosed)
+            {
+                return Err(NetworkError.FromCode(-result, LocalAddress.ToString()));
+            }
+        }
+        return Err(NetworkError.Closed(LocalAddress.ToString()));
+    }
+
+    // After an interruption, or if a connection failed before it was accepted, there may be another one.
+    static bool IsAboutConnection(int code) => code switch
+    {
+        4 => true,
+        71 => true,
+        92 => true,
+        95 => true,
+        100 => true,
+        101 => true,
+        103 => true,
+        112 => true,
+        113 => true,
+        _ => false,
+    };
+
+    // Tasks that wait for a connection get an error.
+    public void Dispose() => socket.Close();
+}

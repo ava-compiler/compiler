@@ -322,6 +322,7 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `Ava.Text` | `TextBuilder`, `Encoding` |
 | `Ava.Collections` | `List`, `Dictionary`, `HashSet`, `Queue`, `Stack` |
 | `Ava.IO` | `File`, `FileMode`, `FileError`, `FileErrorKind`, `Console` |
+| `Ava.Net` | `TcpListener`, `TcpStream`, `UdpSocket`, `Address`, `NetworkError`, `NetworkErrorKind` |
 | `Ava.Testing` | `Assert` |
 
 `string`, `Slice`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
@@ -1816,7 +1817,7 @@ class Program
 }
 ```
 
-There is no library for sockets yet, but tasks can wait for the descriptors that C functions use, without holding up a thread. `Task.UntilReadable(descriptor)` ends when there is something to read, and `Task.UntilWritable(descriptor)` when there is room to write.
+For sockets, there is a [library](#network). Tasks can also wait for the descriptors that C functions use, without holding up a thread. `Task.UntilReadable(descriptor)` ends when there is something to read, and `Task.UntilWritable(descriptor)` when there is room to write.
 
 - Open the descriptor in nonblocking mode, and try again if a call finds nothing to do after all. Another task may have been faster.
 - Both also end if the other side has closed the connection or something is wrong with the descriptor. The next call that uses it then reports that.
@@ -2069,6 +2070,62 @@ class Program
 
 Each call writes at once. For many small pieces, it is faster to join them with a `TextBuilder` first.
 
+## Network
+
+```csharp
+using Ava.Net;
+
+class Program
+{
+    static async Task<Result<(), NetworkError>> Echo(TcpStream stream)
+    {
+        using var own = stream;
+        var buffer = new byte[4096];
+        while (true)
+        {
+            var count = (await own.Read(buffer[..]))?;
+            if (count == 0)
+            {
+                return Ok(());
+            }
+            (await own.Write(buffer[..count]))?;
+        }
+    }
+
+    static async Task<Result<int, NetworkError>> Run()
+    {
+        using var listener = TcpListener.Listen("127.0.0.1:0")?;
+        using var client = (await TcpStream.Connect(listener.LocalAddress.ToString()))?;
+        _ = Echo((await listener.Accept())?);
+        (await client.Write(new byte[1](42)[..]))?;
+        var answer = new byte[1];
+        (await client.Read(answer[..]))?;
+        return Ok((int)answer[0]);
+    }
+
+    static async Task<int> Main() => await Run() switch { Ok(var number) => number, Err(_) => 1 };
+}
+```
+
+| Function | Result |
+|---|---|
+| `TcpListener.Listen(address)` | A `TcpListener`, to which others can connect |
+| `await listener.Accept()` | A `TcpStream` for the next connection |
+| `await TcpStream.Connect(address)` | A `TcpStream`. It tries every address that a name has |
+| `await stream.Read(slice)` | How many bytes it put into the slice, which is at least one. 0 means that the other side has finished |
+| `await stream.Write(slice)` | Nothing. It writes everything |
+| `UdpSocket.Bind(address)` | A `UdpSocket`, for single messages, which can get lost |
+| `await socket.SendTo(slice, address)` | Nothing. The address is an `Address` |
+| `await socket.ReceiveFrom(slice)` | The size of the next message, and the `Address` of who sent it. One that does not fit is an error and is lost |
+| `await Address.Find(address)` | An `Address`, which can be compared and be the key of a dictionary. It has a `Port` |
+
+- **Addresses** are text such as `"127.0.0.1:80"`, `"[::1]:80"`, or `"example.com:80"`. `"0.0.0.0:80"` stands for all networks of the computer. With port 0, the system chooses a free one for listeners and UDP sockets. `LocalAddress` tells which. A stream has a `RemoteAddress`.
+- **Errors:** everything here returns a `Result` with a `NetworkError`. It has the `Address` as text, a `Message()`, and a `Kind`: `InvalidAddress`, `NotFound`, `Refused`, `Unreachable`, `TimedOut`, `Disconnected`, `AddressInUse`, `AccessDenied`, `TooLong`, `Closed`, or `Other`.
+- **Closing:** all three types are `IDisposable`. Closing one while other tasks use it is safe, and gives them an error of the kind `Closed`.
+- **Sharing:** tasks can share all three, for example to read in one and write in another. If two write to a stream at the same time, their bytes can mix.
+- **Servers:** call the function for a new connection directly, as with `_ = Echo(...)`, so that its `using` closes the connection in any case. `group.RunAsync` does not call a function any more once the group is canceled.
+- **Time limits:** use `Task.Timeout`. A canceled `Read`, `Write`, or `ReceiveFrom` may already have moved some bytes, so close a stream after that.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -2099,7 +2156,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 |---|---|
 | `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, `Ava.Text`, and functions for strings |
 | `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
-| `ava/std` | [`Ava.Collections`](#collections), [`Ava.IO`](#files-and-the-console), and `Ava.Testing` |
+| `ava/std` | [`Ava.Collections`](#collections), [`Ava.IO`](#files-and-the-console), [`Ava.Net`](#network), and `Ava.Testing` |
 
 They are always available, so projects need not list them. Programs can [replace](#replacing-packages) them. Like all packages, they let others use their `public` types and members, but not their `internal` ones.
 
@@ -2121,7 +2178,7 @@ C functions whose names start with `ava_` belong to Ava's runtime. Unlike others
 
 ## Not available yet
 
-- Sockets and directories without calling C, and more of a standard library
+- Directories and encrypted connections without calling C, and more of a standard library
 - Formatting numbers, as with a fixed number of digits
 - Functions such as square roots, and names for values such as infinity
 - Constants

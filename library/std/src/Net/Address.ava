@@ -1,0 +1,118 @@
+namespace Ava.Net;
+
+using Ava.IO;
+using Ava.Text;
+
+// The number of a computer in the network, and a port. Equal addresses can be keys of a dictionary.
+public unsafe readonly struct Address
+{
+    // As the network has them, whatever that means for the numbers. An address of IPv4 is only in 'high'.
+    readonly ulong high;
+    readonly ulong low;
+    readonly uint scope;
+    readonly bool isVersion6;
+
+    public readonly int Port;
+
+    Address(bool isVersion6, ulong high, ulong low, uint scope, int port)
+    {
+        this.isVersion6 = isVersion6;
+        this.high = high;
+        this.low = low;
+        this.scope = scope;
+        Port = port;
+    }
+
+    [Import("inet_ntop")]
+    static extern byte* Format(int family, byte* source, byte* target, uint size);
+
+    // Finds the address for text such as "127.0.0.1:80", "[::1]:80", or "example.com:80".
+    public static async Task<Result<Address, NetworkError>> Find(string text) => Ok(Preferred((await Lookup.FindAsync(text))?));
+
+    // Programs and networks that know only IPv4 are still more common than those that know only IPv6.
+    internal static Address Preferred(Address[] addresses)
+    {
+        foreach (var address in addresses)
+        {
+            if (!address.isVersion6)
+            {
+                return address;
+            }
+        }
+        return addresses[0];
+    }
+
+    internal int Family() => isVersion6 switch { true => 10, false => 2 };
+
+    // The size that the system expects for the family.
+    internal uint Size() => isVersion6 switch { true => 28U, false => 16U };
+
+    // Space for either kind.
+    internal static byte[] CreateSpace() => new byte[28];
+
+    internal byte[] ToSystem()
+    {
+        var bytes = CreateSpace();
+        fixed (byte* start = bytes)
+        {
+            *(ushort*)start = (ushort)Family();
+            start[2] = (byte)(Port / 256);
+            start[3] = (byte)(Port % 256);
+            if (isVersion6)
+            {
+                *(ulong*)(start + 8) = high;
+                *(ulong*)(start + 16) = low;
+                *(uint*)(start + 24) = scope;
+            }
+            else
+            {
+                *(uint*)(start + 4) = (uint)high;
+            }
+        }
+        return bytes;
+    }
+
+    internal static Address FromSystem(byte* start)
+    {
+        var port = start[2] * 256 + start[3];
+        if (*(ushort*)start != 10)
+        {
+            return new Address(false, (ulong)*(uint*)(start + 4), 0UL, 0U, port);
+        }
+        var high = *(ulong*)(start + 8);
+        // Sockets for both versions report senders with IPv4 as ::ffff:1.2.3.4.
+        if (high == 0 && *(uint*)(start + 16) == 0xFFFF0000U)
+        {
+            return new Address(false, (ulong)*(uint*)(start + 20), 0UL, 0U, port);
+        }
+        return new Address(true, high, *(ulong*)(start + 16), *(uint*)(start + 24), port);
+    }
+
+    public string ToString()
+    {
+        var target = new byte[64];
+        fixed (byte* source = ToSystem())
+        {
+            fixed (byte* start = target)
+            {
+                var offset = isVersion6 switch { true => 8, false => 4 };
+                Format(Family(), source + offset, start, 64U);
+            }
+        }
+        var length = 0;
+        while (target[length] != 0)
+        {
+            length++;
+        }
+        var number = Encoding.FromUtf8(Bytes.Resize(target, length, length)) switch { Some(var text) => text, None => panic() };
+        if (!isVersion6)
+        {
+            return number + ":" + Port;
+        }
+        if (scope != 0)
+        {
+            number += "%" + scope;
+        }
+        return "[" + number + "]:" + Port;
+    }
+}

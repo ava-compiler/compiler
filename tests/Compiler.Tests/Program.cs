@@ -789,6 +789,7 @@ internal static partial class Program
         .. CollectionTests.All,
         .. TextLibraryTests.All,
         .. FileTests.All,
+        .. NetworkTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
