@@ -17,7 +17,7 @@ public static class Program
             return 2;
         }
 
-        string? sourcePath = null;
+        var sourcePaths = new List<string>();
         string? outputPath = null;
         var linkInputs = new List<string>();
         for (var index = 1; index < args.Length; index++)
@@ -38,9 +38,9 @@ public static class Program
             {
                 linkInputs.Add(Path.GetFullPath(args[index]));
             }
-            else if (sourcePath is null && !args[index].StartsWith("-", StringComparison.Ordinal))
+            else if (!args[index].StartsWith('-') && (sourcePaths.Count == 0 || Path.GetExtension(args[index]) == ".ava"))
             {
-                sourcePath = args[index];
+                sourcePaths.Add(Path.GetFullPath(args[index]));
             }
             else
             {
@@ -50,31 +50,33 @@ public static class Program
             }
         }
 
-        if (sourcePath is null)
+        if (sourcePaths.Count == 0)
         {
             Console.Error.WriteLine("error: no source file provided");
             PrintUsage();
             return 2;
         }
 
-        sourcePath = Path.GetFullPath(sourcePath);
         outputPath = Path.GetFullPath(outputPath ?? Path.Combine(
             Directory.GetCurrentDirectory(),
-            Path.GetFileNameWithoutExtension(sourcePath)));
+            Path.GetFileNameWithoutExtension(sourcePaths[0])));
 
         var temporaryDirectory = Path.Combine(Path.GetTempPath(), $"ava-{Guid.NewGuid():N}");
         try
         {
-            var source = await File.ReadAllTextAsync(sourcePath);
+            var files = new List<SourceText>();
+            foreach (var path in sourcePaths.Distinct())
+                files.Add(new SourceText(path, await File.ReadAllTextAsync(path)));
+            var sources = new SourceSet(files);
             string assembly;
             try
             {
-                assembly = AvaCompiler.CompileToAssembly(source, sourcePath);
+                assembly = AvaCompiler.CompileToAssembly(sources);
             }
             catch (CompilationException exception)
             {
-                var (line, column) = GetLineAndColumn(source, exception.Offset);
-                Console.Error.WriteLine($"{sourcePath}:{line}:{column}: error: {exception.Message}");
+                var (file, line, column) = sources.Locate(exception.Offset);
+                Console.Error.WriteLine($"{files[file].Name}:{line}:{column}: error: {exception.Message}");
                 return 1;
             }
 
@@ -131,25 +133,6 @@ public static class Program
         return process.ExitCode;
     }
 
-    private static (int Line, int Column) GetLineAndColumn(string source, int offset)
-    {
-        var line = 1;
-        var column = 1;
-        for (var index = 0; index < Math.Min(offset, source.Length); index++)
-        {
-            if (source[index] == '\n')
-            {
-                line++;
-                column = 1;
-            }
-            else
-            {
-                column++;
-            }
-        }
-        return (line, column);
-    }
-
     private static void PrintUsage() => Console.Error.WriteLine(
-        "usage: ava build <source.ava> [-o <output>] [<file.o> | <file.a> | -l <library> | -L <directory>]...");
+        "usage: ava build <source.ava>... [-o <output>] [<file.o> | <file.a> | -l <library> | -L <directory>]...");
 }

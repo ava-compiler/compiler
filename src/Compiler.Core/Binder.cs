@@ -4,9 +4,10 @@ namespace Ava.Compiler;
 
 internal static class Binder
 {
-    public static HirProgram Bind(SourceFile source)
+    public static HirProgram Bind(IReadOnlyList<SourceFile> files)
     {
-        var symbols = new ProgramSymbols(source);
+        var usesTasks = files.Any(file => file.UsesTasks);
+        var symbols = new ProgramSymbols(files);
         var functions = new Dictionary<CallableSymbol, HirFunction>();
         var main = FindMain(symbols);
         var chains = new Dictionary<ConstructorSymbol, ConstructorSymbol>();
@@ -24,7 +25,7 @@ internal static class Binder
             foreach (var function in type.Functions.Values.Where(function => function.IsForeign))
                 functions.Add(function, ForeignFunctions.CreateWrapper(
                     function,
-                    source.UsesTasks && !Prelude.Declares(type.Definition) ? symbols.CallLibrary(symbols.Types.Find("$Scheduler")!.Instantiate([]), "$BeginBlocking") : null));
+                    usesTasks && !Prelude.Declares(type.Definition) ? symbols.CallLibrary(symbols.Types.Names.FindInLibrary("$Scheduler").Instantiate([]), "$BeginBlocking") : null));
             foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract && !function.IsForeign))
                 functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
             foreach (var initializer in type.StaticInitializers)
@@ -33,9 +34,9 @@ internal static class Binder
         CheckChains(chains);
         CheckBaseCalls(binders);
         CallableSymbol entryPoint = main;
-        if (main.ReturnType is VariantType || source.UsesTasks)
+        if (main.ReturnType is VariantType || usesTasks)
         {
-            var wrapper = WrapMain(symbols, main, source.UsesTasks);
+            var wrapper = WrapMain(symbols, main, usesTasks);
             functions.Add(wrapper.Symbol, wrapper);
             entryPoint = wrapper.Symbol;
         }
@@ -107,7 +108,7 @@ internal static class Binder
     {
         var position = main.Position;
         var body = new List<HirStatement>();
-        var scheduler = symbols.Types.Find("$Scheduler")!.Instantiate([]);
+        var scheduler = symbols.Types.Names.FindInLibrary("$Scheduler").Instantiate([]);
         var instance = new HirStaticField(scheduler, 0, scheduler);
         var run = new HirExpressionStatement(symbols.CallLibrary(scheduler, "$Run", instance), position);
 
@@ -128,7 +129,7 @@ internal static class Binder
         }
         if (result.Type is VariantType resultType)
         {
-            var errorInterface = new InterfaceType(symbols.Types.Find(Prelude.ErrorInterface)!, []);
+            var errorInterface = new InterfaceType(symbols.Types.Names.FindInLibrary(Prelude.ErrorInterface), []);
             var errorType = resultType.Arguments[1];
             if (!errorType.FindInterfaces().Contains(errorInterface))
             {

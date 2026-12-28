@@ -17,26 +17,26 @@ internal static class Sendability
             var inherited = definition.Interfaces.Append<IDeclaredType?>(definition.BaseClass)
                 .FirstOrDefault(type => type?.Definition.Syntax.IsReadonly == true);
             if (inherited is not null)
-                throw new CompilationException($"'{definition.Name}' must be a 'readonly {kind}', because '{inherited}' is readonly.", syntax.Position);
+                throw new CompilationException($"'{definition.Description}' must be a 'readonly {kind}', because '{inherited}' is readonly.", syntax.Position);
             return;
         }
         if (definition.BaseClass is { } baseClass && !baseClass.Definition.Syntax.IsReadonly)
         {
             throw new CompilationException(
-                $"Readonly class '{definition.Name}' cannot derive from '{baseClass}', which is not readonly.", syntax.Position);
+                $"Readonly class '{definition.Description}' cannot derive from '{baseClass}', which is not readonly.", syntax.Position);
         }
         foreach (var (fieldSyntax, field) in syntax.Fields.Where(field => !field.IsStatic).Zip(definition.Fields))
         {
             if (!field.IsReadonly)
             {
                 throw new CompilationException(IsProperty(field)
-                    ? $"Property '{field.Description}' cannot have a setter, because {kind} '{definition.Name}' is readonly."
-                    : $"Field '{field.Description}' must be 'readonly', because {kind} '{definition.Name}' is.", fieldSyntax.Position);
+                    ? $"Property '{field.Description}' cannot have a setter, because {kind} '{definition.Description}' is readonly."
+                    : $"Field '{field.Description}' must be 'readonly', because {kind} '{definition.Description}' is.", fieldSyntax.Position);
             }
             if (!field.Type.IsSendable)
             {
                 throw new CompilationException(
-                    $"Readonly {kind} '{definition.Name}' cannot contain '{field.Description}' of type '{field.Type}', {ExplainMentioned(field.Type)}.",
+                    $"Readonly {kind} '{definition.Description}' cannot contain '{field.Description}' of type '{field.Type}', {ExplainMentioned(field.Type)}.",
                     fieldSyntax.Position);
             }
         }

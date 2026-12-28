@@ -227,7 +227,7 @@ internal static partial class Program
         ("fixed pointer scope diagnostic", () => AssertUnsafeError("fixed (int* p = new int[1]) { } *p = 1;", "Unknown variable 'p'")),
         ("assignment in fixed before narrowing diagnostic", () => AssertUnsafeError("string? s = \"a\"; if (s != null) { while (true) { string t = s; fixed (int* p = new int[1]) { unsafe { s = null; } } } }", "Expected 'string', found 'string?'")),
         ("unsafe field diagnostic", () => AssertProgramError("class A { unsafe int* p; }", "static int Main() { return 0; }", "A field cannot be 'unsafe'")),
-        ("declared arena diagnostic", () => AssertProgramError("class Arena { }", "static int Main() { return 0; }", "Type 'Arena' is already declared")),
+        ("own arena", () => AssertProgram("class Arena { public int F() => 42; }", "static int Main() { return new Arena().F(); }", 42)),
         ("unsafe assignment and return flow", () => AssertProgram("", "static int F(int n) { int r; unsafe { fixed (int* p = new int[1](n)) { r = *p; if (n > 5) { return r; } } } return r + 1; } static int Main() => F(1) + F(40);", 42)),
         ("diverging fixed target", () => AssertProgram("", "static unsafe int F() { fixed (int* p = panic()) { return *p; } } static int Main() { return 42; }", 42)),
         ("using an arena", () => AssertProgram("", "static int Main() { unsafe { using var a = new Arena(); var p = (int*)a.Allocate(8 * sizeof(int)); p[3] = 42; return p[3]; } }", 42)),

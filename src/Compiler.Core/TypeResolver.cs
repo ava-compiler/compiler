@@ -3,22 +3,14 @@ namespace Ava.Compiler;
 /// <summary>Turns type syntax into types and checks type declarations.</summary>
 internal sealed class TypeResolver
 {
-    private readonly Dictionary<string, TypeDefinition> definitions = new(StringComparer.Ordinal);
+    private readonly TypeNames names;
 
     // Type arguments can only be checked once every declaration's interfaces are known.
     private List<Action>? delayedChecks = new();
 
-    public TypeResolver(IReadOnlyList<TypeDeclarationSyntax> declarations)
+    public TypeResolver(IReadOnlyList<SourceFile> files)
     {
-        foreach (var declaration in declarations)
-        {
-            if (Prelude.ReservedTypeNames.Contains(declaration.Name))
-                throw new CompilationException($"The type name '{declaration.Name}' is reserved.", declaration.Position);
-            var definition = new TypeDefinition(declaration, CreateParameters(declaration.TypeParameters));
-            if (!definitions.TryAdd(declaration.Name, definition))
-                throw new CompilationException($"Type '{declaration.Name}' is already declared.", declaration.Position);
-        }
-
+        names = new TypeNames(files);
         foreach (var definition in Definitions)
         {
             var scope = CreateScope(definition.Parameters, null);
@@ -42,7 +34,7 @@ internal sealed class TypeResolver
                 if (definition.Syntax.PrimaryParameters is null)
                 {
                     throw new CompilationException(
-                        $"Arguments for the base class need a primary constructor: 'class {definition.Name}(...) : {definition.BaseClass}(...)'.",
+                        $"Arguments for the base class need a primary constructor: 'class {definition.Description}(...) : {definition.BaseClass}(...)'.",
                         definition.Syntax.Position);
                 }
             }
@@ -72,9 +64,9 @@ internal sealed class TypeResolver
         }
     }
 
-    public IEnumerable<TypeDefinition> Definitions => definitions.Values;
+    public IEnumerable<TypeDefinition> Definitions => names.Definitions;
 
-    public TypeDefinition? Find(string name) => definitions.GetValueOrDefault(name);
+    public TypeNames Names => names;
 
     /// <summary>Runs the checks that had to wait for every signature. Later ones run at once.</summary>
     public void FinishDeclarations()
@@ -193,8 +185,8 @@ internal sealed class TypeResolver
                 throw new CompilationException(
                     $"'{syntax.Name}' can only be used in a 'where' clause. The compiler finds out by itself which types meet it.", syntax.Position);
         }
-        if (Find(syntax.Name) is not { } definition)
-            throw new CompilationException($"Unknown type '{syntax.Name}'.", syntax.Position);
+        if (names.Find(syntax.Name, syntax.Position) is not { } definition)
+            throw new CompilationException($"Unknown type '{syntax.Name}'.{names.Suggest(syntax.Name)}", syntax.Position);
         if (arguments.Length == 0 && TaskRules.IsTask(definition))
             arguments = [AvaType.Unit];
         RequireCount(definition.Parameters.Count);
@@ -318,7 +310,7 @@ internal sealed class TypeResolver
     private static void CheckInheritance(TypeDefinition definition, HashSet<TypeDefinition> path, int position)
     {
         if (!path.Add(definition))
-            throw new CompilationException($"'{definition.Name}' inherits from itself.", position);
+            throw new CompilationException($"'{definition.Description}' inherits from itself.", position);
         foreach (var inherited in definition.Interfaces)
             CheckInheritance(inherited.Definition, path, position);
         if (definition.BaseClass is not null)

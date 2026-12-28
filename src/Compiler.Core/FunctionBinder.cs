@@ -152,10 +152,19 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private AvaType? FindType(ExpressionSyntax syntax) => syntax switch
     {
         TypeExpression type => ResolveType(type.Type),
-        NameExpression name when Resolve(name.Name) is null && !HasField(name.Name) && symbols.Types.Find(name.Name) is not null =>
+        _ when syntax.FindQualifiedName() is { } name && !IsValue(name.Name) && FindDefinition(name) is not null =>
             ResolveType(new NamedTypeSyntax(name.Name, [], name.Position)),
         _ => null,
     };
+
+    /// <summary>Whether a name, or its part before the first dot, stands for a variable, field, or property.</summary>
+    private bool IsValue(string name) => name.Split('.')[0] is var first && (Resolve(first) is not null || HasField(first));
+
+    /// <summary>The declared type that a name stands for, or null. A type before a dot hides namespaces of the same name.</summary>
+    private TypeDefinition? FindDefinition(NameExpression name) =>
+        name.Name.IndexOf('.') is var dot and > 0 && symbols.Types.Names.Find(name.Name[..dot], name.Position) is not null
+            ? null
+            : symbols.Types.Names.Find(name.Name, name.Position);
 
     /// <summary>
     /// The enum whose member an expression before a dot selects, or null. Values of an enum have no members,
@@ -163,10 +172,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// </summary>
     private EnumType? FindEnum(ExpressionSyntax syntax)
     {
-        if (syntax is not NameExpression { Name: var name } || typeScope.ContainsKey(name) ||
-            symbols.Types.Find(name) is not { Syntax.Kind: DeclarationKind.Enum } definition)
+        if (syntax.FindQualifiedName() is not { Name: var name } qualified || typeScope.ContainsKey(name) ||
+            FindDefinition(qualified) is not { Syntax.Kind: DeclarationKind.Enum } definition)
             return null;
         var type = (EnumType)definition.Instantiate([]);
+        if (syntax is MemberExpression)
+            return IsValue(name) ? null : type;
         var hiding = Resolve(name)?.Type
             ?? FindField(owner.Type, name)?.Type
             ?? FindStaticField(owner.Type, name)?.FieldType
@@ -829,7 +840,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             var name = new NameExpression(declaration.Name, declaration.Initializer!.Position);
             var resource = BindExpression(name, flow);
             RequireNonNull(resource, name);
-            var disposable = symbols.Types.Find(Prelude.DisposableInterface)!.Instantiate([]);
+            var disposable = symbols.Types.Names.FindInLibrary(Prelude.DisposableInterface).Instantiate([]);
             if (!resource.Type.FindInterfaces().Contains(disposable))
                 throw new CompilationException($"'using' needs a type that implements '{disposable}', which '{resource.Type}' does not.", name.Position);
             resourceVariables.Add(Resolve(declaration.Name)!.Id);
@@ -1256,7 +1267,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 if (call.Name is "Some" or "Ok" or "Err")
                     return BindVariant(call, flow);
                 if (call.Name == "ava_task_group" && Prelude.Declares(owner.Definition))
-                    return new HirRuntimeCall(call.Name, [], new NullableType(symbols.Types.Find("TaskGroup")!.Instantiate([])));
+                    return new HirRuntimeCall(call.Name, [], new NullableType(symbols.Types.Names.FindInLibrary("TaskGroup").Instantiate([])));
                 if (Prelude.RuntimeFunctions.TryGetValue(call.Name, out var runtimeResult) && Prelude.Declares(owner.Definition))
                     return new HirRuntimeCall(call.Name, call.Arguments.Select(argument => BindValue(argument, flow)).ToArray(), runtimeResult);
                 if (Resolve(call.Name) is not null || (call.TypeArguments.Count == 0 && HasField(call.Name)))
@@ -1615,7 +1626,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 returns!.Add(new HirUnit());
             var result = FindCommonType(returns!) ?? throw new CompilationException(
                 "Cannot tell what this lambda returns. Give the call its type arguments.", syntax.Position);
-            return (null, syntax.IsAsync && result != AvaType.Never ? symbols.Types.Find(TaskRules.TaskClass)!.Instantiate([result]) : result);
+            return (null, syntax.IsAsync && result != AvaType.Never ? symbols.Types.Names.FindInLibrary(TaskRules.TaskClass).Instantiate([result]) : result);
         }
         if (canFinish && wantedReturn != AvaType.Unit)
             throw new CompilationException($"This lambda must return '{wantedReturn}' on every path.", syntax.Position);
@@ -1729,6 +1740,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 return BindComparePattern(pattern, valueType);
             case MembersPatternSyntax pattern:
                 return BindMembersPattern(pattern, valueType, flow);
+            case EnumPatternSyntax { Type: NamedTypeSyntax place } pattern when
+                !typeScope.ContainsKey(place.Name) && symbols.Types.Names.Find(place.Name, place.Position) is null &&
+                symbols.Types.Names.Find($"{place.Name}.{pattern.Name}", place.Position) is not null:
+                return BindPattern(new TypePatternSyntax(place with { Name = $"{place.Name}.{pattern.Name}" }, place.Position), valueType, flow);
             case EnumPatternSyntax pattern:
             {
                 var type = ResolveType(pattern.Type);
@@ -2591,7 +2606,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 {
                     if (name.Name == "None")
                         return new HirVariant(new UnresolvedVariantType(VariantCase.None, null), VariantCase.None, null);
-                    throw new CompilationException($"Unknown variable '{name.Name}'.", name.Position);
+                    if (symbols.Types.Names.IsNamespace(name.Name))
+                        throw new CompilationException($"'{name.Name}' is a namespace, and it has no type with this name.", name.Position);
+                    throw new CompilationException($"Unknown variable '{name.Name}'.{symbols.Types.Names.Suggest(name.Name)}", name.Position);
                 }
                 RequireAccess($"Field '{name.Name}'", field.Declaration.Owner, field.Declaration.Access, null, owner.Type, name.Position);
                 RequireThisAccess(name.Position, $"Field '{name.Name}'");

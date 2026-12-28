@@ -14,16 +14,65 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 
     private SourceFile ParseSourceFile()
     {
+        Token? name = null;
+        var usings = new List<UsingSyntax>();
+        while (true)
+        {
+            var start = Current;
+            if (IsNamespace)
+            {
+                if (name is not null)
+                    throw new CompilationException("A file can have only one namespace.", start.Position);
+                position++;
+                name = ParseQualifiedName("Expected a namespace.");
+                Expect(TokenKind.Semicolon, "Expected ';' after the namespace. It is for the whole file and has no braces.");
+            }
+            else if (Match(TokenKind.Using))
+            {
+                var shortName = Next.Kind == TokenKind.Assign ? Expect(TokenKind.Identifier, "Expected a name before '='.").Text : null;
+                if (shortName is not null)
+                    position++;
+                var imported = ParseQualifiedName("Expected a namespace.");
+                Expect(TokenKind.Semicolon, "Expected ';' after the name.");
+                usings.Add(new UsingSyntax(shortName, imported.Text, imported.Position));
+            }
+            else
+            {
+                break;
+            }
+        }
+
         var types = new List<TypeDeclarationSyntax>();
-        do types.Add(ParseTypeDeclaration()); while (Current.Kind != TokenKind.End);
-        return new SourceFile(types, tokens.Any(token => token.Text is TaskRules.TaskClass or "TaskGroup" or "Channel"));
+        while (Current.Kind != TokenKind.End)
+        {
+            if (IsNamespace || Current.Kind == TokenKind.Using)
+                throw new CompilationException($"'{Current.Text}' must come before the file's types.", Current.Position);
+            types.Add(ParseTypeDeclaration() with { Namespace = name?.Text ?? "" });
+        }
+        return new SourceFile(name?.Text ?? "", name?.Position ?? 0, usings, types, tokens.Any(token => token.Text is TaskRules.TaskClass or "TaskGroup" or "Channel"));
+    }
+
+    private bool IsNamespace => Current is { Kind: TokenKind.Identifier, Text: "namespace" };
+
+    /// <summary>Parses names with dots between them, and returns them as one.</summary>
+    private Token ParseQualifiedName(string message) => ParseRestOfName(Expect(TokenKind.Identifier, message));
+
+    private Token ParseRestOfName(Token first)
+    {
+        var name = first.Text;
+        while (Current.Kind == TokenKind.Dot && Next.Kind == TokenKind.Identifier)
+        {
+            name += $".{Next.Text}";
+            position += 2;
+        }
+        return first with { Text = name };
     }
 
     private TypeDeclarationSyntax ParseTypeDeclaration()
     {
         var attributes = ParseAttributes();
 
-        // Every top-level type is visible throughout the package, which is one file for now (D81).
+        // Every top-level type is visible throughout the package, which is the whole program for now (D81).
         if (!Match(TokenKind.Public))
             Match(TokenKind.Internal);
         var isAbstract = false;
@@ -804,6 +853,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 
         if (Match(TokenKind.Identifier))
         {
+            token = ParseRestOfName(token);
             var arguments = Current.Kind == TokenKind.Less ? TryParseTypeArguments() : [];
             return arguments is null ? null : new NamedTypeSyntax(token.Text, arguments, token.Position);
         }
@@ -918,7 +968,15 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             return new EnumPatternSyntax(type, member.Text, member.Position);
         }
         if (TryParsePatternName() is not { } variable)
+        {
+            // A name with a dot could be a member of an enum too.
+            if (type is NamedTypeSyntax { Arguments.Count: 0 } named && named.Name.LastIndexOf('.') is var dot and > 0)
+            {
+                return new EnumPatternSyntax(
+                    named with { Name = named.Name[..dot] }, named.Name[(dot + 1)..], tokens[position - 1].Position);
+            }
             return new TypePatternSyntax(type, type.Position);
+        }
         return new NamePatternSyntax(type, variable.Text, variable.Position);
     }
 
@@ -1232,9 +1290,16 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
                     expression = new UnaryExpression(UnaryOperator.Dereference, expression, token.Position);
                 var name = Expect(TokenKind.Identifier, "Expected a member name.");
                 var typeArguments = TryParseTypeArgumentsBefore(TokenKind.LeftParen);
-                expression = Match(TokenKind.LeftParen)
-                    ? new MethodCallExpression(expression, name.Text, typeArguments, ParseArguments(), name.Position)
-                    : new MemberExpression(expression, name.Text, name.Position);
+                if (Match(TokenKind.LeftParen))
+                {
+                    expression = new MethodCallExpression(expression, name.Text, typeArguments, ParseArguments(), name.Position);
+                    continue;
+                }
+                expression = new MemberExpression(expression, name.Text, name.Position);
+
+                // Namespaces can come before a generic type, as in Shapes.Box<int>.Create().
+                if (expression.FindQualifiedName() is { } type && TryParseTypeArgumentsBefore(TokenKind.Dot) is { Count: not 0 } arguments)
+                    expression = new TypeExpression(new NamedTypeSyntax(type.Name, arguments, type.Position), type.Position);
             }
             else if (Match(TokenKind.Question))
             {

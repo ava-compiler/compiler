@@ -179,7 +179,7 @@ internal static class SendabilityTests
         ($"not sendable: {name}", () => AssertProgramError(types, Share + Main + members, message));
 
     /// <summary>The library has no such class yet, so this compiles one as if it were part of it.</summary>
-    private static void SynchronizedClass() => Binder.Bind(Parser.Parse(Lexer.Tokenize($$"""
+    private static void SynchronizedClass() => Binder.Bind([Parser.Parse(Lexer.Tokenize($$"""
         synchronized sealed class Counter { int count; int[] items = new int[1]; public void Add() { count = count + 1; } }
         readonly class Holder(Counter c) { public readonly Counter C = c; }
         class Program {
@@ -187,7 +187,7 @@ internal static class SendabilityTests
             {{Share}}
             static int Main() { var c = new Counter(); Sendable<() -> void> f = () => { c.Add(); Total.Add(); }; Share(new Holder(c)); return 0; }
         }
-        """), isLibrary: true));
+        """), isLibrary: true)]);
 
     private static void RejectsLibrary(string types, string message)
     {

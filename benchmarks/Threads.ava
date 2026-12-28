@@ -1,4 +1,6 @@
 // Shares work between threads: calculating, allocating, a lock that all of them want, and a channel.
+using Ava.Threading;
+
 class Total
 {
     long sum;

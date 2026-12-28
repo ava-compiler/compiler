@@ -51,7 +51,7 @@ class ArraySource<T>(T[] items) : ISource<T>
     }
 }
 
-class ShapeError(string message) : IError
+readonly class ShapeError(string message) : IError
 {
     readonly string message = message;
 
@@ -74,7 +74,7 @@ class Program
         return shape.Area() * 2;
     }
 
-    static int Count<T>(ISource<T> source, T wanted) where T : equatable
+    static int Count<T>(ISource<T> source, T wanted) where T : IEquatable
     {
         var count = 0;
         while (source.Next() is Some(var item))

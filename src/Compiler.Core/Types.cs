@@ -362,6 +362,13 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
 
     public TypeDeclarationSyntax Syntax => syntax;
     public string Name => syntax.Name;
+
+    /// <summary>The name with its namespace.</summary>
+    public string FullName { get; } = syntax.Namespace.Length == 0 ? syntax.Name : $"{syntax.Namespace}.{syntax.Name}";
+
+    /// <summary>The name to show in messages, which is the full one if several types have the same name.</summary>
+    public string Description { get; set; } = syntax.Name;
+
     public IReadOnlyList<TypeParameterType> Parameters => parameters;
 
     // The resolver fills these in, in declaration order, before anything uses them.
@@ -431,11 +438,11 @@ internal static class DeclaredTypeExtensions
         declared.Arguments.SequenceEqual(type.Arguments);
 
     public static int Hash(this IDeclaredType type) =>
-        type.Arguments.Aggregate(type.Definition.Name.GetHashCode(StringComparison.Ordinal), HashCode.Combine);
+        type.Arguments.Aggregate(type.Definition.FullName.GetHashCode(StringComparison.Ordinal), HashCode.Combine);
 
     public static string Describe(this IDeclaredType type) => type.Arguments.Count == 0 || TaskRules.IsPlainTask(type)
-        ? type.Definition.Name
-        : $"{type.Definition.Name}<{string.Join(", ", type.Arguments)}>";
+        ? type.Definition.Description
+        : $"{type.Definition.Description}<{string.Join(", ", type.Arguments)}>";
 
     public static AvaType WithoutNull(this AvaType type) => type is NullableType nullable ? nullable.Element : type;
 

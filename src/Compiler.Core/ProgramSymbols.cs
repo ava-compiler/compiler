@@ -28,7 +28,11 @@ internal abstract class CallableSymbol(
     public virtual bool IsUnsafe => false;
 
     /// <summary>Unique among symbols. Instantiations of generic code add a number.</summary>
-    public string AssemblySymbol => $"Ava_{Mangle(owner.Name)}_{NamePart}";
+    public string AssemblySymbol => $"Ava_{ManglePlace(owner.Syntax.Namespace)}{Mangle(owner.Name)}_{NamePart}";
+
+    /// <summary>Starts with the number of names, so that it differs from any type's name.</summary>
+    private static string ManglePlace(string place) =>
+        place.Length == 0 ? "" : $"{place.Count(character => character == '.') + 1}_{string.Join('_', place.Split('.').Select(Mangle))}_";
 
     // Functions have one part here and everything else two, so they never collide.
     protected internal abstract string NamePart { get; }
@@ -167,9 +171,9 @@ internal sealed class ProgramSymbols
 {
     private readonly Dictionary<TypeDefinition, TypeMembers> members = new();
 
-    public ProgramSymbols(SourceFile source)
+    public ProgramSymbols(IReadOnlyList<SourceFile> files)
     {
-        Types = new TypeResolver([.. Prelude.Declarations, .. source.Types]);
+        Types = new TypeResolver(files);
         foreach (var definition in Types.Definitions)
         {
             var scope = TypeResolver.CreateScope(definition.Parameters, null);

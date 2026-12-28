@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.38 — high-level design, project identity, and cross-cutting semantics settled (204 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.39 — high-level design, project identity, and cross-cutting semantics settled (206 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -212,9 +212,9 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D186 | Spin locks in async code | `WithAsync` on a lock of kind `Spin` (D177) **panics** when the program runs. The compiler does not catch it. | 2026-12-28 |
 | D187 | How long `WithAsync` lasts | It keeps the lock until **every task that its function started has ended**. | 2026-12-28 |
 | D188 | Taking a lock twice | Using a lock again inside its own `With` or `WithAsync` **panics**, also from a task started inside. | 2026-12-28 |
-| D189 | Library namespaces | The root is **`Ava`**. `Ava` itself needs no `using`: `Option`, `Result`, `IError`, `IDisposable`, `IEquatable`, `ISendable`, `Sendable`, `Task`, and `TaskGroup`. Others do: `Ava.Threading` (locks, channels, atomics), `Ava.Memory`, `Ava.IO`, `Ava.Net`, and `Ava.Testing`. A program's own type **wins over** one that is imported automatically. Not built yet. | 2026-12-28 |
+| D189 | Library namespaces | The root is **`Ava`**. `Ava` itself needs no `using`: `Option`, `Result`, `IError`, `IDisposable`, `IEquatable`, `ISendable`, `Sendable`, `Task`, and `TaskGroup`. Others do: `Ava.Threading` (locks, channels, atomics), `Ava.Memory`, `Ava.IO`, `Ava.Net`, and `Ava.Testing`. A program's own type **wins over** one that is imported automatically. `Ava.IO`, `Ava.Net`, and `Ava.Testing` are not built yet, and `Option`, `Result`, and the three requirements are not in a namespace yet. | 2026-12-28 |
 | D190 | Library packages | The library consists of **ordinary packages that come installed with the toolchain and can be pinned, updated, or replaced**, amending D65, which tied their version to the toolchain. The compiler finds the types that syntax needs through **markers** in the package. Built in stay primitive types, arrays, slices, pointers, function types, the text of strings, the garbage collector, startup, the capability rules (D178), and the lowering of `async`. Not built yet. | 2026-12-28 |
-| D191 | Namespaces | **`namespace Game.Physics;`** once at the top of a file, for the whole file (D20). Folders do not matter to the compiler. `using Short = Long.Name;` gives a short name. There is no form with braces. Not built yet. | 2026-12-28 |
+| D191 | Namespaces | **`namespace Game.Physics;`** once at the top of a file, for the whole file (D20). Folders do not matter to the compiler. `using Short = Long.Name;` gives a short name. There is no form with braces. | 2026-12-28 |
 | D192 | Unions | **`union Option<T> { Some(T value), None }`** declares a type whose values are each one of the cases. `switch` checks that all are covered. A case can be written without the type's name if only one visible union has a case with that name. `Option` and `Result` become ordinary unions (D179). Not built yet. | 2026-12-28 |
 | D193 | Extension methods | Added now, amending D27. A static method whose first parameter has **`this`** before it, as in `static int CountWords(this string text)`, can be called as `text.CountWords()`. The form with `extension` blocks from newer versions of C# is not used. See D194 for properties. Not built yet. | 2026-12-28 |
 | D194 | Extension properties | They look like an extension method that has **the property's name, with `get` and `set` in place of its body**: `static bool IsBlank(this string text) { get => ...; }`, used as `text.IsBlank`. Not built yet. | 2026-12-28 |
@@ -228,6 +228,8 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D202 | Tool details | Commands: `new`, `build`, `run`, `test`, `bench`, `add`, `remove`, `restore`, `clean`. Sources are in `src`, and `tests` is only for `ava test`. Packages are kept in `~/.ava/packages`. The newest version that fits is chosen and kept by `ava.lock` until `ava restore --update`. Installing runs no code, and `ava add` names packages with `unsafe` code. Not built yet. | 2026-12-28 |
 | D203 | Tests | **`[Test] static void Adds()`**, also `async Task`. A test fails if it panics or returns `Err`. `Ava.Testing` has `Assert.Equal` and `Assert.True`. Not built yet. | 2026-12-28 |
 | D204 | Equal names | Two packages can use the same namespace. Using a name that both declare is an **error** until one gets a short name. A repository can hold several projects; a workspace file comes later. Not built yet. | 2026-12-28 |
+| D205 | Name lookup | A name means, in this order: a short name of the file, a type in its own namespace and those around it, a type in an imported namespace, and a type in `Ava`. Two imports with the same name are an error **only where the name is used**. | 2026-12-28 |
+| D206 | Namespace rules | Programs cannot declare types in `Ava` or below it. A type and a namespace cannot have the same full name. `namespace` and `using` come in either order, before all types. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -451,7 +453,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D204 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D206 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -464,7 +466,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D204 | See Section 3 | Accepted 2026-12-27 |
+| D1–D206 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

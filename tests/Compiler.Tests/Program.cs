@@ -774,6 +774,7 @@ internal static partial class Program
         .. UsingTests,
         .. UnsafeTests,
         .. SendabilityTests.All,
+        .. NamespaceTests.All,
         .. AsyncTests.All,
         .. ThreadTests.All,
     ];
@@ -789,7 +790,7 @@ internal static partial class Program
     public static int Main(string[] arguments)
     {
         var failures = 0;
-        var tests = Tests.Concat(ForeignTests).Concat(FindDocumentExamples()).Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
+        var tests = Tests.Concat(ForeignTests).Concat(FindDocumentExamples()).Concat(FindExamplePrograms()).Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
         Parallel.ForEach(tests, options, test =>
         {
@@ -820,9 +821,19 @@ internal static partial class Program
         return examples.Select((example, index) => ($"document example {index + 1}", (Action)(() => AssertExample(example.Groups[1].Value))));
     }
 
+    private static IEnumerable<(string Name, Action Body)> FindExamplePrograms() =>
+        Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "examples"), "*.ava").Select(path => ($"example {Path.GetFileName(path)}", (Action)(() =>
+        {
+            var (exitCode, error) = BuildAndRun([File.ReadAllText(path)]);
+            Assert.Equal(Path.GetFileName(path) == "ControlFlow.ava" ? 55 : 42, exitCode, error);
+        })));
+
     private static void AssertExample(string example)
     {
-        var hasTypes = Regex.IsMatch(example, @"^(abstract |sealed |readonly )*(class|struct|interface|enum) ", RegexOptions.Multiline);
+        var hasTypes = Regex.IsMatch(example, @"^(public |abstract |sealed |readonly )*(class|struct|interface|enum) ", RegexOptions.Multiline);
+
+        // Examples of whole types must show the 'using' that they need.
+        Assert.True(!hasTypes || Import(example) == example, "The example lacks a 'using'.");
         var hasMain = example.Contains(" Main()", StringComparison.Ordinal);
         var source = hasMain ? example
             : !hasTypes ? $"class Program {{ static void Use(int x) {{ }} static void Main() {{ {example} }} }}"
@@ -913,7 +924,7 @@ internal static partial class Program
     private static void AssertCompileError(string body, string expectedMessage, bool includeClass = true)
     {
         var source = includeClass ? Wrap(body) : WrapClass(body);
-        var exception = Assert.Throws<CompilationException>(() => AvaCompiler.CompileToAssembly(source));
+        var exception = Assert.Throws<CompilationException>(() => AvaCompiler.CompileToAssembly(Import(source)));
         Assert.Contains(expectedMessage, exception.Message);
     }
 
@@ -978,7 +989,7 @@ internal static partial class Program
     internal static void AssertProgramError(string types, string members, string expectedMessage)
     {
         var exception = Assert.Throws<CompilationException>(
-            () => AvaCompiler.CompileToAssembly($"{types} {WrapClass(members)}"));
+            () => AvaCompiler.CompileToAssembly(Import($"{types} {WrapClass(members)}")));
         Assert.Contains(expectedMessage, exception.Message);
     }
 
@@ -1313,7 +1324,7 @@ internal static partial class Program
             foreach (var registers in ScarceRegisters.Append(RegisterAllocator.AllRegisters))
             {
                 // Functions have no export syntax yet, so the test exports them and drops Ava's own main.
-                var assembly = AvaCompiler.CompileToAssembly(source, "host.ava", registers)
+                var assembly = AvaCompiler.CompileToAssembly(Import(source), "host.ava", registers)
                     .Replace(".globl main", $".globl {string.Join(", ", exports)}", StringComparison.Ordinal);
                 File.WriteAllText(assemblyPath, assembly);
                 var include = $"-I{Path.GetDirectoryName(CliProgram.RuntimePath)}";
@@ -1329,9 +1340,24 @@ internal static partial class Program
         }
     }
 
+    /// <summary>Imports the library's namespaces that a test's source needs, unless it does so itself.</summary>
+    internal static string Import(string source)
+    {
+        if (source.Contains("using Ava.", StringComparison.Ordinal))
+            return source;
+        var threading = Regex.IsMatch(source, @"\b(Lock|LockKind|Channel|AtomicInt|AtomicLong)\b") ? "using Ava.Threading; " : "";
+        var memory = Regex.IsMatch(source, @"\b(Arena|Memory\.\w+)\b") ? "using Ava.Memory; " : "";
+        return threading + memory + source;
+    }
+
     /// <param name="stress">Pass false for programs that allocate too much to collect every time.</param>
     internal static (int ExitCode, string Error) BuildAndRun(
         string source,
+        (string Name, string Value)[]? environment = null,
+        bool stress = true) => BuildAndRun([Import(source)], environment, stress);
+
+    internal static (int ExitCode, string Error) BuildAndRun(
+        string[] files,
         (string Name, string Value)[]? environment = null,
         bool stress = true)
     {
@@ -1339,10 +1365,11 @@ internal static partial class Program
         Directory.CreateDirectory(directory);
         try
         {
-            var sourcePath = Path.Combine(directory, "test.ava");
+            var sources = new SourceSet(files.Select((text, index) => new SourceText(Path.Combine(directory, $"test{index}.ava"), text)).ToArray());
             var executablePath = Path.Combine(directory, "test");
-            File.WriteAllText(sourcePath, source);
-            var buildResult = CliProgram.Main(["build", sourcePath, "-o", executablePath]).GetAwaiter().GetResult();
+            foreach (var file in sources.Files)
+                File.WriteAllText(file.Name, file.Text);
+            var buildResult = CliProgram.Main(["build", .. sources.Files.Select(file => file.Name), "-o", executablePath]).GetAwaiter().GetResult();
             Assert.Equal(0, buildResult, "Native build failed.");
 
             var result = Run(executablePath, [], environment);
@@ -1351,7 +1378,7 @@ internal static partial class Program
             foreach (var registers in ScarceRegisters)
             {
                 var assemblyPath = Path.Combine(directory, "scarce.s");
-                File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(source, sourcePath, registers));
+                File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(sources, registers));
                 Assert.Equal(0, BuildNative(executablePath, assemblyPath), "Scarce-register build failed.");
                 var scarce = Run(executablePath, [], environment);
                 Assert.True(scarce == result, $"With {registers.Length} registers: {scarce}; with all: {result}.");
@@ -1376,7 +1403,7 @@ internal static partial class Program
     private static int BuildNative(string executablePath, params string[] inputs) =>
         Run("cc", ["-pthread", .. inputs, CliProgram.RuntimePath, "-o", executablePath]).ExitCode;
 
-    private static (int ExitCode, string Error) Run(
+    internal static (int ExitCode, string Error) Run(
         string fileName,
         IEnumerable<string>? arguments = null,
         IEnumerable<(string Name, string Value)>? environment = null)

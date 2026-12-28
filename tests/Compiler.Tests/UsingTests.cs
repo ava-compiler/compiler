@@ -142,6 +142,6 @@ internal static partial class Program
         ("using body misses a return diagnostic", () => AssertProgramError(ResourceTypes, "static int F(Item x) { using (var a = x) { } } static int Main() => 0;", "does not return on every path")),
         ("using loop forgets null checks diagnostic", () => AssertProgramError(
             ResourceTypes + NodeType, "static void F(Node? n, Item x) { if (n == null) { return; } while (true) { var v = n.Value; using (var a = x) { n = n.Next; } } } static int Main() => 0;", "might be null")),
-        ("declaring IDisposable diagnostic", () => AssertProgramError("interface IDisposable { }", "static int Main() => 0;", "Type 'IDisposable' is already declared")),
+        ("own IDisposable diagnostic", () => AssertProgramError("interface IDisposable { void Dispose(); } class A : IDisposable { public void Dispose() { } }", "static int Main() { using var a = new A(); return 0; }", "Ava.IDisposable")),
     ];
 }

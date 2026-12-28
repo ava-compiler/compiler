@@ -2006,9 +2006,33 @@ internal static class Prelude
         return new FunctionSymbol(new TypeDefinition(syntax, []), syntax.Functions[0], [], AvaType.Unit, []);
     }
 
-    // Positions refer to the program's source, so everything here counts as being at its start.
-    public static IReadOnlyList<TypeDeclarationSyntax> Declarations { get; } =
-        Parser.Parse(Lexer.Tokenize(Source).Select(token => token with { Position = 0, Text = token.Text.Replace("__", "$", StringComparison.Ordinal) }).ToArray(), isLibrary: true).Types;
+    /// <summary>The library's main namespace, which every file imports (D189).</summary>
+    public const string Namespace = "Ava";
+
+    /// <summary>
+    /// Everything here counts as being at the start of the program, where no name of its own can be. This
+    /// also tells apart which names are the library's.
+    /// </summary>
+    public const int Position = 0;
+
+    private static readonly Dictionary<string, string> Namespaces = new(StringComparer.Ordinal)
+    {
+        ["Memory"] = "Ava.Memory",
+        ["Arena"] = "Ava.Memory",
+        ["Lock"] = "Ava.Threading",
+        ["LockKind"] = "Ava.Threading",
+        ["Channel"] = "Ava.Threading",
+        ["AtomicInt"] = "Ava.Threading",
+        ["AtomicLong"] = "Ava.Threading",
+    };
+
+    private static readonly IReadOnlyList<TypeDeclarationSyntax> Declarations =
+        Parser.Parse(Lexer.Tokenize(Source).Select(token => token with { Position = Position, Text = token.Text.Replace("__", "$", StringComparison.Ordinal) }).ToArray(), isLibrary: true).Types
+        .Select(type => type with { Namespace = Namespaces.GetValueOrDefault(type.Name, Namespace) })
+        .ToArray();
+
+    public static SourceFile File { get; } = new(
+        Namespace, Position, Namespaces.Values.Distinct().Select(name => new UsingSyntax(null, name, Position)).ToArray(), Declarations, UsesTasks: false);
 
     public static bool Declares(TypeDefinition definition) => Declarations.Contains(definition.Syntax);
 }

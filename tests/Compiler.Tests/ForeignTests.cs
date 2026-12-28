@@ -481,6 +481,7 @@ internal static partial class Program
     /// <summary>Links a program with C code. Like all programs, it also runs under stress and with few registers.</summary>
     private static (int ExitCode, string Error) BuildWithC(string source, string foreignSource)
     {
+        source = Program.Import(source);
         var directory = Path.Combine(Path.GetTempPath(), $"ava-tests-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try

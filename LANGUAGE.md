@@ -3,6 +3,7 @@
 Ava is a compiled, garbage-collected language with C#-like syntax. This document describes what the compiler accepts today. `DESIGN.md` records the decisions behind it and what is planned; [Not available yet](#not-available-yet) lists the most noticeable gaps.
 
 - [Programs](#programs)
+- [Namespaces](#namespaces)
 - [Lexical structure](#lexical-structure)
 - [Types](#types)
 - [Variables and statements](#variables-and-statements)
@@ -32,7 +33,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 
 ## Programs
 
-A program is one `.ava` file of classes, structs, interfaces, and enums, in any order. Exactly one class has a static `Main` without parameters.
+A program consists of classes, structs, interfaces, and enums in one or more `.ava` files, in any order. Exactly one class has a static `Main` without parameters.
 
 ```csharp
 class Program
@@ -50,6 +51,8 @@ dotnet run --project src/Compiler.Cli -- build Program.ava -o Program
 echo $?   # 42
 ```
 
+A program of several files is built by naming all of them, as in `build Program.ava Body.ava`. It gets the first one's name unless `-o` gives another.
+
 `Main` returns one of these:
 
 | Return type | Exit code |
@@ -60,6 +63,58 @@ echo $?   # 42
 | `Task`, `Task<int>`, or `Task<Result<(), E>>` | The same as for the result of the [task](#async-functions-and-tasks) |
 
 There is no input or output yet, so the exit code and that error message are a program's only results.
+
+## Namespaces
+
+A namespace keeps apart types that have the same name. It is declared once, before the file's types, and holds for the whole file. The folder that a file is in does not matter, and several files can have the same namespace.
+
+```csharp
+namespace Game.Physics;
+
+public class Body(int mass)
+{
+    public readonly int Mass = mass;
+}
+```
+
+`using` makes the types of another namespace available in one file, also before the file's types. A type can always be written in full too:
+
+```csharp
+using Ava.Threading;
+using Threads = Ava.Threading;
+
+class Program
+{
+    static int Main()
+    {
+        var count = new AtomicInt(40);
+        var other = new Ava.Threading.AtomicInt(1);
+        var last = new Threads.AtomicInt(1);
+        return count.Load() + other.Load() + last.Load();
+    }
+}
+```
+
+`using Name = Game.Physics.Body;` gives a type or a namespace a short name in that file. For a generic type, leave out the type arguments: `using Box = Game.Box;` allows `Box<int>`.
+
+If several types have the name that is used, the first of these is meant:
+
+1. A short name that the file declares
+2. A type in the file's own namespace, then in those around it: in `Game.Physics`, then `Game`, then without a namespace
+3. A type in a namespace that the file imports. If two of them have one, that is an error. Write one in full, or give it a short name.
+4. A type of the library that needs no `using`
+
+`using Game;` does not import `Game.Physics`. A variable, field, property, or type before a dot is chosen over a namespace of the same name.
+
+The library's own namespaces are these. A program cannot declare types in them.
+
+| Namespace | Types |
+|---|---|
+| `Ava`, which needs no `using` | `IError`, `IDisposable`, `Task`, `TaskGroup` |
+| `Ava.Threading` | `Lock`, `LockKind`, `Channel`, `AtomicInt`, `AtomicLong` |
+| `Ava.Memory` | `Memory`, `Arena` |
+
+`string`, `Slice`, `Option`, `Result`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
 
 ## Lexical structure
 
@@ -704,6 +759,8 @@ class Program
 Unsafe code can use raw pointers and memory that the garbage collector does not manage. The compiler does not check that it uses them correctly: a wrong pointer can crash the program or silently corrupt it.
 
 ```csharp
+using Ava.Memory;
+
 struct Particle
 {
     public int X;
@@ -779,6 +836,8 @@ unsafe
 In `unchecked(...)`, `+`, `-`, and `*` wrap around and casts between integers keep the low bits. It does not affect `/` and `%`, or the bodies of called functions and lambdas.
 
 ### Memory and arenas
+
+`Memory` and `Arena` need `using Ava.Memory;`.
 
 `Memory.Allocate(size)` returns a `void*` to that many zeroed bytes, and `Memory.Free(pointer)` gives them back.
 
@@ -1188,6 +1247,8 @@ There is no library for files and sockets yet, but tasks can wait for the descri
 ### Locks
 
 ```csharp
+using Ava.Threading;
+
 class Scores
 {
     int best;
@@ -1239,6 +1300,8 @@ Both can be used with the same lock. The kind of lock can be given when it is cr
 ### Channels
 
 ```csharp
+using Ava.Threading;
+
 class Program
 {
     static async Task<int> Main()
@@ -1278,6 +1341,8 @@ Each value goes to one receiver. If a task is canceled just as it receives a val
 ### Atomic numbers
 
 ```csharp
+using Ava.Threading;
+
 class Program
 {
     static async Task<int> Main()
@@ -1331,4 +1396,4 @@ Running out of stack, for example through endless recursion, also ends the progr
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)
-- Programs of more than one file, namespaces, and packages
+- Project files and packages

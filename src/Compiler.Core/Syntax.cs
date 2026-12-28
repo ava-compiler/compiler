@@ -7,6 +7,7 @@ internal sealed record KeywordTypeSyntax(AvaType Type, int Position) : TypeSynta
 
 internal sealed record VarTypeSyntax(int Position) : TypeSyntax(Position);
 
+/// <param name="Name">Contains dots if namespaces come before the type.</param>
 internal sealed record NamedTypeSyntax(string Name, IReadOnlyList<TypeSyntax> Arguments, int Position)
     : TypeSyntax(Position);
 
@@ -27,7 +28,19 @@ internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, 
 internal sealed record AttributeSyntax(string Name, IReadOnlyList<ExpressionSyntax> Arguments, int Position);
 
 /// <param name="UsesTasks">Whether it mentions a type for tasks, without which there cannot be any.</param>
-internal sealed record SourceFile(IReadOnlyList<TypeDeclarationSyntax> Types, bool UsesTasks);
+internal sealed record SourceFile(
+    string Namespace,
+    int NamespacePosition,
+    IReadOnlyList<UsingSyntax> Usings,
+    IReadOnlyList<TypeDeclarationSyntax> Types,
+    bool UsesTasks)
+{
+    /// <summary>The position of the file's first character.</summary>
+    public int Start { get; init; }
+}
+
+/// <summary><c>using Name;</c>, or <c>using ShortName = Name;</c>, where the name can also be a type's.</summary>
+internal sealed record UsingSyntax(string? ShortName, string Name, int Position);
 
 internal enum DeclarationKind
 {
@@ -49,7 +62,7 @@ internal sealed record TypeParameterSyntax(
     bool IsSendable,
     int Position);
 
-/// <summary>Who may use a member. 'internal' means public for now, because a package is one file (D81).</summary>
+/// <summary>Who may use a member. 'internal' means public for now, because a program is one package (D81).</summary>
 internal enum Access
 {
     Private,
@@ -90,6 +103,9 @@ internal sealed record TypeDeclarationSyntax(
     bool IsSynchronized,
     int Position)
 {
+    /// <summary>The namespace of its file, or empty.</summary>
+    public string Namespace { get; init; } = "";
+
     /// <summary>What an enum consists of. Null for other types.</summary>
     public EnumSyntax? Enum { get; init; }
 
@@ -192,6 +208,7 @@ internal sealed record ComparePatternSyntax(BinaryOperator Operator, bool IsNega
     : PatternSyntax(Position);
 
 /// <summary>A member of an enum: <c>Color.Red</c>.</summary>
+/// <param name="Type">The part before the last dot. If it is not a type, the whole is one, with its namespace.</param>
 internal sealed record EnumPatternSyntax(TypeSyntax Type, string Name, int Position) : PatternSyntax(Position);
 
 /// <summary>
@@ -388,3 +405,14 @@ internal sealed record CallExpression(
     IReadOnlyList<TypeSyntax> TypeArguments,
     IReadOnlyList<ExpressionSyntax> Arguments,
     int Position) : ExpressionSyntax(Position);
+
+internal static class QualifiedNames
+{
+    /// <summary>The whole of an expression that consists of names with dots between them, or null.</summary>
+    public static NameExpression? FindQualifiedName(this ExpressionSyntax syntax) => syntax switch
+    {
+        NameExpression name => name,
+        MemberExpression member when member.Target.FindQualifiedName() is { } target => target with { Name = $"{target.Name}.{member.Name}" },
+        _ => null,
+    };
+}

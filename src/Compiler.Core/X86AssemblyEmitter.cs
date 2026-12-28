@@ -17,13 +17,13 @@ internal sealed class X86AssemblyEmitter
     private readonly StringBuilder output;
     private readonly MachineFunction function;
     private readonly RegisterAllocation allocation;
-    private readonly DebugSource debugSource;
+    private readonly SourceSet sources;
     private readonly string symbol;
     private readonly GcMetadata metadata;
     private readonly IReadOnlyDictionary<MachineInstruction, IReadOnlyList<int>> safepointReferences;
     private readonly Dictionary<(PanicKind Kind, int SourceOffset), string> panicLabels = new();
     private readonly List<SlowPath> slowPaths = new();
-    private (int Line, int Column)? lastLocation;
+    private (int File, int Line, int Column)? lastLocation;
 
     /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
     private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int SourceOffset);
@@ -32,7 +32,7 @@ internal sealed class X86AssemblyEmitter
         StringBuilder output,
         MachineFunction function,
         RegisterAllocation allocation,
-        DebugSource debugSource,
+        SourceSet sources,
         GcMetadata metadata)
     {
         this.metadata = metadata;
@@ -40,22 +40,21 @@ internal sealed class X86AssemblyEmitter
         this.output = output;
         this.function = function;
         this.allocation = allocation;
-        this.debugSource = debugSource;
+        this.sources = sources;
         symbol = function.Symbol;
     }
 
     public static string Emit(
         MirProgram program,
-        string source,
-        string sourceName,
+        SourceSet sources,
         IReadOnlyList<PhysicalRegister> registers)
     {
-        var debugSource = new DebugSource(sourceName, source);
         var metadata = new GcMetadata();
         var output = new StringBuilder();
         output.AppendLine(".intel_syntax noprefix");
         output.AppendLine(".text");
-        output.AppendLine($".file 1 \"{debugSource.EscapedName()}\"");
+        foreach (var (index, file) in sources.Files.Index())
+            output.AppendLine($".file {index + 1} \"{SourceSet.Escape(file.Name)}\"");
         output.AppendLine();
         output.AppendLine(".globl main");
         output.AppendLine(".type main, @function");
@@ -83,7 +82,7 @@ internal sealed class X86AssemblyEmitter
         {
             var function = InstructionSelector.Select(mirFunction);
             var allocation = RegisterAllocator.Allocate(function, registers);
-            new X86AssemblyEmitter(output, function, allocation, debugSource, metadata).EmitFunction();
+            new X86AssemblyEmitter(output, function, allocation, sources, metadata).EmitFunction();
         }
 
         foreach (var thunk in program.Thunks)
@@ -548,10 +547,10 @@ internal sealed class X86AssemblyEmitter
 
     private void EmitLocation(int sourceOffset)
     {
-        var location = debugSource.GetLineAndColumn(sourceOffset);
+        var location = sources.Locate(sourceOffset);
         if (location == lastLocation)
             return;
-        Line($".loc 1 {location.Line} {location.Column}");
+        Line($".loc {location.File + 1} {location.Line} {location.Column}");
         lastLocation = location;
     }
 

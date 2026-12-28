@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="../../LANGUAGE.md" Link="LANGUAGE.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../examples/*.ava" LinkBase="examples" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
