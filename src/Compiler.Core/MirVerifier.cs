@@ -43,6 +43,8 @@ internal static class MirVerifier
                 return $"block {block.Id} lists the predecessors {string.Join(' ', block.Predecessors)} instead of {string.Join(' ', predecessors[block.Id])}";
             if (context.Pauses.Contains(block.Id) && (block.Predecessors.Count != 1 || block.Terminator is not MirGoto))
                 return $"block {block.Id}, a pause, changed its shape";
+            if (context.Pauses.Contains(block.Id) && (byId[block.Predecessors[0]].Terminator is not MirBranch branch || branch.TrueTarget != block.Id || branch.FalseTarget == block.Id))
+                return $"block {block.Id}, a pause, is not reached by the true side of a branch";
             foreach (var phi in block.Phis)
             {
                 if (!predecessors[block.Id].SetEquals(phi.Sources.Keys))

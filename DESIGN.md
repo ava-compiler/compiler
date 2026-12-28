@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (260 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (261 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -284,6 +284,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D258 | Environment | **`Environment.Get(name)`** returns an `Option`. Variables cannot be changed, because C code in other threads may be reading them. | 2026-12-28 |
 | D259 | Order of step 12 | Arguments, time, and directories; `ava bench`; constant folding, copy propagation, and removing code without effect; inlining; fewer checks of bounds and overflow; better instruction selection and register allocation. **An optimization stays only if benchmarks show that it helps.** | 2026-12-28 |
 | D260 | `ava bench` | Measures functions with **`[Bench]`**, usually in the folder `benchmarks`. Each runs in **processes of its own until the time is steady**. Shows the time, how much it varies, and the memory for each call. **`--save`** keeps the measured program, and later runs measure both in turns and show the difference, because the times of one program differ by up to 20% from hour to hour. | 2026-12-28 |
+| D261 | Order of the optimizations | Refines D259: (1) constant folding and propagation, copy propagation, dead code; (2) **inlining and devirtualization**; (3) common subexpressions, loop-invariant code, bounds checks, induction variables, dead stores; (4) strength reduction, peephole, instruction selection, register allocation; (5) escape analysis; (6) tail calls, unrolling, scheduling, vectorization. The last group is tried last: tail calls hide callers from the trace of a panic, and overflow checks prevent most vectorization. **Each stays only if benchmarks show that it helps.** | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -508,7 +509,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D260 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D261 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -521,7 +522,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D260 | See Section 3 | Accepted 2026-12-28 |
+| D1–D261 | See Section 3 | Accepted 2026-12-28 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |
