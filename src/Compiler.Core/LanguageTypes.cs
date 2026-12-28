@@ -14,6 +14,7 @@ internal static class LanguageTypes
     public const string Scheduler = "Scheduler";
     public const string Text = "Text";
     public const string Arguments = "Arguments";
+    public const string Benchmark = "Benchmark";
 
     /// <summary>The field of the scheduler that holds the only one there is.</summary>
     public const string SchedulerInstance = "instance";
@@ -21,7 +22,7 @@ internal static class LanguageTypes
     /// <summary>The function of a task that returns what its function returned.</summary>
     public const string TaskResult = "Result";
 
-    public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler, Text, Arguments];
+    public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler, Text, Arguments, Benchmark];
 
     public static void Check(TypeMembers type)
     {
@@ -52,6 +53,10 @@ internal static class LanguageTypes
             case Text:
                 Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
                 RequireFunctions("Concat", "Slice", "SliceFrom", "Next", "FromChar", "FromBool", "FromLong", "FromULong", "FromFloat", "FromDouble");
+                break;
+            case Benchmark:
+                Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
+                Require(type.Functions.GetValueOrDefault("NextBatch") is { Syntax.IsStatic: true, ParameterTypes.Count: 0 } next && next.ReturnType == AvaType.Long, "a class with a function 'static long NextBatch()'");
                 break;
             case Arguments:
                 Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");

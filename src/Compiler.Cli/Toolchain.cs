@@ -55,7 +55,8 @@ internal static class Toolchain
     /// <summary>Runs a program without input, and returns what it printed.</summary>
     /// <param name="timeout">How long the program may run. After that, it is stopped and the exit code is null.</param>
     public static async Task<(int? ExitCode, string Output, string Error)> Capture(
-        string fileName, IEnumerable<string> arguments, (string Name, string Value)[]? environment = null, TimeSpan? timeout = null)
+        string fileName, IEnumerable<string> arguments, (string Name, string Value)[]? environment = null, TimeSpan? timeout = null,
+        bool onFastCores = false)
     {
         var startInfo = new ProcessStartInfo(fileName, arguments)
         {
@@ -66,7 +67,9 @@ internal static class Toolchain
         };
         foreach (var (name, value) in environment ?? [])
             startInfo.Environment[name] = value;
-        var process = Children.Start(startInfo);
+        Process process;
+        using (onFastCores ? new FastCores() : null)
+            process = Children.Start(startInfo);
         try
         {
             process.StandardInput.Close();

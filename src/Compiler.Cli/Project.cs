@@ -125,6 +125,10 @@ public sealed class Project
     /// <summary>Everything that the commands create is in here.</summary>
     public string BuildDirectory => Path.Combine(Directory, "build");
     public string ProgramPath => Path.Combine(BuildDirectory, ShortName);
+    public string BenchmarkPath => Path.Combine(BuildDirectory, $"{ShortName}.benchmarks");
+
+    /// <summary>The program that 'ava bench --save' keeps. The names of its benchmarks are beside it.</summary>
+    public string SavedBenchmarkPath => BenchmarkPath + ".saved";
     public string TestPath => Path.Combine(BuildDirectory, $"{ShortName}.tests");
 
     /// <summary>Finds the project that the current folder belongs to.</summary>
@@ -169,7 +173,7 @@ public sealed class Project
     }
 
     /// <summary>
-    /// The sources in 'src' or 'tests', in an order that does not depend on the file system. Hidden files are
+    /// The sources in 'src', 'tests', or 'benchmarks', in an order that does not depend on the file system. Hidden files are
     /// often leftovers of editors, and links to folders could lead back to where they are.
     /// </summary>
     public IReadOnlyList<string> FindSources(string folder)

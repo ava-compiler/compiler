@@ -6,8 +6,10 @@ internal enum CompilationMode
     Program,
     Library,
     Tests,
+    Benchmarks,
 }
 
+/// <summary>A program for tests or for benchmarks.</summary>
 /// <param name="Assembly">A program that runs the test whose number is in the environment variable AVA_TEST.</param>
 /// <param name="Names">The full names of the tests. Their numbers are their places here.</param>
 public sealed record TestProgram(string Assembly, IReadOnlyList<string> Names);
@@ -38,9 +40,14 @@ public static class AvaCompiler
     public static void Check(SourceSet sources) => Instantiator.Check(Bind(sources, CompilationMode.Library));
 
     /// <summary>Compiles the functions with [Test], or returns null if there are none. Main is not used.</summary>
-    public static TestProgram? CompileTests(SourceSet sources)
+    public static TestProgram? CompileTests(SourceSet sources) => CompileMarked(sources, CompilationMode.Tests);
+
+    /// <summary>The same for the functions with [Bench].</summary>
+    public static TestProgram? CompileBenchmarks(SourceSet sources) => CompileMarked(sources, CompilationMode.Benchmarks);
+
+    private static TestProgram? CompileMarked(SourceSet sources, CompilationMode mode)
     {
-        var program = Bind(sources, CompilationMode.Tests);
+        var program = Bind(sources, mode);
         if (program.EntryPoint is not null)
             return new TestProgram(Emit(program, sources, RegisterAllocator.AllRegisters), program.Tests);
         Instantiator.Check(program);

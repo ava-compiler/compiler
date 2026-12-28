@@ -14,6 +14,7 @@ internal sealed class AttributeValues
         ["Blocking"] = new(["function"], "[Blocking], without arguments", arguments => arguments.Count == 0),
         ["Direct"] = new(["function"], "[Direct], without arguments", arguments => arguments.Count == 0),
         ["Test"] = new(["function"], "[Test], without arguments", arguments => arguments.Count == 0),
+        ["Bench"] = new(["function"], "[Bench], without arguments", arguments => arguments.Count == 0),
         ["Pack"] = new(["struct"], "[Pack(n)], where n is 1, 2, 4, or 8",
             arguments => arguments is [LiteralExpression { Type: ScalarType.Int, Value: 1 or 2 or 4 or 8 }]),
         ["Offset"] = new(["field"], $"[Offset(n)], where n is from 0 to {MaximumOffset}",

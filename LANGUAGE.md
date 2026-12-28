@@ -135,6 +135,7 @@ Any other field is an error.
 | `ava build` | Builds the program as `build/<name>`. A library is only checked for errors. | `-o <output>`, and those for linking |
 | `ava run` | Builds the program and runs it. The exit code is the program's. | Those for linking |
 | `ava test [<text>]` | Runs the [tests](#tests), or those with this text in their names | `--timeout <seconds>` |
+| `ava bench [<text>]` | Measures the [benchmarks](#benchmarks), or those with this text in their names | `--save`, `--timeout <seconds>` |
 | `ava add <address> [<version>]` | Adds a [package](#packages), or changes its version | |
 | `ava remove <address>` | Removes a package | |
 | `ava restore` | Downloads the project's packages if they are missing, and lists them | `--update` to choose the newest versions |
@@ -142,7 +143,7 @@ Any other field is an error.
 | `ava version` | Prints the version of Ava | |
 
 - The commands also work in the folders inside a project.
-- The options for linking are `-l <library>`, `-L <directory>`, and the names of `.o` and `.a` files. They add to `link`. `ava test` only uses `link`.
+- The options for linking are `-l <library>`, `-L <directory>`, and the names of `.o` and `.a` files. They add to `link`. `ava test` and `ava bench` only use `link`.
 - `ava build` and `ava run` take [single files](#programs) instead of a project if any are named. `ava.jsonc` is then not used.
 - `ava run` passes on to the program what comes after `--`, as in `ava run -- notes.txt`.
 - A command that fails exits with 1, or with 2 if its arguments are wrong.
@@ -213,6 +214,46 @@ Each test runs in a process of its own, so a panic ends only that test, and test
 |---|---|
 | `Assert.Equal(expected, actual)` | `expected != actual`. Both have the same type, which must have [`==`](#equality-and-hashing). The values are not shown. |
 | `Assert.True(value)` | `value` is `false` |
+
+## Benchmarks
+
+A benchmark is a static function with `[Bench]`. `ava bench` measures how long all benchmarks of a [project](#projects) take:
+
+```csharp
+class Sums
+{
+    [Bench]
+    static long AddNumbers()
+    {
+        var sum = 0L;
+        for (var i = 0; i < 1000; i++)
+        {
+            sum += i;
+        }
+        return sum;
+    }
+
+    [Bench]
+    static int[] FillArray() => new int[1000](7);
+}
+```
+
+Benchmarks usually are in the folder `benchmarks`, which only this command uses. They can also be in `src`. The output looks like this:
+
+```
+Benchmark          Time  Varies  Memory  Compared to saved
+Sums.AddNumbers  703 ns   ±1.2%     0 B  -12.4% time
+Sums.FillArray   412 ns   ±0.8%  4.02 KB  about the same
+```
+
+- **Time** is for one call. The function is called again and again, in seven processes, and the median counts. Very short functions seem about a nanosecond slower than they are, because of the loop around them.
+- **Varies** says how far the processes were apart. The fastest and the slowest one are left out here, because something else may have used the computer.
+- **Memory** is what one call allocates on the heap.
+- **`--save`** keeps the measured program in `build`. Later runs measure that program again, in turns with the new one, and show the difference. Times from another hour would not do, because processors change their speed all the time. A difference only counts if it is at least 1% and the same program was faster in all seven rounds. `ava clean` deletes the saved program.
+
+If the processor has fast and slow cores, only the fast ones are used. To find small differences in code that uses a single thread, keep it on one core, which makes the times much steadier: `taskset -c 1 ava bench`.
+
+A benchmark has no parameters or type parameters and is not `extern` or `unsafe`. It can return anything. Return what it calculates, so that the compiler can never leave the calculation out as useless. If it returns a `Task`, the time includes waiting for that. If it panics, is canceled, or returns `Err`, that is shown instead of a time. The error type must then implement `IError`.
 
 ## Packages
 
@@ -1545,7 +1586,7 @@ class Program
 - `[Offset(n)]` sets how many bytes from the start of the struct a field is. Either all fields have it or none. The offset must suit the alignment of the field's type, which `[Pack(n)]` can lower. If fields share bytes, those whose type has no zero value need an initializer.
 - Fields may share bytes, like those of a C union. Such fields can only be used in an `unsafe` block, and a struct with any has no `==`. A variable of such a struct must be assigned as a whole, for example with `new Number()`, before its shared fields.
 
-`[Import]`, `[Blocking]`, `[Pack]`, `[Offset]`, [`[Test]`](#tests), and two for [library packages](#library-packages), `[Language]` and `[Direct]`, are the only attributes. Programs cannot declare their own.
+`[Import]`, `[Blocking]`, `[Pack]`, `[Offset]`, [`[Test]`](#tests), [`[Bench]`](#benchmarks), and two for [library packages](#library-packages), `[Language]` and `[Direct]`, are the only attributes. Programs cannot declare their own.
 
 ## Sendable and readonly types
 
@@ -2261,6 +2302,7 @@ Some syntax needs a type from the library. An attribute tells the compiler which
 | `[Language("Task")]` | A sealed class with one type parameter | `async` and `await` |
 | `[Language("Scheduler")]` | A class | Running tasks |
 | `[Language("Text")]` | A class | Joining and slicing strings, `foreach` over them, and `ToString()` |
+| `[Language("Benchmark")]` | A class with `static long NextBatch()` | `ava bench` |
 | `[Language("Arguments")]` | A class with `static string[] Create()` | `Main` with a parameter |
 
 A program can have only one type for each of these, and the compiler checks that it has what is needed. The best examples of what `Task`, `Scheduler`, and `Text` must have are those in `library/tasks` and `library/core`.

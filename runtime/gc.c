@@ -709,6 +709,14 @@ static void leave_runtime(void) {
     pthread_mutex_unlock(&lock);
 }
 
+/* What was allocated since the start, except for what this thread has reserved but not used yet. */
+int64_t ava_allocated_bytes(void) {
+    pthread_mutex_lock(&lock);
+    size_t allocated = statistics.allocated;
+    pthread_mutex_unlock(&lock);
+    return (int64_t)allocated - (ava_thread.limit - ava_thread.next);
+}
+
 /* A collection cannot start before this is done, because the thread is still running. */
 static void clear_allocated(void) {
     if (ava_thread.dirty_size != 0)

@@ -1,0 +1,7 @@
+{
+  // What 'ava bench' measures to see whether a change of the compiler or the library helps.
+  "name": "suite",
+  "version": "0.1.0",
+  "kind": "library",
+  "ava": "^0.1"
+}

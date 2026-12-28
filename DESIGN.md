@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (259 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (260 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -225,7 +225,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D199 | Project file | **`ava.jsonc`** has `name`, `version`, `kind`, `ava` (compiler versions), `link`, `dependencies`, and **`replace`**, which only the program being built can use and which applies to all its packages. `ava/core`, `ava/tasks`, and `ava/std` are available without being listed. Single files still build without a project. | 2026-12-28 |
 | D200 | Compiling packages | They are distributed **as source and compiled together with the whole program**. | 2026-12-28 |
 | D201 | Order of step 11 | Files and namespaces; unions, indexers, and extensions; the library moved out of the compiler; projects, commands, and tests; packages from Git; **the missing basics** (`for`, `foreach`, `+=`, `char`, strings, floating point, bitwise operators); then the new library. All of it is built. | 2026-12-28 |
-| D202 | Tool details | Commands: `new`, `build`, `run`, `test`, `bench`, `add`, `remove`, `restore`, `clean`. Sources are in `src`, and `tests` is only for `ava test`. Packages are kept in `~/.ava/packages`. The newest version that fits is chosen and kept by `ava.lock` until `ava restore --update`. Installing runs no code, and `ava add` names packages with `unsafe` code. `bench` is not built yet. | 2026-12-28 |
+| D202 | Tool details | Commands: `new`, `build`, `run`, `test`, `bench`, `add`, `remove`, `restore`, `clean`. Sources are in `src`, and `tests` is only for `ava test`. Packages are kept in `~/.ava/packages`. The newest version that fits is chosen and kept by `ava.lock` until `ava restore --update`. Installing runs no code, and `ava add` names packages with `unsafe` code. | 2026-12-28 |
 | D203 | Tests | **`[Test] static void Adds()`**, also `async Task`. A test fails if it panics or returns `Err`. `Ava.Testing` has `Assert.Equal` and `Assert.True`. | 2026-12-28 |
 | D204 | Equal names | Two packages can use the same namespace. Using a name that both declare is an **error** until one gets a short name. A repository can hold several projects; a workspace file comes later. The workspace file is not built yet. | 2026-12-28 |
 | D205 | Name lookup | A name means, in this order: a short name of the file, a type in its own namespace and those around it, a type in an imported namespace, and a type in `Ava`. Two imports with the same name are an error **only where the name is used**. | 2026-12-28 |
@@ -283,6 +283,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D257 | Directories | **`Directory`** with `List`, sorted by name, `Create`, `Delete` for empty ones, `DeleteAll`, and `Exists`, also in async forms. `File.Move` and `File.Copy` never replace anything. **`Path`** works only with the text. | 2026-12-28 |
 | D258 | Environment | **`Environment.Get(name)`** returns an `Option`. Variables cannot be changed, because C code in other threads may be reading them. | 2026-12-28 |
 | D259 | Order of step 12 | Arguments, time, and directories; `ava bench`; constant folding, copy propagation, and removing code without effect; inlining; fewer checks of bounds and overflow; better instruction selection and register allocation. **An optimization stays only if benchmarks show that it helps.** | 2026-12-28 |
+| D260 | `ava bench` | Measures functions with **`[Bench]`**, usually in the folder `benchmarks`. Each runs in **processes of its own until the time is steady**. Shows the time, how much it varies, and the memory for each call. **`--save`** keeps the measured program, and later runs measure both in turns and show the difference, because the times of one program differ by up to 20% from hour to hour. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -507,7 +508,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D259 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D260 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -520,7 +521,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D259 | See Section 3 | Accepted 2026-12-27 |
+| D1–D260 | See Section 3 | Accepted 2026-12-28 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

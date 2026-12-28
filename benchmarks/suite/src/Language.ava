@@ -1,0 +1,158 @@
+namespace Suite;
+
+using Ava.Testing;
+
+struct Vector
+{
+    public double X;
+    public double Y;
+
+    public Vector(double x, double y)
+    {
+        X = x;
+        Y = y;
+    }
+
+    public Vector Plus(Vector other) => new Vector(X + other.X, Y + other.Y);
+}
+
+abstract class Shape
+{
+    public abstract int Area();
+}
+
+sealed class Square(int side) : Shape
+{
+    readonly int side = side;
+    public override int Area() => side * side;
+}
+
+sealed class Rectangle(int width, int height) : Shape
+{
+    readonly int width = width;
+    readonly int height = height;
+    public override int Area() => width * height;
+}
+
+class Language
+{
+    static readonly Data Shared = new Data();
+
+    // The time that every benchmark contains.
+    [Bench]
+    static void Nothing() { }
+
+    [Bench]
+    static int CountPrimes()
+    {
+        var count = 0;
+        for (var n = 2; n < 2000; n++)
+        {
+            var isPrime = true;
+            for (var d = 2; d * d <= n; d++)
+            {
+                if (n % d == 0)
+                {
+                    isPrime = false;
+                    break;
+                }
+            }
+            if (isPrime)
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    [Bench]
+    static long SumArray()
+    {
+        var numbers = Shared.Numbers();
+        var sum = 0L;
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            sum += numbers[i];
+        }
+        return sum;
+    }
+
+    [Bench]
+    static double MultiplyMatrices()
+    {
+        var size = 40;
+        var a = Shared.Matrix();
+        var c = new double[size * size];
+        for (var i = 0; i < size; i++)
+        {
+            for (var j = 0; j < size; j++)
+            {
+                var sum = 0.0;
+                for (var k = 0; k < size; k++)
+                {
+                    sum += a[i * size + k] * a[k * size + j];
+                }
+                c[i * size + j] = sum;
+            }
+        }
+        return c[size];
+    }
+
+    [Bench]
+    static int Fibonacci() => Next(20);
+
+    static int Next(int n)
+    {
+        if (n < 2)
+        {
+            return n;
+        }
+        return Next(n - 1) + Next(n - 2);
+    }
+
+    [Bench]
+    static double AddVectors()
+    {
+        var sum = new Vector(0, 0);
+        var step = new Vector(1, 2);
+        for (var i = 0; i < 1000; i++)
+        {
+            sum = sum.Plus(step);
+        }
+        return sum.X + sum.Y;
+    }
+
+    [Bench]
+    static int VirtualCalls()
+    {
+        var sum = 0;
+        foreach (var shape in Shared.Shapes())
+        {
+            sum += shape.Area();
+        }
+        return sum;
+    }
+
+    [Bench]
+    static int Closures()
+    {
+        var sum = 0;
+        (int) -> int add = x => x + sum;
+        for (var i = 0; i < 1000; i++)
+        {
+            sum = add(i) % 1000;
+        }
+        return sum;
+    }
+
+    [Bench]
+    static long HashBytes()
+    {
+        var hash = 1469598103u;
+        foreach (var b in Shared.Bytes())
+        {
+            unsafe { hash = unchecked((hash ^ b) * 16777619u); }
+        }
+        return hash;
+    }
+}

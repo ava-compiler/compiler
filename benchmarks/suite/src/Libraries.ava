@@ -1,0 +1,99 @@
+namespace Suite;
+
+using Ava.Collections;
+using Ava.Testing;
+using Ava.Text;
+
+sealed class Tree(Tree? left, Tree? right)
+{
+    readonly Tree? left = left;
+    readonly Tree? right = right;
+
+    public static Tree Create(int depth)
+    {
+        if (depth == 0)
+        {
+            return new Tree(null, null);
+        }
+        return new Tree(Create(depth - 1), Create(depth - 1));
+    }
+
+    public int Count()
+    {
+        if (left is Tree a && right is Tree b)
+        {
+            return 1 + a.Count() + b.Count();
+        }
+        return 1;
+    }
+}
+
+class Libraries
+{
+    [Bench]
+    static int FillList()
+    {
+        var list = new List<int>();
+        for (var i = 0; i < 1000; i++)
+        {
+            list.Add(i);
+        }
+        return list.Count;
+    }
+
+    [Bench]
+    static int SortList()
+    {
+        var list = new List<int>();
+        for (var i = 0; i < 1000; i++)
+        {
+            list.Add(i * 7919 % 1000);
+        }
+        list.Sort((a, b) => a < b);
+        return list[500];
+    }
+
+    [Bench]
+    static int CountWords()
+    {
+        var counts = new Dictionary<string, int>();
+        for (var i = 0; i < 1000; i++)
+        {
+            var word = "word" + i % 50;
+            counts[word] = counts.Get(word) switch { Some(var n) => n + 1, None => 1 };
+        }
+        return counts.Count;
+    }
+
+    [Bench]
+    static int BuildText()
+    {
+        var builder = new TextBuilder();
+        for (var i = 0; i < 1000; i++)
+        {
+            builder.Append(i.ToString());
+            builder.Append(",");
+        }
+        return builder.ToString().Split(',').Length;
+    }
+
+    [Bench]
+    static int CreateTree() => Tree.Create(12).Count();
+
+    [Bench]
+    static async Task<int> AwaitTasks()
+    {
+        var sum = 0;
+        for (var i = 0; i < 100; i++)
+        {
+            sum += await Echo(i);
+        }
+        return sum;
+    }
+
+    static async Task<int> Echo(int x)
+    {
+        await Task.Delay(0);
+        return x;
+    }
+}

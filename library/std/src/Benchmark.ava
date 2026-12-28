@@ -1,0 +1,128 @@
+namespace Ava.Testing;
+
+using Ava.IO;
+
+// Decides how often 'ava bench' repeats a function, and measures how long that takes.
+//
+// The program calls the function as many times as this says, and then asks again. Such a batch is long enough for
+// the clock. The result goes into the file that the environment variable AVA_BENCHMARK names.
+[Language("Benchmark")]
+internal unsafe sealed class Benchmark : ISendable
+{
+    static readonly Benchmark instance = new Benchmark();
+
+    // How long each measured batch took, the shortest first. Nothing here allocates while it measures.
+    readonly long[] times = new long[1000];
+    int count;
+    long size;
+    long start;
+    long firstStart;
+    long bytesBefore;
+    long bytes;
+    bool isMeasuring;
+
+    [Import("ava_clock"), Direct]
+    static extern long Clock();
+
+    [Import("ava_allocated_bytes"), Direct]
+    static extern long AllocatedBytes();
+
+    // How many times to call the function now, or 0 at the end.
+    static long NextBatch() => instance.Next();
+
+    long Next()
+    {
+        var now = Clock();
+        var time = now - start;
+        var added = AllocatedBytes() - bytesBefore;
+        if (size == 0)
+        {
+            size = 1;
+            return Begin();
+        }
+        if (!isMeasuring)
+        {
+            if (time < 2000000 && size < 1000000000000L)
+            {
+                size *= Factor(time);
+                return Begin();
+            }
+            isMeasuring = true;
+            firstStart = now;
+            if (time < 100000000)
+            {
+                // The first batches are often slower. For slow functions, it would take too long not to count them.
+                return Begin();
+            }
+        }
+        Add(time);
+        bytes += added;
+        if (count < times.Length && !IsSteady() && (count < 2 || now - firstStart < 200000000))
+        {
+            return Begin();
+        }
+        Report();
+        return 0;
+    }
+
+    long Begin()
+    {
+        bytesBefore = AllocatedBytes();
+        start = Clock();
+        return size;
+    }
+
+    // Aims a little above the shortest time for a batch, but does not trust very short times.
+    static long Factor(long time)
+    {
+        if (time < 24000)
+        {
+            return 100;
+        }
+        var factor = 2400000 / time;
+        if (factor < 2)
+        {
+            return 2;
+        }
+        return factor;
+    }
+
+    void Add(long time)
+    {
+        var index = count;
+        while (index > 0 && times[index - 1] > time)
+        {
+            times[index] = times[index - 1];
+            index--;
+        }
+        times[index] = time;
+        count++;
+    }
+
+    // Whether the true median is very likely within half a percent of the one measured.
+    bool IsSteady()
+    {
+        if (count < 50)
+        {
+            return false;
+        }
+        var distance = 1;
+        while (distance * distance < count)
+        {
+            distance++;
+        }
+        var middle = count / 2;
+        return (times[middle + distance] - times[middle - distance]) * 100 < times[middle];
+    }
+
+    // The calls in each batch, the number of batches, the bytes that all of them allocated, and the median time of a batch.
+    void Report()
+    {
+        var text = size + " " + count + " " + bytes + " " + times[count / 2];
+        var path = Environment.Get("AVA_BENCHMARK") switch { Some(var name) => name, None => "/dev/stdout" };
+        if (File.WriteText(path, text) is Err(var error))
+        {
+            Console.WriteError(error.Message());
+        }
+    }
+}

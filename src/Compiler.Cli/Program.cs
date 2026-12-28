@@ -14,6 +14,7 @@ public static class Program
         ava build [<file.ava>...]        Build the project, or a program from single files
         ava run [<file.ava>...]          Build and run it. Arguments for it come after '--'
         ava test [<text>]                Run the project's tests, or those with this text in their names
+        ava bench [<text>]               Measure the project's benchmarks, or those with this text in their names
         ava add <address> [<version>]    Use a package, or change its version
         ava remove <address>             Stop using a package
         ava restore [--update]           Download the project's packages, or choose the newest versions
@@ -22,7 +23,8 @@ public static class Program
 
         Options of 'build':              -o <output>
         Options of 'build' and 'run':    <file.o> <file.a> -l <library> -L <directory>
-        Options of 'test':               --timeout <seconds>
+        Options of 'test' and 'bench':   --timeout <seconds>
+        Options of 'bench':              --save, to compare later runs with this one
         """;
 
     /// <summary>The C runtime to link into every program, compiled when this project is built.</summary>
@@ -51,6 +53,8 @@ public static class Program
                 }
                 case ["test", .. var rest]:
                     return await Test(rest);
+                case ["bench", .. var rest]:
+                    return await Bench(rest);
                 case ["add", var address] when !address.StartsWith('-'):
                     await Packages.Add(Project.Find(), address, null);
                     return 0;
@@ -193,6 +197,41 @@ public static class Program
 
     private static async Task<int> Test(string[] args)
     {
+        var (filter, timeout) = ParseFilter(args);
+        var project = Project.Find();
+        var sources = RequireSources(project).Concat(project.FindSources("tests"));
+        var packages = await Packages.Load(project);
+        var tests = Toolchain.Compile(sources, AvaCompiler.CompileTests, packages.CreateProgram(), packages.Library);
+        if (tests is null)
+        {
+            Console.WriteLine("There are no tests. A test is a static function with [Test].");
+            return 0;
+        }
+        Directory.CreateDirectory(project.BuildDirectory);
+        await Toolchain.Link(tests.Assembly, packages.LinkInputs, project.TestPath);
+        return await TestRunner.Run(project.TestPath, tests.Names, filter, timeout) ? 0 : 1;
+    }
+
+    private static async Task<int> Bench(string[] args)
+    {
+        var (filter, timeout) = ParseFilter([.. args.Where(argument => argument != "--save")]);
+        var project = Project.Find();
+        var sources = RequireSources(project).Concat(project.FindSources("benchmarks"));
+        var packages = await Packages.Load(project);
+        var benchmarks = Toolchain.Compile(sources, AvaCompiler.CompileBenchmarks, packages.CreateProgram(), packages.Library);
+        if (benchmarks is null)
+        {
+            Console.WriteLine("There are no benchmarks. A benchmark is a static function with [Bench].");
+            return 0;
+        }
+        Directory.CreateDirectory(project.BuildDirectory);
+        await Toolchain.Link(benchmarks.Assembly, packages.LinkInputs, project.BenchmarkPath);
+        return await BenchmarkRunner.Run(project.BenchmarkPath, benchmarks.Names, filter, timeout, project.SavedBenchmarkPath, args.Contains("--save")) ? 0 : 1;
+    }
+
+    /// <summary>The arguments that 'test' and 'bench' share.</summary>
+    private static (string? Filter, TimeSpan Timeout) ParseFilter(string[] args)
+    {
         string? filter = null;
         var timeout = TestRunner.DefaultTimeout;
         for (var index = 0; index < args.Length; index++)
@@ -212,18 +251,7 @@ public static class Program
                 throw UsageError($"unexpected argument '{args[index]}'");
             }
         }
-        var project = Project.Find();
-        var sources = RequireSources(project).Concat(project.FindSources("tests"));
-        var packages = await Packages.Load(project);
-        var tests = Toolchain.Compile(sources, AvaCompiler.CompileTests, packages.CreateProgram(), packages.Library);
-        if (tests is null)
-        {
-            Console.WriteLine("There are no tests. A test is a static function with [Test].");
-            return 0;
-        }
-        Directory.CreateDirectory(project.BuildDirectory);
-        await Toolchain.Link(tests.Assembly, packages.LinkInputs, project.TestPath);
-        return await TestRunner.Run(project.TestPath, tests.Names, filter, timeout) ? 0 : 1;
+        return (filter, timeout);
     }
 
     private static IReadOnlyList<string> RequireSources(Project project) =>
@@ -236,6 +264,9 @@ public static class Program
             return;
         File.Delete(project.ProgramPath);
         File.Delete(project.TestPath);
+        File.Delete(project.BenchmarkPath);
+        File.Delete(project.SavedBenchmarkPath);
+        File.Delete(project.SavedBenchmarkPath + ".names");
         if (!Directory.EnumerateFileSystemEntries(project.BuildDirectory).Any())
             Directory.Delete(project.BuildDirectory);
     }

@@ -453,6 +453,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
                 IsBlocking = values.Has("Blocking"),
                 IsDirect = values.Has("Direct"),
                 IsTest = values.Has("Test"),
+                IsBenchmark = values.Has("Bench"),
             });
             return;
         }

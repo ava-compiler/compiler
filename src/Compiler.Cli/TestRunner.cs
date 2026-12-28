@@ -22,7 +22,7 @@ internal static class TestRunner
             await places.WaitAsync();
             try
             {
-                return await RunTest(program, test.Index, timeout);
+                return await RunOne(program, test.Index, timeout, []);
             }
             finally
             {
@@ -44,11 +44,13 @@ internal static class TestRunner
         return failures == 0;
     }
 
-    private static async Task<(string? Problem, TimeSpan Time)> RunTest(string program, int index, TimeSpan timeout)
+    /// <summary>Runs one test or benchmark. The problem is null if there was none.</summary>
+    internal static async Task<(string? Problem, TimeSpan Time)> RunOne(string program, int index, TimeSpan timeout, (string Name, string Value)[] environment,
+        bool onFastCores = false)
     {
         var watch = Stopwatch.StartNew();
         var (exitCode, output, error) = await Toolchain.Capture(
-            program, [], [("AVA_TEST", index.ToString(CultureInfo.InvariantCulture)), ("AVA_TRACE", "1")], timeout);
+            program, [], [("AVA_TEST", index.ToString(CultureInfo.InvariantCulture)), ("AVA_TRACE", "1"), .. environment], timeout, onFastCores);
         var time = watch.Elapsed;
         if (exitCode == 0)
             return (null, time);

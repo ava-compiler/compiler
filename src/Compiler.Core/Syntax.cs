@@ -212,6 +212,7 @@ internal sealed record FunctionSyntax(
 
     /// <summary>Whether 'ava test' runs it, from [Test].</summary>
     public bool IsTest { get; init; }
+    public bool IsBenchmark { get; init; }
 }
 
 internal abstract record StatementSyntax(int Position);

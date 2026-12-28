@@ -1,0 +1,24 @@
+namespace Suite;
+
+// What the benchmarks read. Creating it must not be part of what they measure.
+unsafe sealed class Data : ISendable
+{
+    readonly int[] numbers = new int[10000](i => i * 7 % 1000);
+    readonly byte[] bytes = new byte[10000](i => (byte)(i % 251));
+    readonly double[] matrix = new double[1600](i => i % 17);
+    readonly Shape[] shapes = new Shape[1000](i => Create(i));
+
+    static Shape Create(int index)
+    {
+        if (index * 7 % 3 == 0)
+        {
+            return new Square(index % 10);
+        }
+        return new Rectangle(index % 10, 3);
+    }
+
+    public int[] Numbers() => numbers;
+    public byte[] Bytes() => bytes;
+    public double[] Matrix() => matrix;
+    public Shape[] Shapes() => shapes;
+}

@@ -32,6 +32,7 @@ ava test
 | `ava build` | Builds the program in `build`, or checks a library for errors |
 | `ava run` | Builds the program and runs it. Arguments for the program come after `--`. |
 | `ava test [<text>]` | Runs the functions with `[Test]`, or those with this text in their names |
+| `ava bench [<text>]` | Measures the functions with `[Bench]`. `--save` keeps the program to compare later ones with. |
 | `ava add <address>` | Installs a package from a Git repository and adds it to the project. `ava remove` removes it. |
 | `ava restore` | Downloads the project's packages. `--update` chooses their newest versions. |
 | `ava clean` | Deletes what was built |

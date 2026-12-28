@@ -637,7 +637,7 @@ internal static class ProjectTests
     }
 
     /// <summary>A folder with a project named 'app' that has these fields too, and no sources yet.</summary>
-    private static void InProject(string fields, Action<string> body) => InFolder(folder =>
+    internal static void InProject(string fields, Action<string> body) => InFolder(folder =>
     {
         Write(folder, "ava.jsonc", Fields(fields));
         body(folder);

@@ -17,4 +17,8 @@
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <Exec Command="cc -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread -r -nostdlib @(RuntimeSource->'&quot;%(FullPath)&quot;', ' ') -o &quot;$(IntermediateOutputPath)ava_runtime.o&quot;" />
   </Target>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Compiler.Tests" />
+  </ItemGroup>
+
 </Project>
