@@ -9,15 +9,43 @@ dotnet build Ava.sln
 dotnet run --project tests/Compiler.Tests
 ```
 
-## Compile a program
+## The `ava` command
+
+Building the solution creates the command `ava`. To call it by its name in this terminal:
 
 ```sh
-dotnet run --project src/Compiler.Cli -- build examples/Return42.ava -o Return42
+export PATH="$PWD/src/Compiler.Cli/bin/Debug/net10.0:$PATH"
+```
+
+Create a project, run it, and run its tests:
+
+```sh
+ava new game
+cd game
+ava run
+ava test
+```
+
+| Command | What it does |
+|---|---|
+| `ava new <name>` | Creates a project in a new folder. `--library` makes it a library. |
+| `ava build` | Builds the program in `build`, or checks a library for errors |
+| `ava run` | Builds the program and runs it |
+| `ava test [<text>]` | Runs the functions with `[Test]`, or those with this text in their names |
+| `ava clean` | Deletes what was built |
+| `ava version` | Prints the version |
+
+`ava help` lists the options. [Projects](LANGUAGE.md#projects) in `LANGUAGE.md` describes the project file, `ava.jsonc`, and [Tests](LANGUAGE.md#tests) describes tests.
+
+Single files need no project. In the folder of this repository:
+
+```sh
+ava build examples/Return42.ava -o Return42
 ./Return42
 echo $?
 ```
 
-The CLI emits Intel-syntax x86-64 assembly, assembles it with GNU `as`, and links it with `cc` and the C runtime, which is compiled when the solution is built.
+The command emits Intel-syntax x86-64 assembly, assembles it with GNU `as`, and links it with `cc` and the C runtime, which is compiled when the solution is built. `ava test` uses `addr2line`, which comes with `as`, to show where a test failed.
 
 `examples/` holds more programs. Each exits with 42, except `ControlFlow.ava`, which exits with 55. `Generics.ava` shows interfaces, generics, `Option`, and `Result`; `Shapes.ava` shows inheritance, properties, `switch`, and lambdas.
 
@@ -72,6 +100,7 @@ benchmarks/run.sh
 ## Current slice
 
 - Programs of several files, with namespaces and `using`.
+- Projects with an `ava.jsonc`, and tests with `[Test]` and `Ava.Testing`. Packages cannot be installed yet.
 - Any number of top-level classes and structs, in any order. Members are private unless marked `public` or `internal`. The library in `library/` is written in Ava as ordinary packages.
 - Classes and structs with fields, field initializers, instance methods, and static functions, called across types as `Type.F()`. A struct's methods receive a copy of it and cannot change it.
 - Constructors: overloads, primary constructors, and `: this(...)` chaining, on classes and structs.

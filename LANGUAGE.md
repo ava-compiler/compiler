@@ -3,6 +3,8 @@
 Ava is a compiled, garbage-collected language with C#-like syntax. This document describes what the compiler accepts today. `DESIGN.md` records the decisions behind it and what is planned; [Not available yet](#not-available-yet) lists the most noticeable gaps.
 
 - [Programs](#programs)
+- [Projects](#projects)
+- [Tests](#tests)
 - [Namespaces](#namespaces)
 - [Lexical structure](#lexical-structure)
 - [Types](#types)
@@ -49,12 +51,12 @@ class Program
 ```
 
 ```sh
-dotnet run --project src/Compiler.Cli -- build Program.ava -o Program
+ava build Program.ava
 ./Program
 echo $?   # 42
 ```
 
-A program of several files is built by naming all of them, as in `build Program.ava Body.ava`. It gets the first one's name unless `-o` gives another.
+`README.md` says how to build the `ava` command. A program of several files is built by naming all of them, as in `ava build Program.ava Body.ava`. It gets the first one's name, in the current folder, unless `-o` gives another. `ava run Program.ava` builds a program, runs it, and leaves nothing behind. Larger programs are easier to build as a [project](#projects).
 
 `Main` returns one of these:
 
@@ -65,7 +67,128 @@ A program of several files is built by naming all of them, as in `build Program.
 | `Result<(), E>` | 0 for `Ok(())`. For `Err(e)`, prints `Error: ` and `e.Message()` to stderr and exits with 1. `E` must implement `IError`. |
 | `Task`, `Task<int>`, or `Task<Result<(), E>>` | The same as for the result of the [task](#async-functions-and-tasks) |
 
-There is no input or output yet, so the exit code and that error message are a program's only results.
+The library has no input or output yet. Unless a program [calls C](#calling-c), its only results are the exit code, that error message, and the message of a [panic](#panics).
+
+## Projects
+
+A project is a folder with a file `ava.jsonc`. `ava new game` creates one with a program and a test:
+
+```
+game/
+  ava.jsonc     Describes the project
+  .gitignore    Keeps build/ out of Git
+  src/          The program or library
+  tests/        Code that only 'ava test' compiles
+  build/        What the commands create
+```
+
+All `.ava` files in `src` and in the folders inside it are compiled together. Their order and folders do not matter. Files and folders whose names start with `.` are ignored, and so are links to folders. The files in `tests` belong to the same program, so they can use everything in `src` that is not private.
+
+```jsonc
+{
+  "name": "game",
+  "version": "0.1.0",
+  "kind": "program",
+  "ava": "^0.1",
+  "link": ["m"]   // The C library for mathematics
+}
+```
+
+The file is JSON that may also have comments and a comma after the last item.
+
+| Field | Required | Value |
+|---|---|---|
+| `name` | Yes | Letters, digits, `-`, and `_`, starting with a letter. It can also be an address that ends with such a name, as in `github.com/me/game`. The program gets the last part as its name. |
+| `version` | Yes | The project's own version, always as three numbers |
+| `kind` | No | `"program"`, which is the default and needs a `Main`, or `"library"`, which needs none |
+| `ava` | No | The versions of Ava that can build the project. Others report an error. |
+| `link` | No | A list of C libraries to link with, by the names that `-l` takes |
+
+`"ava": "0.1.0"` allows only that version. `"^0.1"` allows 0.1.0 and every later version that is compatible with it. Those are the versions with the same first number that is not zero: `^0.1` allows 0.1.5 but not 0.2.0, and `^1.2` allows 1.3.0 but not 2.0.0. After `^`, the last numbers can be left out.
+
+The fields `dependencies` and `replace` are meant for packages, which cannot be installed yet. They must be left out or empty. Any other field is an error.
+
+| Command | What it does | Options |
+|---|---|---|
+| `ava new <name>` | Creates a project in a new folder | `--library` for a library |
+| `ava build` | Builds the program as `build/<name>`. A library is only checked for errors. | `-o <output>`, and those for linking |
+| `ava run` | Builds the program and runs it. The exit code is the program's. | Those for linking |
+| `ava test [<text>]` | Runs the [tests](#tests), or those with this text in their names | `--timeout <seconds>` |
+| `ava clean` | Deletes the programs that the other commands created in `build` | |
+| `ava version` | Prints the version of Ava | |
+
+- The commands also work in the folders inside a project.
+- The options for linking are `-l <library>`, `-L <directory>`, and the names of `.o` and `.a` files. They add to `link`. `ava test` only uses `link`.
+- `ava build` and `ava run` take [single files](#programs) instead of a project if any are named. `ava.jsonc` is then not used.
+- `ava run` cannot pass arguments to the program.
+- A command that fails exits with 1, or with 2 if its arguments are wrong.
+
+## Tests
+
+A test is a static function with `[Test]`. `ava test` finds and runs all tests of a [project](#projects):
+
+```csharp
+using Ava.Testing;
+
+class Score
+{
+    public static int Double(int points) => points + 2;   // A bug
+}
+
+class ScoreTests
+{
+    [Test]
+    static void DoublesTwo() => Assert.Equal(4, Score.Double(2));
+
+    [Test]
+    static void DoublesThree()
+    {
+        var doubled = Score.Double(3);
+        Assert.Equal(6, doubled);
+    }
+
+    [Test]
+    static async Task StaysPositive()
+    {
+        await Task.Delay(1);
+        Assert.True(Score.Double(1) > 0);
+    }
+}
+```
+
+If this is `tests/ScoreTests.ava`, the output is:
+
+```
+PASS ScoreTests.DoublesTwo (3 ms)
+FAIL ScoreTests.DoublesThree (104 ms)
+     Assert.Equal failed: the values differ
+       at /home/me/game/tests/ScoreTests.ava:17
+       at /home/me/game/tests/ScoreTests.ava:14
+PASS ScoreTests.StaysPositive (3 ms)
+2 of 3 tests passed in 0.1 s
+```
+
+The lines with `at` are the calls that led to the panic, the latest first. The last one is the test itself. Calls inside the library are left out.
+
+Tests usually are in `tests`, which `ava build` ignores. They can also be in `src`, for example in the class that they test, where they can use its private members. `ava build` then checks them too.
+
+A test has no parameters or type parameters and is not `extern` or `unsafe`, but it can contain `unsafe` blocks. It returns `void`, `Result<(), E>`, `Task`, or `Task<Result<(), E>>`. `E` must implement `IError`, as for `Main`. A test fails if it
+
+- panics, which a failed check does;
+- returns `Err(e)`, whose message is then shown;
+- is [canceled](#cancellation);
+- still runs after 60 seconds. `--timeout 5` changes that to 5 seconds for each test.
+
+Each test runs in a process of its own, so a panic ends only that test, and tests share no memory. Several run at the same time, so they must not get in each other's way, for example by using the same file. `Main` is not run. They have no input. What a test prints through C is only shown if it fails, and from very long output only the start and the end. A panic loses what C still has in a buffer, as after `puts`, so call `fflush` to see it.
+
+`ava test Double` runs only the tests whose full names contain `Double`, in that case. The full name includes the class and its namespace, so `ava test ScoreTests.` runs all tests of that class. The exit code is 0 if all tests passed or there are none, and otherwise 1.
+
+`Ava.Testing` has these checks. They panic if they fail, and can be used in any function.
+
+| Function | Fails if |
+|---|---|
+| `Assert.Equal(expected, actual)` | `expected != actual`. Both have the same type, which must have [`==`](#equality-and-hashing). The values are not shown. |
+| `Assert.True(value)` | `value` is `false` |
 
 ## Namespaces
 
@@ -116,6 +239,7 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `Ava`, which needs no `using` | `Option`, `Result`, `IError`, `IDisposable`, `Task`, `TaskGroup` |
 | `Ava.Threading` | `Lock`, `LockKind`, `Channel`, `AtomicInt`, `AtomicLong` |
 | `Ava.Memory` | `Memory`, `Arena` |
+| `Ava.Testing` | `Assert` |
 
 `string`, `Slice`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
 
@@ -1036,7 +1160,7 @@ class Program
 }
 ```
 
-Classes that derive from such a class must make the same promise. Tasks that an unsafe class starts can share anything, but callers of its functions are still told if what they pass is not sendable.
+Classes that derive from such a class must make the same promise. Tasks that an unsafe class starts can share anything. If a function of it returns a task, or something that contains one, callers are still told if what they pass is not sendable. If it does not, nothing shows them that it starts a task, so its author must make sure that this is safe.
 
 ## Calling C
 
@@ -1092,6 +1216,8 @@ Object files and libraries to link with are listed after the program:
 ava build Program.ava helper.o libother.a -L /opt/lib -l m
 ```
 
+A [project](#projects) can name its libraries in `ava.jsonc` instead.
+
 ## Struct layout
 
 A struct is laid out as in C: its fields are in the order they are declared, each aligned to its size. Two attributes change that, for structs that are not generic and contain no references:
@@ -1130,7 +1256,7 @@ class Program
 - `[Offset(n)]` sets how many bytes from the start of the struct a field is. Either all fields have it or none. The offset must suit the alignment of the field's type, which `[Pack(n)]` can lower.
 - Fields may share bytes, like those of a C union. Such fields can only be used in an `unsafe` block, and a struct with any has no `==`. A variable of such a struct must be assigned as a whole, for example with `new Number()`, before its shared fields.
 
-`[Import]`, `[Blocking]`, `[Pack]`, `[Offset]`, and two for [library packages](#library-packages), `[Language]` and `[Direct]`, are the only attributes. Programs cannot declare their own.
+`[Import]`, `[Blocking]`, `[Pack]`, `[Offset]`, [`[Test]`](#tests), and two for [library packages](#library-packages), `[Language]` and `[Direct]`, are the only attributes. Programs cannot declare their own.
 
 ## Sendable and readonly types
 
@@ -1563,6 +1689,7 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - in unsafe code, a negative allocation size or a disposed arena;
 - a negative delay, or using a task group that has ended;
 - a channel without room for a value;
+- a failed check of [`Ava.Testing`](#tests);
 - using a lock again while having it, or `WithAsync` with a spin lock;
 - tasks that all wait for each other, unless a thread that C code created is registered and could still end the wait.
 
@@ -1576,6 +1703,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 |---|---|
 | `core` | `Option`, `Result`, `IError`, `IDisposable`, and `Ava.Memory` |
 | `tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
+| `std` | `Ava.Testing` |
 
 Each package has its files in `src`. They need a `namespace`. Programs can use the package's `public` types and members, but not its `internal` ones.
 
@@ -1592,7 +1720,7 @@ Some syntax needs a type from the library. An attribute tells the compiler which
 
 A program can have only one type for each of these, and the compiler checks that it has what is needed. The best examples of what `Task` and `Scheduler` must have are those in `library/tasks`.
 
-C functions whose names start with `ava_` belong to Ava's runtime. Unlike others, they can take and return objects. `[Direct]` calls one without preparing for a garbage collection, so it is only for those that return at once and never call back.
+C functions whose names start with `ava_` belong to Ava's runtime. Unlike others, they can take and return objects. `[Direct]` calls one without preparing for a garbage collection, so it is only for those that return at once and never call back. They cannot return numbers of less than 32 bits.
 
 ## Not available yet
 
@@ -1605,4 +1733,4 @@ C functions whose names start with `ava_` belong to Ava's runtime. Unlike others
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)
-- Project files and packages
+- Installing packages, and projects that depend on others

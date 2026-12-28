@@ -39,7 +39,6 @@ extern const uint32_t ava_type_count;
 extern const struct ava_safepoint_entry ava_safepoints[];
 extern const uint32_t ava_safepoint_count;
 extern const uint32_t ava_stack_maps[];
-extern const char ava_code_start[], ava_code_end[];
 extern struct ava_object **const ava_static_roots[]; /* The references in static fields. */
 extern const uint32_t ava_static_root_count;
 

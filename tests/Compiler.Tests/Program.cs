@@ -778,6 +778,7 @@ internal static partial class Program
         .. UnionTests.All,
         .. ExtensionTests.All,
         .. LibraryTests.All,
+        .. ProjectTests.All,
         .. AsyncTests.All,
         .. ThreadTests.All,
     ];

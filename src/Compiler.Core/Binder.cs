@@ -4,7 +4,8 @@ namespace Ava.Compiler;
 
 internal static class Binder
 {
-    public static HirProgram Bind(IReadOnlyList<SourceFile> files)
+    /// <param name="mode">What the entry point is.</param>
+    public static HirProgram Bind(IReadOnlyList<SourceFile> files, CompilationMode mode)
     {
         var symbols = new ProgramSymbols(files);
 
@@ -12,7 +13,8 @@ internal static class Binder
         var schedulerPackage = symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Scheduler)?.Syntax.Package;
         var usesTasks = files.Any(file => file.UsesTasks && (file.Package != schedulerPackage || file.Package.Length == 0));
         var functions = new Dictionary<CallableSymbol, HirFunction>();
-        var main = FindMain(symbols);
+        var main = mode == CompilationMode.Program ? FindMain(symbols) : null;
+        var tests = FindTests(symbols).ToArray();
         var chains = new Dictionary<ConstructorSymbol, ConstructorSymbol>();
         var binders = new Dictionary<ConstructorSymbol, FunctionBinder>();
         foreach (var type in symbols.Members.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
@@ -38,14 +40,24 @@ internal static class Binder
         }
         CheckChains(chains);
         CheckBaseCalls(binders);
-        CallableSymbol entryPoint = main;
-        if (main.ReturnType is UnionType || usesTasks)
+        CallableSymbol? entryPoint;
+        if (mode == CompilationMode.Library || (mode == CompilationMode.Tests && tests.Length == 0))
         {
-            var wrapper = WrapMain(symbols, main, usesTasks);
+            entryPoint = null;
+        }
+        else if (main is not null && main.ReturnType is not UnionType && !usesTasks)
+        {
+            entryPoint = main;
+        }
+        else
+        {
+            var wrapper = main is null
+                ? new HirFunction(new EntryPointSymbol(tests[0]), AvaType.Int, [], RunTests(symbols, tests, usesTasks), tests[0].Position)
+                : new HirFunction(new EntryPointSymbol(main), AvaType.Int, [], Run(symbols, main, usesTasks, 0), main.Position);
             functions.Add(wrapper.Symbol, wrapper);
             entryPoint = wrapper.Symbol;
         }
-        return new HirProgram(symbols, functions, entryPoint);
+        return new HirProgram(symbols, functions, entryPoint) { Tests = tests.Select(test => $"{test.Owner.FullName}.{test.Name}").ToArray() };
     }
 
     /// <summary>
@@ -105,17 +117,52 @@ internal static class Binder
         return main;
     }
 
+    /// <summary>The program's functions with [Test], in the order of their declarations (D203).</summary>
+    private static IEnumerable<FunctionSymbol> FindTests(ProgramSymbols symbols)
+    {
+        foreach (var test in symbols.Members.SelectMany(type => type.Functions.Values).Where(function => function.Syntax.IsTest))
+        {
+            var result = TaskRules.IsTask(test.ReturnType) ? TaskRules.ResultOf(test.ReturnType) : test.ReturnType;
+            if (!test.Syntax.IsStatic || test.IsForeign || test.IsUnsafe || test.ParameterTypes.Count != 0 || test.AllParameters.Count != 0 ||
+                (result != AvaType.Unit && !(result is UnionType { IsResult: true } union && union.Arguments[0] == AvaType.Unit)))
+            {
+                throw new CompilationException(
+                    "A test must be a static function without parameters or type parameters that is not 'extern' or 'unsafe' and returns 'void', 'Result<(), E>', or a task with one of these results.",
+                    test.Position);
+            }
+            if (test.Owner.Syntax.Package.Length == 0)
+                yield return test;
+        }
+    }
+
+    /// <summary>Runs only the test whose number the runtime was given, so that each has a process of its own.</summary>
+    private static List<HirStatement> RunTests(ProgramSymbols symbols, IReadOnlyList<FunctionSymbol> tests, bool usesTasks)
+    {
+        var position = tests[0].Position;
+        var chosen = new VariableSymbol(0, "chosen", AvaType.Int);
+        var body = new List<HirStatement> { new HirLocalDeclaration(chosen, new HirRuntimeCall("ava_chosen_test", [], AvaType.Int), position) };
+        foreach (var (index, test) in tests.Index())
+        {
+            var isChosen = new HirBinary(
+                HirBinaryOperator.Equal, new HirVariable(chosen), new HirLiteral((ulong)index, ScalarType.Int), AvaType.Bool);
+            body.Add(new HirIf(isChosen, Run(symbols, test, usesTasks, 1 + index * 2), [], position));
+        }
+        body.Add(new HirReturn(new HirLiteral(2, ScalarType.Int), position));
+        return body;
+    }
+
     /// <summary>
-    /// Calls Main and then runs every task until it has ended (D72). Main's Ok(()) exits with 0; Err(e)
-    /// prints e's message and exits with 1 (D64), and so does a Main that was canceled.
+    /// Calls Main or a test and then runs every task until it has ended (D72). Ok(()) exits with 0; Err(e)
+    /// prints e's message and exits with 1 (D64), and so does a function that was canceled.
     /// </summary>
-    private static HirFunction WrapMain(ProgramSymbols symbols, FunctionSymbol main, bool usesTasks)
+    /// <param name="variableId">The first of the two numbers for the variables that this needs.</param>
+    private static List<HirStatement> Run(ProgramSymbols symbols, FunctionSymbol main, bool usesTasks, int variableId)
     {
         var position = main.Position;
         var body = new List<HirStatement>();
 
         var call = new HirCall(new MethodReference(main, []), [], [], main.ReturnType);
-        var returned = new VariableSymbol(0, "returned", main.ReturnType);
+        var returned = new VariableSymbol(variableId, "returned", main.ReturnType);
         body.Add(new HirLocalDeclaration(returned, call, position));
         if (usesTasks)
         {
@@ -130,7 +177,7 @@ internal static class Binder
         {
             body.Add(new HirIf(
                 symbols.CallLibrary(main.ReturnType, "WasCanceled", result),
-                [Execute("ava_print_canceled"), Exit(1)],
+                [Execute(main.Syntax.IsTest && variableId != 0 ? "ava_print_test_canceled" : "ava_print_canceled"), Exit(1)],
                 [],
                 position));
             result = symbols.CallLibrary(main.ReturnType, "Result", result);
@@ -142,16 +189,16 @@ internal static class Binder
             if (!errorType.FindInterfaces().Contains(errorInterface))
             {
                 throw new CompilationException(
-                    $"Main's error type '{errorType}' must implement '{errorInterface}', so that it can be printed.", main.Position);
+                    $"The error type '{errorType}' of '{main.Name}' must implement '{errorInterface}', so that it can be printed.", main.Position);
             }
-            var error = new VariableSymbol(1, "error", errorType);
+            var error = new VariableSymbol(variableId + 1, "error", errorType);
             var message = symbols.Find(errorInterface)!.Functions.Values.Single();
             var isError = new HirIs(result, new HirCasePattern(resultType, resultType.FindCase("Err"), new HirAnyPattern(error)));
             var text = new HirDispatchedCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
             body.Add(new HirIf(isError, [Execute("ava_print_error", text), Exit(1)], [], position));
         }
         body.Add(result.Type == AvaType.Int ? new HirReturn(result, position) : Exit(0));
-        return new HirFunction(new EntryPointSymbol(main), AvaType.Int, [], body, position);
+        return body;
 
         HirReturn Exit(ulong code) => new(new HirLiteral(code, ScalarType.Int), position);
 

@@ -451,6 +451,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
                 Import = import,
                 IsBlocking = values.Has("Blocking"),
                 IsDirect = values.Has("Direct"),
+                IsTest = values.Has("Test"),
             });
             return;
         }

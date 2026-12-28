@@ -212,6 +212,9 @@ internal sealed record FunctionSyntax(
 
     /// <summary>Whether it is a short function of the runtime that is called without a wrapper, from [Direct].</summary>
     public bool IsDirect { get; init; }
+
+    /// <summary>Whether 'ava test' runs it, from [Test].</summary>
+    public bool IsTest { get; init; }
 }
 
 internal abstract record StatementSyntax(int Position);

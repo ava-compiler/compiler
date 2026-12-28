@@ -305,14 +305,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// </summary>
     private void RequireSendableCall(HirExpression call, int position)
     {
-        if (!TaskRules.IsTask(call.Type) || AnswersForTasks)
+        // What an unsafe class returns may also hold a task that shares the arguments.
+        var isUnsafeCall = call is HirCall { Method.Symbol: FunctionSymbol { Owner.Syntax.IsUnsafe: true } };
+        if (AnswersForTasks || !(isUnsafeCall ? call.Type.Contains(TaskRules.IsTask) : TaskRules.IsTask(call.Type)))
             return;
         IReadOnlyList<HirExpression> arguments;
         IReadOnlyList<AvaType> parameterTypes;
         switch (call)
         {
             case HirCall { Method.Symbol: FunctionSymbol function } direct
-                when function.IsAsync || (function.Owner.Syntax.IsUnsafe && TaskRules.IsTask(function.ReturnType)):
+                when function.IsAsync || isUnsafeCall:
                 (arguments, parameterTypes) = (direct.Arguments, direct.ParameterTypes);
                 break;
             case HirDispatchedCall dispatched when dispatched.Method == BuiltIn.Invoke || TaskRules.IsTask(dispatched.Method.ReturnType):
@@ -340,6 +342,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             throw new CompilationException(
                 $"This call starts a task that shares a '{value.Type}' with the code here, which is not sendable: {Sendability.Explain(value.Type)}. {Advice}", position);
         }
+        if (!TaskRules.IsTask(call.Type))
+            return;
         var result = TaskRules.ResultOf(call.Type);
         if (!result.IsSendable)
         {
@@ -710,6 +714,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                     throw new CompilationException(
                         "Nothing uses this task. Write 'await' before the call, or '_ =' if only its group should wait for it.", expressionStatement.Position);
                 }
+                if (expression is HirVariant)
+                    throw new CompilationException("Nothing uses this value. Is a 'return' missing before it?", expressionStatement.Position);
                 if (Diverges(expression))
                     flow.CanContinue = false;
                 output.Add(new HirExpressionStatement(expression, expressionStatement.Position));
@@ -1458,7 +1464,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             var inferred = new Dictionary<TypeParameterType, AvaType>(ReferenceEqualityComparer.Instance);
             foreach (var (parameterType, argument) in item.ParameterTypes.Zip(arguments))
                 MatchTypes(parameterType, argument.Type, inferred);
-            if (inferred.Count != definition.Parameters.Count || arguments.Any(argument => ContainsUnresolved(argument.Type)))
+
+            // The type that is expected decides if the values do not, or if they need different types.
+            var isKnown = inferred.Count == definition.Parameters.Count && !arguments.Any(argument => ContainsUnresolved(argument.Type));
+            if (isKnown && arguments.Length > 1)
+            {
+                var substitution = new Substitution(definition.Parameters, definition.Parameters.Select(parameter => inferred[parameter]).ToArray());
+                isKnown = arguments.Zip(substitution.Apply(item.ParameterTypes)).All(pair => CanConvert(pair.First, pair.Second));
+            }
+            if (!isKnown)
             {
                 var types = arguments.Select(argument => argument.Type).ToArray();
                 return new HirVariant(new UnresolvedUnionType(item, types), item, Combine(arguments, types));
@@ -1950,7 +1964,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         // Members of the type itself come first, whatever the value might be.
         var own = TryFindMethod(target.Type.WithoutNull(), call.Name, call.Position);
-        var hasOwn = (own is var (found, _) && CanAccess(found.Owner, found.Syntax.Access, target.Type.WithoutNull())) || HasMember(target.Type, call.Name, call.Position);
+        var hasOwn = (own is var (found, _) && !found.Syntax.IsStatic && CanAccess(found.Owner, found.Syntax.Access, target.Type.WithoutNull())) || HasMember(target.Type, call.Name, call.Position);
         if (!hasOwn && FindExtension(call.Name, target.Type, call.Arguments.Count + 1, call.Position) is { } extension)
         {
             return BindCall(
@@ -2084,6 +2098,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     private HirExpression BindIndexAccess(IndexExpression syntax, FlowState flow, bool isTarget)
     {
+        if (syntax.Target is BaseExpression)
+            return BindBaseProperty(PropertyNames.Indexer, syntax.Indexes, syntax.Position, flow, isTarget);
         var target = BindExpression(syntax.Target, flow);
         if (target.Type == AvaType.Never)
             return target;
@@ -2118,7 +2134,24 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             (FindProperty(type, name, position) is var (getter, setter) && (IsUsable(getter) || IsUsable(setter)));
 
         bool IsUsable((FunctionSymbol Method, AvaType Owner)? found) =>
-            found is var (method, _) && CanAccess(method.Owner, method.Syntax.Access, type);
+            found is var (method, _) && !method.Syntax.IsStatic && CanAccess(method.Owner, method.Syntax.Access, type);
+    }
+
+    /// <summary>Uses the version of a property or indexer that the base class has, whatever overrides it.</summary>
+    private HirExpression BindBaseProperty(string name, IReadOnlyList<ExpressionSyntax> indexes, int position, FlowState flow, bool isTarget)
+    {
+        var self = BindThis(position, flow, "'base'");
+        var baseType = (owner.Type as ClassType)?.BaseType
+            ?? throw new CompilationException($"'{owner.Type}' has no base class.", position);
+        var (getter, setter) = FindProperty(baseType, name, position);
+        if ((isTarget ? setter : getter) is { Method.IsAbstract: true })
+        {
+            throw new CompilationException(
+                $"{(name == PropertyNames.Indexer ? $"The indexer of '{baseType}'" : $"'{baseType}.{name}'")} is abstract, so there is nothing to call.", position);
+        }
+        return BindProperty(baseType, name, self, isStatic: false, isTarget, position, flow, isBaseCall: true, indexes)
+            ?? throw new CompilationException(
+                name == PropertyNames.Indexer ? $"Type '{baseType}' cannot be indexed." : $"Type '{baseType}' has no property '{name}'.", position);
     }
 
     /// <summary>Reads an extension property or indexer, or designates one to be assigned. Returns null if there is none.</summary>
@@ -2920,16 +2953,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 return Narrow(ThisField(field), flow);
             }
             case MemberExpression { Target: BaseExpression } member:
-            {
-                var self = BindThis(member.Position, flow, "'base'");
-                var baseType = (owner.Type as ClassType)?.BaseType
-                    ?? throw new CompilationException($"'{owner.Type}' has no base class.", member.Position);
-                var (getter, setter) = FindProperty(baseType, member.Name, member.Position);
-                if ((isTarget ? setter : getter) is { Method.IsAbstract: true })
-                    throw new CompilationException($"'{baseType}.{member.Name}' is abstract, so there is nothing to call.", member.Position);
-                return BindProperty(baseType, member.Name, self, isStatic: false, isTarget, member.Position, flow, isBaseCall: true)
-                    ?? throw new CompilationException($"Type '{baseType}' has no property '{member.Name}'.", member.Position);
-            }
+                return BindBaseProperty(member.Name, [], member.Position, flow, isTarget);
             case MemberExpression member when FindUnion(member.Target) is var (definition, typeArguments):
                 return BindCase(definition, typeArguments, member.Name, null, member.Position, flow);
             case MemberExpression member when FindEnum(member.Target) is { } type:

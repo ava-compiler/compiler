@@ -29,8 +29,12 @@ internal static class ForeignFunctions
             throw new CompilationException(
                 $"[Direct] is only for functions of the runtime, whose names start with '{BuiltIn.RuntimePrefix}', that take no functions or strings and do not block.", function.Position);
         }
+        if (function.Syntax.IsDirect && ForeignType(function.ReturnType) is PrimitiveType result && result != AvaType.Bool && result != AvaType.Unit && !IsWide(result))
+            throw new CompilationException("A function with [Direct] cannot return a number of less than 32 bits.", function.Position);
         if (IsRuntime(function))
             return;
+
+        static bool IsWide(AvaType type) => type == AvaType.Int || type == AvaType.UInt || type == AvaType.Long || type == AvaType.ULong;
         foreach (var (type, syntax) in function.ParameterTypes.Zip(function.Syntax.Parameters))
         {
             if (IsString(type))

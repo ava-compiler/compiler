@@ -45,6 +45,14 @@ internal sealed class Instantiator
 
     public static MirProgram Instantiate(HirProgram program) => new Instantiator(program).Run();
 
+    /// <summary>Finds the errors that show only when code is generated. Generic code that nothing uses is not checked.</summary>
+    public static void Check(HirProgram program)
+    {
+        var instantiator = new Instantiator(program);
+        instantiator.GenerateReachable();
+        instantiator.OrderStatics();
+    }
+
     public static bool NeedsDictionary(MethodReference method) =>
         method.Arguments.Any(argument => argument.Contains(part => part.IsReference));
 
@@ -66,7 +74,7 @@ internal sealed class Instantiator
         return symbol;
     }
 
-    private MirProgram Run()
+    private void GenerateReachable()
     {
         // The program's own code that needs no type arguments is generated whether or not Main can reach it. C functions
         // are the exception, so that a program needs to be linked only with those that it uses.
@@ -84,7 +92,12 @@ internal sealed class Instantiator
             while (pendingMethods.TryPop(out var next))
                 Process(next);
         }
+    }
 
+    private MirProgram Run()
+    {
+        GenerateReachable();
+        var entryPoint = program.EntryPoint!;
         var thunks = new List<MirThunk>();
         var thunkSymbols = new Dictionary<MethodReference, string>();
         foreach (var (type, used) in dispatchers)
@@ -103,8 +116,8 @@ internal sealed class Instantiator
             OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray(),
             objectTypes,
             tables,
-            SymbolOf(new MethodReference(program.EntryPoint, [])),
-            program.EntryPoint.ReturnType != AvaType.Unit);
+            SymbolOf(new MethodReference(entryPoint, [])),
+            entryPoint.ReturnType != AvaType.Unit);
 
         // Callers through an interface do not know the dictionary, so a thunk supplies it.
         string DispatchTarget(MethodReference method)

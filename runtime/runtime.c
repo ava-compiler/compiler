@@ -1,6 +1,9 @@
+#define _GNU_SOURCE
 #include "internal.h"
 
 #include <errno.h>
+#include <link.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -10,24 +13,56 @@ void ava_fatal(const char *message) {
     abort();
 }
 
+static int add_load_address(struct dl_phdr_info *info, size_t size, void *result) {
+    (void)size;
+    *(uintptr_t *)result = info->dlpi_addr;
+    return 1; /* The program itself comes first. */
+}
+
+/* Says where a panic happened if 'ava test' asked for it. It turns the addresses into lines. */
+static void print_trace(uint64_t *frame) {
+    if (getenv("AVA_TRACE") == NULL)
+        return;
+    uintptr_t load_address = 0;
+    dl_iterate_phdr(add_load_address, &load_address);
+    for (int count = 0; count < 100; count++) {
+        const char *address = (const char *)frame[1];
+        if (address < ava_code_start || address > ava_code_end)
+            break;
+        char line[48];
+        int length = snprintf(line, sizeof line, "  at ava code 0x%lx\n", (unsigned long)((uintptr_t)address - load_address));
+        (void)!write(STDERR_FILENO, line, (size_t)length);
+        frame = (uint64_t *)frame[0];
+    }
+}
+
+/* For functions that Ava code calls directly. Asking for their frame's address makes them have one. */
+#define PANIC(message) panic_at(message, __builtin_frame_address(0))
+
+__attribute__((noreturn)) static void panic_at(const char *message, uint64_t *frame) {
+    (void)!write(STDERR_FILENO, message, strlen(message));
+    print_trace(frame);
+    abort();
+}
+
 __attribute__((noreturn)) void ava_panic(void) {
-    ava_fatal("Ava panic\n");
+    PANIC("Ava panic\n");
 }
 
 __attribute__((noreturn)) void ava_panic_overflow(void) {
-    ava_fatal("Ava panic: integer overflow\n");
+    PANIC("Ava panic: integer overflow\n");
 }
 
 __attribute__((noreturn)) void ava_panic_remainder_by_zero(void) {
-    ava_fatal("Ava panic: remainder by zero\n");
+    PANIC("Ava panic: remainder by zero\n");
 }
 
 __attribute__((noreturn)) void ava_panic_index_out_of_range(void) {
-    ava_fatal("Ava panic: index out of range\n");
+    PANIC("Ava panic: index out of range\n");
 }
 
 __attribute__((noreturn)) void ava_panic_no_enum_member(void) {
-    ava_fatal("Ava panic: the number is not a member of the enum\n");
+    PANIC("Ava panic: the number is not a member of the enum\n");
 }
 
 /* Stored in the object rather than derived from its address, because objects move. */
@@ -74,10 +109,10 @@ char *ava_string_copy_to_c(const struct ava_object *string) {
         return NULL;
     size_t length = (size_t)string->length;
     if (memchr(string->contents, 0, length) != NULL)
-        ava_fatal("Ava panic: a string passed to C contains a zero character\n");
+        PANIC("Ava panic: a string passed to C contains a zero character\n");
     char *copy = malloc(length + 1);
     if (copy == NULL)
-        ava_fatal("Ava panic: out of memory\n");
+        PANIC("Ava panic: out of memory\n");
     memcpy(copy, string->contents, length);
     copy[length] = 0;
     return copy;
@@ -111,16 +146,34 @@ void ava_print_canceled(void) {
     write_error("Error: Main was canceled\n", 25);
 }
 
+void ava_print_test_canceled(void) {
+    write_error("Error: the test was canceled\n", 29);
+}
+
 __attribute__((noreturn)) void ava_panic_closed_group(void) {
-    ava_fatal("Ava panic: the task group has already ended\n");
+    PANIC("Ava panic: the task group has already ended\n");
 }
 
 __attribute__((noreturn)) void ava_panic_spin_async(void) {
-    ava_fatal("Ava panic: a lock of kind 'Spin' cannot be used with 'WithAsync'\n");
+    PANIC("Ava panic: a lock of kind 'Spin' cannot be used with 'WithAsync'\n");
 }
 
 __attribute__((noreturn)) void ava_panic_lock_held(void) {
-    ava_fatal("Ava panic: this code already holds the lock\n");
+    PANIC("Ava panic: this code already holds the lock\n");
+}
+
+__attribute__((noreturn)) void ava_panic_not_equal(void) {
+    PANIC("Assert.Equal failed: the values differ\n");
+}
+
+__attribute__((noreturn)) void ava_panic_not_true(void) {
+    PANIC("Assert.True failed: the value is false\n");
+}
+
+/* The number of the test to run, or -1. */
+int32_t ava_chosen_test(void) {
+    const char *text = getenv("AVA_TEST");
+    return text == NULL || *text == '\0' ? -1 : atoi(text);
 }
 
 uint64_t ava_hash_64(uint64_t state, uint64_t value) {

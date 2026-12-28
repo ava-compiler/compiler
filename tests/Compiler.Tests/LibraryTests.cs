@@ -136,12 +136,19 @@ internal static class LibraryTests
         ("direct: runtime function", () => AssertProgram("", "[Import(\"ava_clock\"), Direct] static extern long Clock(); static int Main() { unsafe { if (Clock() > 0) { return 42; } return 1; } }", 42)),
         ("direct: other function", () => AssertProgramError("", "[Import(\"getpid\"), Direct] static extern int F(); static int Main() => 0;", "[Direct] is only for functions of the runtime")),
         ("direct: blocking function", () => AssertProgramError("", "[Import(\"ava_clock\"), Direct, Blocking] static extern int F(); static int Main() => 0;", "[Direct] is only for functions of the runtime")),
+        ("direct: small number", () => AssertProgramError("", "[Import(\"ava_x\"), Direct] static extern byte F(); static int Main() => 0;", "cannot return a number of less than 32 bits")),
         ("direct: function without import", () => AssertProgramError("", "[Direct] static int F() => 1; static int Main() => 0;", "[Direct]")),
         ("unsafe class: all code in it", () => AssertProgram(
             "using Ava.Memory; unsafe class C { int* p = (int*)Memory.Allocate(8L); int v = sizeof(int); public C() { p[0] = 38; } public int Run() { () -> int f = () => p[0] + v; Memory.Free(null); return f(); } } unsafe struct S { public int F() => sizeof(long); }",
             "static int Main() => new C().Run() + new S().F() - 8;", 42)),
         ("unsafe class: not its callers", () => AssertProgramError("unsafe class C { public static unsafe int F() => 1; }", "static int Main() => C.F();", "can only be used in unsafe code")),
         ("unsafe class: not an interface", () => AssertProgramError("unsafe interface I { }", "static int Main() => 0;", "Only a class or a struct can be 'unsafe'")),
+        ("unsafe class: callers learn what a hidden task shares", () => AssertProgramError(
+            "class Box { public int V; } unsafe class C { static async Task Later(Box b) { b.V = 1; } public static (Task, int) Start(Box b) => (Later(b), 0); }",
+            "static async Task Main() { var b = new Box(); (var t, _) = C.Start(b); await t; }", "shares a 'Box'")),
+        ("unsafe class: a hidden task that shares nothing", () => AssertProgram(
+            "unsafe class C { static async Task<int> Later(int x) => x; public static (Task<int>, int) Start(int x) => (Later(x), 2); }",
+            "static async Task<int> Main() { (var t, var y) = C.Start(40); return await t + y; }", 42)),
         ("unsafe class: callers learn what a task shares", () => AssertProgramError(
             "class Box { public int V; } unsafe class C { static async Task<int> Later(Box b) => b.V; public static Task<int> Start(Box b) => Later(b); }",
             "static async Task<int> Main() { var b = new Box(); var t = C.Start(b); return await t; }", "shares a 'Box'")),

@@ -1,138 +1,211 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using Ava.Compiler;
 
 namespace Ava.Cli;
 
 public static class Program
 {
+    private const string Usage = """
+        usage: ava <command>
+
+        ava new <name> [--library]       Create a project in a new folder
+        ava build [<file.ava>...]        Build the project, or a program from single files
+        ava run [<file.ava>...]          Build and run it
+        ava test [<text>]                Run the project's tests, or those with this text in their names
+        ava clean                        Delete what was built
+        ava version                      Print the version
+
+        Options of 'build':              -o <output>
+        Options of 'build' and 'run':    <file.o> <file.a> -l <library> -L <directory>
+        Options of 'test':               --timeout <seconds>
+        """;
+
     /// <summary>The C runtime to link into every program, compiled when this project is built.</summary>
     public static string RuntimePath { get; } = Path.Combine(AppContext.BaseDirectory, "runtime", "ava_runtime.o");
 
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0 || args[0] != "build")
-        {
-            PrintUsage();
-            return 2;
-        }
-
-        var sourcePaths = new List<string>();
-        string? outputPath = null;
-        var linkInputs = new List<string>();
-        for (var index = 1; index < args.Length; index++)
-        {
-            if (args[index] == "-o" && index + 1 < args.Length && outputPath is null)
-            {
-                outputPath = args[++index];
-            }
-            else if (args[index] is "-l" or "-L" && index + 1 < args.Length)
-            {
-                linkInputs.Add(args[index] + args[++index]);
-            }
-            else if (args[index].Length > 2 && args[index][..2] is "-l" or "-L")
-            {
-                linkInputs.Add(args[index]);
-            }
-            else if (!args[index].StartsWith('-') && Path.GetExtension(args[index]) is ".o" or ".a")
-            {
-                linkInputs.Add(Path.GetFullPath(args[index]));
-            }
-            else if (!args[index].StartsWith('-') && (sourcePaths.Count == 0 || Path.GetExtension(args[index]) == ".ava"))
-            {
-                sourcePaths.Add(Path.GetFullPath(args[index]));
-            }
-            else
-            {
-                Console.Error.WriteLine($"error: unexpected argument '{args[index]}'");
-                PrintUsage();
-                return 2;
-            }
-        }
-
-        if (sourcePaths.Count == 0)
-        {
-            Console.Error.WriteLine("error: no source file provided");
-            PrintUsage();
-            return 2;
-        }
-
-        outputPath = Path.GetFullPath(outputPath ?? Path.Combine(
-            Directory.GetCurrentDirectory(),
-            Path.GetFileNameWithoutExtension(sourcePaths[0])));
-
-        var temporaryDirectory = Path.Combine(Path.GetTempPath(), $"ava-{Guid.NewGuid():N}");
+        using var signals = Children.StopOnSignals();
         try
         {
-            var files = new List<SourceText>();
-            foreach (var path in sourcePaths.Distinct())
-                files.Add(new SourceText(path, await File.ReadAllTextAsync(path)));
-            var sources = new SourceSet(files);
-            string assembly;
-            try
+            switch (args)
             {
-                assembly = AvaCompiler.CompileToAssembly(sources);
+                case ["new", .. var rest]:
+                    ProjectTemplate.Create(ParseNew(rest, out var isLibrary), isLibrary);
+                    return 0;
+                case ["build", .. var rest]:
+                    await Build(BuildArguments.Parse(rest, allowsOutput: true));
+                    return 0;
+                case ["run", .. var rest]:
+                    return await Run(BuildArguments.Parse(rest, allowsOutput: false));
+                case ["test", .. var rest]:
+                    return await Test(rest);
+                case ["clean"]:
+                    Clean(Project.Find(needsCompiler: false));
+                    return 0;
+                case ["version"]:
+                    Console.WriteLine($"Ava {AvaCompiler.Version}");
+                    return 0;
+                case ["help" or "--help" or "-h"]:
+                    Console.WriteLine(Usage);
+                    return 0;
+                case []:
+                    throw UsageError("a command is missing");
+                default:
+                    throw UsageError($"unexpected argument '{(args[0] is "clean" or "version" or "help" ? args[1] : args[0])}'");
             }
-            catch (CompilationException exception)
-            {
-                var (file, line, column) = sources.Locate(exception.Offset);
-                Console.Error.WriteLine($"{sources.AllFiles[file].Name}:{line}:{column}: error: {exception.Message}");
-                return 1;
-            }
-
-            Directory.CreateDirectory(temporaryDirectory);
-            var assemblyPath = Path.Combine(temporaryDirectory, "program.s");
-            var objectPath = Path.Combine(temporaryDirectory, "program.o");
-            await File.WriteAllTextAsync(assemblyPath, assembly);
-
-            if (await RunTool("as", ["--64", "-o", objectPath, assemblyPath]) != 0)
-                return 1;
-
-            if (!File.Exists(RuntimePath))
-            {
-                Console.Error.WriteLine($"error: runtime not found at '{RuntimePath}'");
-                return 1;
-            }
-
-            if (await RunTool("cc", ["-pthread", objectPath, .. linkInputs, RuntimePath, "-o", outputPath]) != 0)
-                return 1;
-
-            Console.WriteLine(outputPath);
-            return 0;
+        }
+        catch (CommandException exception)
+        {
+            Console.Error.WriteLine(exception.Message);
+            return exception.ExitCode;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception)
         {
             Console.Error.WriteLine($"error: {exception.Message}");
             return 1;
         }
+    }
+
+    internal static CommandException UsageError(string problem) => new($"error: {problem}\n{Usage}", exitCode: 2);
+
+    private static string ParseNew(string[] args, out bool isLibrary)
+    {
+        isLibrary = args.Contains("--library");
+        return args.Where(argument => argument != "--library").ToArray() is [var name] && !name.StartsWith('-')
+            ? name
+            : throw UsageError("'new' needs one name");
+    }
+
+    /// <returns>The path of the program, or null for a library, which is only checked.</returns>
+    private static async Task<string?> Build(BuildArguments arguments)
+    {
+        if (arguments.Sources.Count != 0)
+        {
+            var output = Path.GetFullPath(arguments.Output ?? Path.GetFileNameWithoutExtension(arguments.Sources[0]));
+            RequireNoInput(output, [.. arguments.Sources, .. arguments.LinkInputs]);
+            await Toolchain.Link(Toolchain.Compile(arguments.Sources, AvaCompiler.CompileToAssembly), arguments.LinkInputs, output);
+            Console.WriteLine(output);
+            return output;
+        }
+
+        var project = Project.Find();
+        var sources = RequireSources(project);
+        if (project.IsLibrary)
+        {
+            if (arguments.Output is not null)
+                throw new CommandException("A library has no program to write to '-o'.");
+            Toolchain.Compile(sources, set =>
+            {
+                AvaCompiler.Check(set);
+                return true;
+            });
+            Console.WriteLine($"{project.ShortName}: no errors");
+            return null;
+        }
+        var program = arguments.Output is null ? project.ProgramPath : Path.GetFullPath(arguments.Output);
+        RequireNoInput(program, [.. sources, .. arguments.LinkInputs]);
+        var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly);
+        if (arguments.Output is null)
+            Directory.CreateDirectory(project.BuildDirectory);
+        await Toolchain.Link(assembly, [.. project.LinkInputs, .. arguments.LinkInputs], program);
+        Console.WriteLine(program);
+        return program;
+    }
+
+    /// <summary>Prevents that a wrong '-o' replaces a source file with the program.</summary>
+    private static void RequireNoInput(string output, IReadOnlyList<string> inputs)
+    {
+        if (inputs.Contains(output))
+            throw new CommandException($"error: '{output}' is one of the files to build from, so the program cannot be written there");
+    }
+
+    private static async Task<int> Run(BuildArguments arguments)
+    {
+        if (arguments.Sources.Count == 0)
+        {
+            var project = Project.Find();
+            if (project.IsLibrary)
+                throw new CommandException("A library cannot be run. Its tests can, with 'ava test'.");
+            var assembly = Toolchain.Compile(RequireSources(project), AvaCompiler.CompileToAssembly);
+            Directory.CreateDirectory(project.BuildDirectory);
+            await Toolchain.Link(assembly, [.. project.LinkInputs, .. arguments.LinkInputs], project.ProgramPath);
+            return await Start(project.ProgramPath);
+        }
+        var directory = Directory.CreateTempSubdirectory("ava-").FullName;
+        try
+        {
+            var program = Path.Combine(directory, Path.GetFileNameWithoutExtension(arguments.Sources[0]));
+            await Toolchain.Link(Toolchain.Compile(arguments.Sources, AvaCompiler.CompileToAssembly), arguments.LinkInputs, program);
+            return await Start(program);
+        }
         finally
         {
-            if (Directory.Exists(temporaryDirectory))
-                Directory.Delete(temporaryDirectory, recursive: true);
+            Directory.Delete(directory, recursive: true);
         }
     }
 
-    private static async Task<int> RunTool(string fileName, string[] arguments)
+    /// <summary>Runs a program with the terminal of this one, and returns its exit code.</summary>
+    private static async Task<int> Start(string program)
     {
-        var startInfo = new ProcessStartInfo(fileName) { UseShellExecute = false };
-        foreach (var argument in arguments)
-            startInfo.ArgumentList.Add(argument);
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
-
-        using var process = Process.Start(startInfo) ?? throw new Win32Exception($"Could not start '{fileName}'.");
-        var standardOutput = process.StandardOutput.ReadToEndAsync();
-        var standardError = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        var output = await standardOutput;
-        var error = await standardError;
-        if (output.Length != 0)
-            Console.Out.Write(output);
-        if (error.Length != 0)
-            Console.Error.Write(error);
-        return process.ExitCode;
+        var process = Children.Start(new ProcessStartInfo(program) { UseShellExecute = false });
+        try
+        {
+            await process.WaitForExitAsync();
+            return process.ExitCode;
+        }
+        finally
+        {
+            Children.Remove(process);
+        }
     }
 
-    private static void PrintUsage() => Console.Error.WriteLine(
-        "usage: ava build <source.ava>... [-o <output>] [<file.o> | <file.a> | -l <library> | -L <directory>]...");
+    private static async Task<int> Test(string[] args)
+    {
+        string? filter = null;
+        var timeout = TestRunner.DefaultTimeout;
+        for (var index = 0; index < args.Length; index++)
+        {
+            if (args[index] == "--timeout")
+            {
+                if (index + 1 == args.Length || !int.TryParse(args[++index], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds is 0 or > 86400)
+                    throw UsageError("'--timeout' needs a number of seconds from 1 to 86400");
+                timeout = TimeSpan.FromSeconds(seconds);
+            }
+            else if (!args[index].StartsWith('-') && filter is null)
+            {
+                filter = args[index];
+            }
+            else
+            {
+                throw UsageError($"unexpected argument '{args[index]}'");
+            }
+        }
+        var project = Project.Find();
+        var tests = Toolchain.Compile(RequireSources(project).Concat(project.FindSources("tests")), AvaCompiler.CompileTests);
+        if (tests is null)
+        {
+            Console.WriteLine("There are no tests. A test is a static function with [Test].");
+            return 0;
+        }
+        Directory.CreateDirectory(project.BuildDirectory);
+        await Toolchain.Link(tests.Assembly, project.LinkInputs, project.TestPath);
+        return await TestRunner.Run(project.TestPath, tests.Names, filter, timeout) ? 0 : 1;
+    }
+
+    private static IReadOnlyList<string> RequireSources(Project project) =>
+        project.FindSources("src") is { Count: not 0 } sources ? sources : throw new CommandException($"There are no '.ava' files in '{Path.Combine(project.Directory, "src")}'.");
+
+    /// <summary>Deletes only what the commands create, because the folder may hold something else.</summary>
+    private static void Clean(Project project)
+    {
+        if (!Directory.Exists(project.BuildDirectory))
+            return;
+        File.Delete(project.ProgramPath);
+        File.Delete(project.TestPath);
+        if (!Directory.EnumerateFileSystemEntries(project.BuildDirectory).Any())
+            Directory.Delete(project.BuildDirectory);
+    }
 }

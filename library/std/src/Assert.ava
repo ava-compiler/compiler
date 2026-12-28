@@ -1,0 +1,29 @@
+namespace Ava.Testing;
+
+// Checks for tests. One that fails ends the test, and 'ava test' says where.
+public unsafe sealed class Assert
+{
+    Assert() { }
+
+    public static void Equal<T>(T expected, T actual) where T : IEquatable
+    {
+        if (expected != actual)
+        {
+            PanicNotEqual();
+        }
+    }
+
+    public static void True(bool value)
+    {
+        if (!value)
+        {
+            PanicNotTrue();
+        }
+    }
+
+    [Import("ava_panic_not_equal"), Direct]
+    static extern void PanicNotEqual();
+
+    [Import("ava_panic_not_true"), Direct]
+    static extern void PanicNotTrue();
+}

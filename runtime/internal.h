@@ -25,6 +25,9 @@ enum { STRING_TYPE = 3 };
 
 __attribute__((noreturn)) void ava_fatal(const char *message);
 
+/* Around the code of all Ava functions. */
+extern const char ava_code_start[], ava_code_end[];
+
 uint32_t ava_identity_hash(struct ava_object *object);
 
 /* How many threads have registered and not unregistered since. */

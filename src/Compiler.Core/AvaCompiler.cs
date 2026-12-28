@@ -1,7 +1,22 @@
 namespace Ava.Compiler;
 
+/// <summary>What the sources are compiled to.</summary>
+internal enum CompilationMode
+{
+    Program,
+    Library,
+    Tests,
+}
+
+/// <param name="Assembly">A program that runs the test whose number is in the environment variable AVA_TEST.</param>
+/// <param name="Names">The full names of the tests. Their numbers are their places here.</param>
+public sealed record TestProgram(string Assembly, IReadOnlyList<string> Names);
+
 public static class AvaCompiler
 {
+    /// <summary>The compiler's version, which projects can require.</summary>
+    public static Version Version { get; } = new(0, 1, 0);
+
     public static string CompileToAssembly(string source, string sourceName = "input.ava") =>
         CompileToAssembly(source, sourceName, RegisterAllocator.AllRegisters);
 
@@ -16,11 +31,30 @@ public static class AvaCompiler
 
     public static string CompileToAssembly(SourceSet sources, IReadOnlyList<PhysicalRegister> registers)
     {
-        var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));
-        var hir = Binder.Bind([.. files, .. sources.Library.Parsed]);
-        var mir = Instantiator.Instantiate(hir);
-        return X86AssemblyEmitter.Emit(mir, sources, registers);
+        return Emit(Bind(sources, CompilationMode.Program), sources, registers);
     }
+
+    /// <summary>Finds the errors of a library, which has no Main.</summary>
+    public static void Check(SourceSet sources) => Instantiator.Check(Bind(sources, CompilationMode.Library));
+
+    /// <summary>Compiles the functions with [Test], or returns null if there are none. Main is not used.</summary>
+    public static TestProgram? CompileTests(SourceSet sources)
+    {
+        var program = Bind(sources, CompilationMode.Tests);
+        if (program.EntryPoint is not null)
+            return new TestProgram(Emit(program, sources, RegisterAllocator.AllRegisters), program.Tests);
+        Instantiator.Check(program);
+        return null;
+    }
+
+    private static HirProgram Bind(SourceSet sources, CompilationMode mode)
+    {
+        var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));
+        return Binder.Bind([.. files, .. sources.Library.Parsed], mode);
+    }
+
+    private static string Emit(HirProgram program, SourceSet sources, IReadOnlyList<PhysicalRegister> registers) =>
+        X86AssemblyEmitter.Emit(Instantiator.Instantiate(program), sources, registers);
 
     internal static SourceFile Parse(SourceText file, int start)
     {

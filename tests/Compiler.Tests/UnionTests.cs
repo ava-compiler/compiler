@@ -87,6 +87,10 @@ internal static class UnionTests
         Rejects("empty", "union A { } ", Zero, "at least one case"),
         Rejects("repeated case", "union A { X, X } ", Zero, "Case 'X' is already declared"),
         Rejects("repeated value name", "union A { X(int a, int a) } ", Zero, "Value 'a' is already declared"),
+        Returns42("the expected type decides", "union E<T> { Both(T a, T b), N } ", "static int F(E<long> e) => e switch { Both(var a, var b) => (int)(a + b), N => 0 }; static int Main() { E<long> x = Both(1, 2L); return F(x) + F(Both(30L, 9)); }"),
+        Rejects("values of different types", "union E<T> { Both(T a, T b), N } ", "static int Main() { E<int> x = Both(1, true); return 0; }", "Expected"),
+        Rejects("unused value", "union A { X(int v), Y } ", "static int Main() { X(1); return 0; }", "Is a 'return' missing before it?"),
+        Rejects("unused error", "", "static Result<int, string> F(int x) { if (x == 0) { Err(\"zero\"); } return Ok(x); } static int Main() => 0;", "Is a 'return' missing before it?"),
         Rejects("empty parentheses", "union A { X() } ", Zero, "leave out the parentheses"),
         Rejects("readonly", "readonly union A { X } ", Zero, "A union cannot be 'readonly'"),
     ];

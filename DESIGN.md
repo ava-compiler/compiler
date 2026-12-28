@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.41 — high-level design, project identity, and cross-cutting semantics settled (218 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.42 — high-level design, project identity, and cross-cutting semantics settled (225 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -222,11 +222,11 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D196 | Extension rules | Any class can contain extensions, which are visible through a `using` for its namespace. **A type's own member wins**, and two that fit equally well are an error. They cannot use private members. `set` is only for classes and interfaces. | 2026-12-28 |
 | D197 | Markers | **`[Language("Option")]`** tells the compiler which type to use for syntax that needs one (D190): `Option`, `Result`, `Error`, `Disposable`, `Task`, and `Scheduler`. Any package can use it, and a program has exactly one type for each marker that it needs. | 2026-12-28 |
 | D198 | Shared types in programs | An **`unsafe` class can implement `ISendable`**, by which its author promises that threads can share its objects. This replaces `synchronized` (D137). Atomic operations on fields become available to `unsafe` code. | 2026-12-28 |
-| D199 | Project file | **`ava.jsonc`** has `name`, `version`, `kind`, `ava` (compiler versions), `link`, `dependencies`, and **`replace`**, which only the program being built can use and which applies to all its packages. `ava/core`, `ava/tasks`, and `ava/std` are available without being listed. Single files still build without a project. Not built yet. | 2026-12-28 |
+| D199 | Project file | **`ava.jsonc`** has `name`, `version`, `kind`, `ava` (compiler versions), `link`, `dependencies`, and **`replace`**, which only the program being built can use and which applies to all its packages. `ava/core`, `ava/tasks`, and `ava/std` are available without being listed. Single files still build without a project. `dependencies` and `replace` are not built yet. | 2026-12-28 |
 | D200 | Compiling packages | They are distributed **as source and compiled together with the whole program**. Not built yet. | 2026-12-28 |
 | D201 | Order of step 11 | Files and namespaces; unions, indexers, and extensions; the library moved out of the compiler; projects, commands, and tests; packages from Git; **the missing basics** (`for`, `foreach`, `+=`, `char`, strings, floating point, bitwise operators); then the new library. Not built yet. | 2026-12-28 |
-| D202 | Tool details | Commands: `new`, `build`, `run`, `test`, `bench`, `add`, `remove`, `restore`, `clean`. Sources are in `src`, and `tests` is only for `ava test`. Packages are kept in `~/.ava/packages`. The newest version that fits is chosen and kept by `ava.lock` until `ava restore --update`. Installing runs no code, and `ava add` names packages with `unsafe` code. Not built yet. | 2026-12-28 |
-| D203 | Tests | **`[Test] static void Adds()`**, also `async Task`. A test fails if it panics or returns `Err`. `Ava.Testing` has `Assert.Equal` and `Assert.True`. Not built yet. | 2026-12-28 |
+| D202 | Tool details | Commands: `new`, `build`, `run`, `test`, `bench`, `add`, `remove`, `restore`, `clean`. Sources are in `src`, and `tests` is only for `ava test`. Packages are kept in `~/.ava/packages`. The newest version that fits is chosen and kept by `ava.lock` until `ava restore --update`. Installing runs no code, and `ava add` names packages with `unsafe` code. `bench`, `add`, `remove`, `restore`, and everything about packages are not built yet. | 2026-12-28 |
+| D203 | Tests | **`[Test] static void Adds()`**, also `async Task`. A test fails if it panics or returns `Err`. `Ava.Testing` has `Assert.Equal` and `Assert.True`. | 2026-12-28 |
 | D204 | Equal names | Two packages can use the same namespace. Using a name that both declare is an **error** until one gets a short name. A repository can hold several projects; a workspace file comes later. Not built yet. | 2026-12-28 |
 | D205 | Name lookup | A name means, in this order: a short name of the file, a type in its own namespace and those around it, a type in an imported namespace, and a type in `Ava`. Two imports with the same name are an error **only where the name is used**. | 2026-12-28 |
 | D206 | Namespace rules | Programs cannot declare types in `Ava` or below it. A type and a namespace cannot have the same full name. `namespace` and `using` come in either order, before all types. | 2026-12-28 |
@@ -235,13 +235,20 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D209 | Choosing an extension | The **nearest namespace** comes first (D205), then the most specific type. Members that cannot be used, such as private ones, do not get in the way. `this string? text` allows null. | 2026-12-28 |
 | D210 | One indexer per type | A type can have one indexer, because there is no overloading. **An extension indexer for a type that already has a public one is an error.** Arrays and slices only have one for a single value. | 2026-12-28 |
 | D211 | Internal | **`internal` members and types can be used only inside their package** (D81). Types are internal unless they are marked `public`. | 2026-12-28 |
-| D212 | Unsafe classes | All code in an **`unsafe class`** or struct is unsafe, but safe code can use it. Its author answers for the tasks that it starts. | 2026-12-28 |
+| D212 | Unsafe classes | All code in an **`unsafe class`** or struct is unsafe, but safe code can use it. Its author answers for the tasks that it starts, but callers are told what they share if a function returns a task or something that contains one. | 2026-12-28 |
 | D213 | Promise of derived classes | A class that derives from one that implements `ISendable` (D198) **must make the same promise**. | 2026-12-28 |
 | D214 | Atomic operations on fields | **`Atomic.Exchange(field, value)`** and **`Atomic.CompareExchange(field, expected, value)`** in unsafe code, for `int` and `long` fields of objects. | 2026-12-28 |
 | D215 | Namespaces of packages | The files of a library package **must have a `namespace`**. | 2026-12-28 |
 | D216 | Direct runtime calls | **`[Direct]`** calls a short function of Ava's own runtime (`ava_…`) without preparing for a garbage collection. | 2026-12-28 |
 | D217 | Built-in requirements | `IEquatable`, `ISendable`, and `Sendable` **stay in the compiler**, because it decides which types meet them. This amends D189 and D190. | 2026-12-28 |
 | D218 | Editor support | After part 7 of step 11 (D201): **several errors at once and warnings**, whose severity can be chosen, then a **language server and a VS Code extension**. Not built yet. | 2026-12-28 |
+| D219 | Build output | The commands write only to **`build/`** in the project. `ava clean` deletes only the program and the test program there. | 2026-12-28 |
+| D220 | Where a test failed | A panic in `ava test` shows the **file and line of each call** that led to it, without those inside the library. | 2026-12-28 |
+| D221 | Time limit of tests | **60 seconds** for each test. `--timeout` changes it. | 2026-12-28 |
+| D222 | Output and input of tests | What a test prints is shown only if it fails, and shortened if it is very long. Tests have no input. | 2026-12-28 |
+| D223 | Building libraries | `ava build` only **checks a library for errors**, because it is compiled together with the programs that use it (D200). | 2026-12-28 |
+| D224 | Ignored sources | Files and folders in `src` and `tests` whose names start with `.` are ignored, and so are links to folders. | 2026-12-28 |
+| D225 | Benchmarks | `ava bench` (D202) comes with **step 12**, because it needs optimized programs. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -465,7 +472,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D218 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D225 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -478,7 +485,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D218 | See Section 3 | Accepted 2026-12-27 |
+| D1–D225 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |
