@@ -184,6 +184,24 @@ internal static class NetworkTests
             var isUnknown = await TcpStream.Connect("no-such-name.invalid:1") is Err({ Kind: NetworkErrorKind.NotFound });
             if (isInUse && isUnknown && refused == address + ": Connection refused") { return Ok(42); } return Ok(1);
             """, stress: false),
+        ("network: connecting without IPv6", () =>
+        {
+            // 'localhost' often stands for ::1 first, for which there is no socket here.
+            var directory = Directory.CreateTempSubdirectory("ava-network-");
+            try
+            {
+                var source = Path.Combine(directory.FullName, "socket.c");
+                var library = Path.Combine(directory.FullName, "socket.so");
+                File.WriteAllText(source, "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <errno.h>\nint socket(int f, int t, int p) { if (f == 10) { errno = EAFNOSUPPORT; return -1; } return ((int (*)(int, int, int))dlsym(RTLD_NEXT, \"socket\"))(f, t, p); }");
+                Assert.Equal(0, Run("cc", ["-shared", "-fPIC", source, "-o", library, "-ldl"]).ExitCode);
+                var program = "using Ava.Net; class Program { static async Task<Result<int, NetworkError>> Go() { var l = TcpListener.Listen(\"127.0.0.1:0\")?; var a = \"localhost:\" + l.LocalAddress.Port; using (var s = (await TcpStream.Connect(a))?) { } l.Dispose(); return await TcpStream.Connect(a) switch { Err({ Kind: NetworkErrorKind.Refused }) => Ok(42), _ => Ok(1) }; } static async Task<int> Main() => await Go() switch { Ok(var n) => n, Err(_) => 2 }; }";
+                Assert.Equal((42, ""), BuildAndRun(program, [("LD_PRELOAD", library)]));
+            }
+            finally
+            {
+                directory.Delete(recursive: true);
+            }
+        }),
         ("network: buffers are not shared", () => AssertProgramError("using Ava.Net;", "static async Task<Result<(), NetworkError>> F(TcpStream s) { var b = new byte[4]; var t = s.Read(b[..]); b[0] = 1; (await t)?; return Ok(()); } static void Main() { }", "not sendable")),
     ];
 

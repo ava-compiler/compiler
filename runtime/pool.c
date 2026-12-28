@@ -314,7 +314,12 @@ uint32_t ava_pool_watch(int32_t descriptor, int32_t wanted) {
     };
     if (epoll_ctl(epoll_descriptor, EPOLL_CTL_MOD, descriptor, &event) == 0)
         return 1;
-    return errno == ENOENT && epoll_ctl(epoll_descriptor, EPOLL_CTL_ADD, descriptor, &event) == 0;
+    if (errno == ENOENT && epoll_ctl(epoll_descriptor, EPOLL_CTL_ADD, descriptor, &event) == 0)
+        return 1;
+    /* Going on as if the descriptor were ready would only try again forever. */
+    if (errno == ENOMEM || errno == ENOSPC)
+        ava_fatal("Ava panic: the system cannot watch more file descriptors\n");
+    return 0;
 }
 
 /* Returns four times a descriptor that is ready, plus what it is ready for, or -1 if there is none. */

@@ -22,27 +22,37 @@ public unsafe sealed class TcpStream : IDisposable, ISendable
         // An accepted or new connection reaches even a canceled task, so a loop has to stop here.
         await Task.CheckCanceled();
         var addresses = (await Lookup.FindAsync(address))?;
-        var code = 0;
+        NetworkError? failure = null;
         foreach (var remote in addresses)
         {
-            using var added = new NewSocket(Socket.Create(remote, Socket.StreamType())?);
-            code = added.Socket.Connect(remote);
-            // It goes on in the background, also after an interruption.
-            if (code == 115 || code == 4)
+            var created = Socket.Create(remote, Socket.StreamType());
+            if (created is Ok(var socket))
             {
-                code = 0;
-                while (code == 0 && !added.Socket.IsConnected())
+                using var added = new NewSocket(socket);
+                var code = socket.Connect(remote);
+                // It goes on in the background, also after an interruption.
+                if (code == 115 || code == 4)
                 {
-                    await Task.UntilWritable(added.Socket.descriptor);
-                    code = added.Socket.ConnectionError();
+                    code = 0;
+                    while (code == 0 && !socket.IsConnected())
+                    {
+                        await Task.UntilWritable(socket.descriptor);
+                        code = socket.ConnectionError();
+                    }
                 }
+                if (code == 0)
+                {
+                    return Ok(new TcpStream(added.Take(), remote));
+                }
+                failure = NetworkError.FromCode(code, address);
             }
-            if (code == 0)
+            else if (created is Err(var error) && failure == null)
             {
-                return Ok(new TcpStream(added.Take(), remote));
+                // Without IPv6, for example. What went wrong with another address says more.
+                failure = error;
             }
         }
-        return Err(NetworkError.FromCode(code, address));
+        return Err(failure switch { NetworkError error => error, null => panic() });
     }
 
     // Waits until there is something, and returns how many bytes that is. 0 means that the other side has finished.
