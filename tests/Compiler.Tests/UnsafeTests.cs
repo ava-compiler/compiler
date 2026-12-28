@@ -177,7 +177,10 @@ internal static partial class Program
         ("arena allocation after dispose", () => AssertPanicUnsafe("var arena = new Arena(); arena.Dispose(); arena.Allocate(1); return 0;", "the arena is disposed")),
         ("arena reset after dispose", () => AssertPanicUnsafe("var arena = new Arena(); arena.Dispose(); arena.Reset(); return 0;", "the arena is disposed")),
         ("arena negative allocation", () => AssertPanicUnsafe("new Arena().Allocate(-5); return 0;", "invalid allocation size")),
-        ("unused library code is left out", () => Assert.Contains("ava_arena", AvaCompiler.CompileToAssembly(Wrap("return 0;")), negate: true)),
+        ("arena clears what was used before", () => AssertProgram("", "static unsafe int Main() { var a = new Arena(); for (var r = 0; r < 5; r++) { for (var i = 1; i < 60; i++) { var n = i * i * 37 % 9000 + r * 1000; var p = (byte*)a.Allocate(n); if ((long)p % 16L != 0L) { return 1; } for (var j = 0; j < n; j++) { if (p[j] != 0) { return 2; } p[j] = 255; } } a.Reset(); } a.Dispose(); a.Dispose(); return 42; }", 42)),
+        ("arena with a size that is too large", () => AssertProgramPanic("", "static unsafe int Main() { new Arena().Allocate(9223372036854775807L); return 0; }", "out of memory")),
+        ("used library code is there", () => Assert.Contains("Arena_Allocate:", AvaCompiler.CompileToAssembly("using Ava.Memory; " + Wrap("unsafe { new Arena().Allocate(1); } return 0;")))),
+        ("unused library code is left out", () => Assert.Contains("Arena_Allocate:", AvaCompiler.CompileToAssembly(Wrap("return 0;")), negate: true)),
 
         // What safe code cannot do.
         ("safe dereference diagnostic", () => AssertSafeError("static int F(int* p) => *p;", "Pointers can only be used in unsafe code")),

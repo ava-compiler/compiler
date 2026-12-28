@@ -1,0 +1,137 @@
+namespace Ava.Text;
+
+// The shortest text that gives the same floating-point number when it is read again. The largest and smallest
+// numbers have an exponent, as in 1.5E+20.
+internal unsafe sealed class FloatText
+{
+    FloatText() { }
+
+    [Import("snprintf")]
+    static extern int Print(byte* target, long size, string format, int precision, double value);
+
+    [Import("strtod")]
+    static extern double ReadDouble(byte* text, byte** end);
+
+    [Import("strtof")]
+    static extern float ReadFloat(byte* text, byte** end);
+
+    internal static string From(double value, bool isFloat)
+    {
+        if (value != value)
+        {
+            return "NaN";
+        }
+        var sign = "";
+        var magnitude = value;
+        if (value < 0 || 1 / value < 0)
+        {
+            sign = "-";
+            magnitude = -value;
+        }
+        if (magnitude == 0)
+        {
+            return sign + "0";
+        }
+        if (magnitude > 1.7976931348623157e308)
+        {
+            return sign + "Infinity";
+        }
+
+        // This gives d.ddde+xx.
+        var text = new byte[32];
+        var count = Write(magnitude, isFloat, text);
+        var at = count + 1;
+        if (count == 1)
+        {
+            at = 1;
+        }
+        var exponent = 0;
+        for (var i = at + 2; text[i] != 0; i++)
+        {
+            exponent = exponent * 10 + (text[i] - '0');
+        }
+        if (text[at + 1] == '-')
+        {
+            exponent = -exponent;
+        }
+        while (count > 1 && text[count] == '0')
+        {
+            count--;
+        }
+
+        // Without the point.
+        for (var i = 1; i < count; i++)
+        {
+            text[i] = text[i + 1];
+        }
+        return sign + Place(TextOperations.Start(text, count), exponent);
+    }
+
+    // Puts the point after the first digit and as many more as the exponent says.
+    static string Place(string digits, int exponent)
+    {
+        if (exponent < -4 || exponent > 15)
+        {
+            var result = digits;
+            if (digits.Length > 1)
+            {
+                result = digits[..1] + "." + digits[1..];
+            }
+            if (exponent < 0)
+            {
+                return result + "E-" + Pad(-exponent);
+            }
+            return result + "E+" + Pad(exponent);
+        }
+        if (exponent < 0)
+        {
+            return "0." + "000"[..-exponent - 1] + digits;
+        }
+        if (digits.Length <= exponent + 1)
+        {
+            return digits + "000000000000000"[..exponent + 1 - digits.Length];
+        }
+        return digits[..exponent + 1] + "." + digits[exponent + 1..];
+    }
+
+    static string Pad(int exponent)
+    {
+        if (exponent < 10)
+        {
+            return "0" + exponent;
+        }
+        return exponent.ToString();
+    }
+
+    // Writes as few digits as needed, perhaps with zeros at the end, and returns how many.
+    static int Write(double magnitude, bool isFloat, byte[] text)
+    {
+        // Every number with so few digits survives being a double or a float, so fewer need not be tried.
+        var count = 15;
+        var most = 17;
+        var smallest = 2.2250738585072014e-308;
+        if (isFloat)
+        {
+            count = 6;
+            most = 9;
+            smallest = 1.17549435e-38;
+        }
+        if (magnitude < smallest)
+        {
+            // Those near zero are less exact.
+            count = 1;
+        }
+        fixed (byte* start = text)
+        {
+            while (true)
+            {
+                Print(start, text.Length, "%.*e", count - 1, magnitude);
+                if (count == most || (isFloat && ReadFloat(start, null) == magnitude) || (!isFloat && ReadDouble(start, null) == magnitude))
+                {
+                    return count;
+                }
+                count++;
+            }
+        }
+    }
+}

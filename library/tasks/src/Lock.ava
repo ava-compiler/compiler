@@ -29,7 +29,7 @@ public unsafe sealed class Lock<T> : Shared, ISendable
         var thread = Runtime.ThreadId();
         if (owner == thread)
         {
-            Runtime.PanicLockHeld();
+            Runtime.Panic("Ava panic: this code already holds the lock");
         }
         CheckGroup();
         if (!ChangeState(0, 1))
@@ -49,7 +49,7 @@ public unsafe sealed class Lock<T> : Shared, ISendable
     {
         if (kind == LockKind.Spin)
         {
-            Runtime.PanicSpinAsync();
+            Runtime.Panic("Ava panic: a lock of kind 'Spin' cannot be used with 'WithAsync'");
         }
         CheckGroup();
         var result = Task<R>.Create();
@@ -106,7 +106,7 @@ public unsafe sealed class Lock<T> : Shared, ISendable
     {
         if (ownerGroup is TaskGroup group && group.Contains(Scheduler.CurrentGroup()))
         {
-            Runtime.PanicLockHeld();
+            Runtime.Panic("Ava panic: this code already holds the lock");
         }
     }
 

@@ -13,12 +13,6 @@ internal unsafe sealed class TextOperations
     [Import("ava_string_copy"), Direct]
     static extern void Copy(string source, int start, byte[] target, int at, int count);
 
-    [Import("ava_panic_index_out_of_range"), Direct]
-    static extern void PanicOutOfRange();
-
-    [Import("ava_panic_inside_character"), Direct]
-    static extern void PanicInsideCharacter();
-
     static string Concat(string left, string right)
     {
         if (left.Length == 0)
@@ -41,11 +35,11 @@ internal unsafe sealed class TextOperations
     {
         if (start < 0 || start > end || end > text.Length)
         {
-            PanicOutOfRange();
+            Panic.With("Ava panic: index out of range");
         }
         if (IsInside(text, start) || IsInside(text, end))
         {
-            PanicInsideCharacter();
+            Panic.With("Ava panic: the index is inside a character of the string");
         }
         if (end - start == text.Length)
         {
@@ -107,25 +101,11 @@ internal unsafe sealed class TextOperations
         false => FromDigits((ulong)value, false),
     };
 
-    [Import("ava_double_to_text"), Direct]
-    static extern int WriteDouble(double value, byte[] target);
+    static string FromDouble(double value) => FloatText.From(value, false);
 
-    [Import("ava_float_to_text"), Direct]
-    static extern int WriteFloat(float value, byte[] target);
+    static string FromFloat(float value) => FloatText.From(value, true);
 
-    static string FromDouble(double value)
-    {
-        var bytes = new byte[32];
-        return Start(bytes, WriteDouble(value, bytes));
-    }
-
-    static string FromFloat(float value)
-    {
-        var bytes = new byte[32];
-        return Start(bytes, WriteFloat(value, bytes));
-    }
-
-    static string Start(byte[] bytes, int count)
+    internal static string Start(byte[] bytes, int count)
     {
         var result = new byte[count];
         for (var index = 0; index < count; index++)

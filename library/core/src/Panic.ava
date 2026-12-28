@@ -1,0 +1,10 @@
+namespace Ava;
+
+internal unsafe sealed class Panic
+{
+    Panic() { }
+
+    // Ends the program with the message.
+    [Import("ava_panic_with"), Direct]
+    internal static extern void With(string message);
+}

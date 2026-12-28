@@ -9,7 +9,7 @@ public unsafe sealed class Assert
     {
         if (expected != actual)
         {
-            PanicNotEqual();
+            Panic("Assert.Equal failed: the values differ");
         }
     }
 
@@ -17,13 +17,11 @@ public unsafe sealed class Assert
     {
         if (!value)
         {
-            PanicNotTrue();
+            Panic("Assert.True failed: the value is false");
         }
     }
 
-    [Import("ava_panic_not_equal"), Direct]
-    static extern void PanicNotEqual();
-
-    [Import("ava_panic_not_true"), Direct]
-    static extern void PanicNotTrue();
+    // Ends the test with the message.
+    [Import("ava_panic_with"), Direct]
+    static extern void Panic(string message);
 }

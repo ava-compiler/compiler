@@ -1,31 +1,115 @@
 namespace Ava.Memory;
 
-public sealed class Arena : IDisposable
+// Memory that is freed all at once. It comes from chunks, each at least twice as large as the one before.
+public unsafe sealed class Arena : IDisposable
 {
-    void* state;
+    // The newest and largest one, which allocation is filling.
+    ArenaChunk* chunk;
 
-    [Import("ava_arena_create"), Direct]
-    static extern void* CreateState();
+    // How many bytes of its contents are in use, and how many may not be zero, because they were in use earlier.
+    long used;
+    long dirty;
+    bool isDisposed;
 
-    [Import("ava_arena_allocate"), Direct]
-    static extern void* AllocateBytes(void* state, long size);
+    public unsafe Arena() { }
 
-    [Import("ava_arena_reset"), Direct]
-    static extern void ResetState(void* state);
+    // Returns zeroed memory that is aligned to 16 bytes.
+    public unsafe void* Allocate(long size)
+    {
+        CheckDisposed();
+        if (size < 0 || size > 1L << 62)
+        {
+            // This says what is wrong.
+            return Memory.Allocate(size);
+        }
+        var needed = size + 15 & ~15L;
+        if (needed == 0)
+        {
+            needed = 16;
+        }
+        if (chunk == null || chunk->size - used < needed)
+        {
+            AddChunk(needed);
+        }
+        var memory = (byte*)(chunk + 1) + used;
+        if (used < dirty)
+        {
+            var end = used + needed;
+            if (end > dirty)
+            {
+                end = dirty;
+            }
+            Memory.Clear(memory, end - used);
+        }
+        used += needed;
+        return memory;
+    }
 
-    [Import("ava_arena_dispose"), Direct]
-    static extern void DisposeState(void* state);
-
-    public unsafe Arena() => state = CreateState();
-    public unsafe void* Allocate(long size) => AllocateBytes(state, size);
-    public unsafe void Reset() => ResetState(state);
+    // Keeps the largest chunk, so that an arena that is filled again and again soon stops allocating.
+    public unsafe void Reset()
+    {
+        CheckDisposed();
+        if (chunk != null)
+        {
+            FreeChunks(chunk->previous);
+            chunk->previous = null;
+        }
+        if (used > dirty)
+        {
+            dirty = used;
+        }
+        used = 0;
+    }
 
     public void Dispose()
     {
-        unsafe
+        FreeChunks(chunk);
+        chunk = null;
+        isDisposed = true;
+    }
+
+    void CheckDisposed()
+    {
+        if (isDisposed)
         {
-            DisposeState(state);
-            state = null;
+            Panic.With("Ava panic: the arena is disposed");
         }
     }
+
+    void AddChunk(long needed)
+    {
+        var size = 65536L;
+        if (chunk != null)
+        {
+            size = chunk->size * 2;
+        }
+        if (size < needed)
+        {
+            size = needed;
+        }
+        var added = (ArenaChunk*)Memory.Allocate(sizeof(ArenaChunk) + size);
+        added->previous = chunk;
+        added->size = size;
+        chunk = added;
+        used = 0;
+        dirty = 0;
+    }
+
+    static void FreeChunks(ArenaChunk* newest)
+    {
+        var next = newest;
+        while (next != null)
+        {
+            var previous = next->previous;
+            Memory.Free(next);
+            next = previous;
+        }
+    }
+}
+
+// Comes before the contents of a chunk. It has 16 bytes, so that they are aligned as well.
+internal struct ArenaChunk
+{
+    internal ArenaChunk* previous;
+    internal long size;
 }

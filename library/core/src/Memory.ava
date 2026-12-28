@@ -10,6 +10,10 @@ public sealed class Memory
     [Import("ava_memory_free"), Direct]
     static extern void FreeBytes(void* memory);
 
+    [Import("ava_memory_clear"), Direct]
+    static extern void ClearBytes(void* memory, long size);
+
     public static unsafe void* Allocate(long size) => AllocateBytes(size);
     public static unsafe void Free(void* memory) => FreeBytes(memory);
+    internal static unsafe void Clear(void* memory, long size) => ClearBytes(memory, size);
 }

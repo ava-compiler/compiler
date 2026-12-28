@@ -44,12 +44,7 @@ internal unsafe sealed class Runtime
     [Import("ava_pool_next_event"), Direct]
     internal static extern long NextEvent(bool isFirst);
 
-    [Import("ava_panic_closed_group"), Direct]
-    internal static extern void PanicClosedGroup();
-
-    [Import("ava_panic_spin_async"), Direct]
-    internal static extern void PanicSpinAsync();
-
-    [Import("ava_panic_lock_held"), Direct]
-    internal static extern void PanicLockHeld();
+    // Ends the program with the message.
+    [Import("ava_panic_with"), Direct]
+    internal static extern void Panic(string message);
 }

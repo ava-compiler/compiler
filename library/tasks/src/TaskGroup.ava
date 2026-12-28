@@ -162,7 +162,7 @@ public unsafe sealed class TaskGroup : Shared, ISendable
         Enter();
         if (isClosed)
         {
-            Runtime.PanicClosedGroup();
+            Runtime.Panic("Ava panic: the task group has already ended");
         }
         work.nextMember = firstMember;
         if (firstMember is Work first)
