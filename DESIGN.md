@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.44 — high-level design, project identity, and cross-cutting semantics settled (234 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (242 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -258,6 +258,14 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D232 | Equal full names | Each package uses its own type. A program **cannot use a full name that two packages declare**, because a short name cannot tell them apart either. This amends D204. | 2026-12-28 |
 | D233 | Versions of the library | `ava/core`, `ava/tasks`, and `ava/std` exist only in the version that comes with Ava, or as a folder through `replace`, until they have an address. | 2026-12-28 |
 | D234 | Git servers | **Every address that Git can read** is allowed, with a warning if it is not encrypted. Ava never asks for passwords. | 2026-12-28 |
+| D235 | Loops | **`for` and `foreach`**. The variable of a `foreach` is **new in each round** and cannot be assigned. That of a `for` is **shared by all rounds**, as in C#, which settles what D39 means by per-iteration capture. | 2026-12-28 |
+| D236 | What `foreach` accepts | Arrays, slices, strings, and every type with **`GetEnumerator()`**, whose result has `MoveNext()` and `Current`. It is disposed of if it implements `IDisposable`. | 2026-12-28 |
+| D237 | Compound assignment | `+=` and the like, `++`, and `--` are **statements only**. Each part of the target is evaluated once. | 2026-12-28 |
+| D238 | `char` | **A whole Unicode character of 32 bits**, more precisely a scalar value. Numbers become one only through a checked cast. | 2026-12-28 |
+| D239 | Strings | **`Length` and indexes count UTF-8 bytes**, and `foreach` gives characters. A slice that would cut a character apart **panics**. This extends D102. | 2026-12-28 |
+| D240 | Joining strings | **`+`** joins a string with numbers, `bool`, `char`, strings, and every type with **`string ToString()`**, but nothing that may be null. | 2026-12-28 |
+| D241 | Floating-point numbers | **`float` and `double`** follow IEEE 754. Every integer type converts to them implicitly, and only a checked cast converts back. **Patterns cannot test for them**; `when` can. | 2026-12-28 |
+| D242 | Marker for strings | **`[Language("Text")]`** marks the library class with what the language needs for strings, in addition to those of D197. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -299,7 +307,8 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Default equality: primitives/enums/strings by value, classes/arrays/interfaces by reference, eligible structs/tuples field-wise; slices/functions have no default `==`; no user-defined `==` in v1. Hashing follows equality.
 - `()` is the unit type/value. `Never` is the value-less bottom type assigned to panic and other diverging expressions, allowing them in any expression context.
 - Integer types are `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, and `ulong`. Widening is implicit, direct `int` literals convert when representable, explicit casts check range, and arithmetic follows D90 promotion/signedness rules.
-- Still open: `never` surface syntax, and the choices of part 6 of step 11 that Q61 lists.
+- `float`, `double`, and `char` follow D238 and D241, and strings D239 and D240.
+- Still open: `never` surface syntax.
 
 **Platform, backend, and compiler (D4, D11–D13, D24, D31, D41, D51, D62, D75, D83).**
 
@@ -439,7 +448,7 @@ The high-level shape and cross-cutting semantics are settled. The following need
 | ID | Topic | Key questions to settle |
 |----|-------|-------------------------|
 | Q60 | Compiler internals | Exact pass list and ordering; capability/definite-assignment analysis boundaries; split between machine IR, instruction selection, and register allocation; full DWARF variable/type information; optimization priorities; repo/directory layout. |
-| Q61 | Concrete type/declaration specification | **Built in part 6 of step 11 (D201), but not yet approved:** `char` is a 32-bit Unicode scalar value; `Length` and indexes of strings count UTF-8 bytes, and slices panic inside a character; `+` joins strings with numbers, `bool`, `char`, and types with `string ToString()`; integers convert implicitly to `float` and `double`; patterns cannot test for floating-point numbers; `++` and `+=` are statements only; the variable of a `foreach` is new in each round and cannot be assigned, while that of a `for` is shared by all rounds, which D39 could be read to exclude; a `[Language("Text")]` marker (D197). Also open: panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
+| Q61 | Concrete type/declaration specification | Panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
 | Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
 | Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
 | Q65 | Library types | What `await`, `?`, and `using` require of a type; building without the standard library (D179). |
@@ -481,7 +490,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D234 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D242 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -494,7 +503,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D234 | See Section 3 | Accepted 2026-12-27 |
+| D1–D242 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |
