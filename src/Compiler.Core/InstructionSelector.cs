@@ -228,9 +228,9 @@ internal sealed class InstructionSelector
     private void SelectBlock(MirBasicBlock block)
     {
         // A comparison used only by this block's branch sets the flags directly.
+        // Constants after it generate no code.
         var fused = block.Terminator is MirBranch conditional
-            && block.Instructions.Count != 0
-            && block.Instructions[^1].Instruction is MirBinary comparison
+            && block.Instructions.LastOrDefault(located => located.Instruction is not MirConstant)?.Instruction is MirBinary comparison
             && comparison.Destination == conditional.Condition
             && MirValues.IsComparison(comparison.Operator)
             && useCounts[comparison.Destination] == 1

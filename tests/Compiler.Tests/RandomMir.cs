@@ -35,24 +35,45 @@ internal sealed class RandomMir
     // Whether there are also loads, stores, and calls.
     private readonly bool usesMemory;
 
-    private RandomMir(int seed, bool usesMemory = false)
+    // Whether many blocks do nothing but find out where to go.
+    private readonly bool hasTests;
+
+    private RandomMir(int seed, bool usesMemory = false, bool hasTests = false)
     {
         this.usesMemory = usesMemory;
+        this.hasTests = hasTests;
         random = new Random(seed);
         isSimple = seed % 2 == 0;
     }
 
     /// <summary>Requires that functions do the same after all passes, which run twice as they do after inlining.</summary>
     /// <returns>How many runs came to an end.</returns>
-    public static int CompareOptimized(int firstSeed, int count)
+    public static int CompareOptimized(int firstSeed, int count, bool hasTests = false) =>
+        CompareRuns(firstSeed, count, blocks => Optimizer.Optimize(Optimizer.Optimize(blocks, Context), Context), hasTests);
+
+    /// <summary>Requires that functions do the same after <see cref="JumpThreading"/>.</summary>
+    /// <returns>How many functions it changed.</returns>
+    public static int CompareThreaded(int firstSeed, int count)
+    {
+        var changed = 0;
+        CompareRuns(firstSeed, count, blocks =>
+        {
+            var result = JumpThreading.Run(blocks, Context);
+            changed += ReferenceEquals(result, blocks) ? 0 : 1;
+            return result;
+        }, hasTests: true);
+        return changed;
+    }
+
+    private static int CompareRuns(int firstSeed, int count, Func<IReadOnlyList<MirBasicBlock>, IReadOnlyList<MirBasicBlock>> optimize, bool hasTests = false)
     {
         var finished = 0;
         for (var seed = firstSeed; seed < firstSeed + count; seed++)
         {
-            var function = new RandomMir(seed, usesMemory: true);
+            var function = new RandomMir(seed, usesMemory: true, hasTests);
             var blocks = function.Create();
             Assert.Equal("", MirVerifier.FindProblem(blocks, Context) ?? "");
-            var result = Optimizer.Optimize(Optimizer.Optimize(blocks, Context), Context);
+            var result = optimize(blocks);
             Assert.Equal("", MirVerifier.FindProblem(result, Context) ?? "");
             for (var run = 0; run < 8; run++)
             {
@@ -190,6 +211,20 @@ internal sealed class RandomMir
                 phis.Add(new MirPhi(Define(type, known), type, []));
             }
             var instructions = new List<MirInstruction>();
+            if (hasTests && phis.Count != 0 && block.Terminator is MirBranch test && random.Next(3) != 0)
+            {
+                phis.Add(new MirPhi(Define(ScalarType.Bool, known), ScalarType.Bool, []));
+                var condition = phis[^1].Destination;
+                if (random.Next(2) == 0)
+                {
+                    var limit = Constant(ScalarType.Int, (ulong)random.Next(11), known);
+                    phis.Add(new MirPhi(Define(ScalarType.Int, known), ScalarType.Int, []));
+                    condition = Define(ScalarType.Bool, known);
+                    instructions.AddRange([limit, new MirBinary(condition, Pick(Comparisons), phis[^1].Destination, limit.Destination, ScalarType.Int)]);
+                }
+                created.Add(id, Block(id, [.. block.Predecessors], test with { Condition = condition }, [.. instructions]) with { Phis = phis });
+                continue;
+            }
             if (id == 0)
             {
                 instructions.AddRange([Constant(ScalarType.Bool, 0, known), Constant(ScalarType.Bool, 1, known), Constant(ScalarType.Int, 0, known), Constant(ScalarType.Int, 10, known)]);
@@ -223,6 +258,12 @@ internal sealed class RandomMir
                 foreach (var predecessor in block.Predecessors)
                 {
                     var known = values[predecessor].Where(value => IsSimilar(types[value], phi.Type)).ToArray();
+                    if (hasTests && random.Next(2) == 0)
+                    {
+                        var constants = created.Values.SelectMany(other => other.Instructions).Select(located => located.Instruction).OfType<MirConstant>()
+                            .Select(constant => constant.Destination).Intersect(known).ToArray();
+                        known = constants.Length != 0 ? constants : known;
+                    }
 
                     // A value that comes after the phi is often its next one.
                     var later = known.Where(value => value > phi.Destination).Take(6).ToArray();

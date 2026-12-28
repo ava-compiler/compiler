@@ -19,6 +19,7 @@ internal static class Optimizer
     private static readonly Pass[] Passes =
     [
         ConstantFolding.Run,
+        JumpThreading.Run,
         CopyPropagation.Run,
         CommonSubexpressions.Run,
         RangeChecks.Run,
