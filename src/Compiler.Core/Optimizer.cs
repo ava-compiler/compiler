@@ -23,14 +23,16 @@ internal static class Optimizer
         DeadCode.Run,
     ];
 
-    public static IReadOnlyList<MirBasicBlock> Optimize(IReadOnlyList<MirBasicBlock> blocks, Context context)
+    public static MirFunction Optimize(MirFunction function)
     {
+        var blocks = function.Blocks;
+        var context = new Context(function.Pauses, function.ParameterCount);
         MirVerifier.Check(blocks, context, "building");
         foreach (var pass in Passes)
         {
             blocks = pass(blocks, context);
             MirVerifier.Check(blocks, context, pass.Method.DeclaringType!.Name);
         }
-        return blocks;
+        return function with { Blocks = blocks };
     }
 }

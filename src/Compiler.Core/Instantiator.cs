@@ -117,27 +117,40 @@ internal sealed class Instantiator
         var entryPoint = program.EntryPoint!;
         var thunks = new List<MirThunk>();
         var thunkSymbols = new Dictionary<MethodReference, string>();
+        var dispatch = new Dictionary<string, IReadOnlyDictionary<int, DispatchTarget>>();
         foreach (var (type, used) in dispatchers)
         {
             foreach (var method in used.Methods)
             {
                 var row = new SortedDictionary<int, string>();
+                var targets = new Dictionary<int, DispatchTarget>();
                 foreach (var implementer in used.Types)
-                    row.Add(objectTypes.IndexOf(implementer), DispatchTarget(FindImplementation(implementer, method)));
-                tables.DefineDispatch(new DispatchEntity(type, method), row);
+                {
+                    var implementation = FindImplementation(implementer, method);
+                    var (symbol, dictionary) = DescribeCall(implementation);
+                    row.Add(objectTypes.IndexOf(implementer), FindThunk(implementation));
+                    targets.Add(objectTypes.IndexOf(implementer), new DispatchTarget(symbol, dictionary));
+                }
+                var entity = new DispatchEntity(type, method);
+                tables.DefineDispatch(entity, row);
+                dispatch.Add(tables.LabelOf(entity), targets);
             }
         }
+        var locations = new InlinedLocations();
+        var lowerings = shapes.Values.Where(shape => shape.Lowering is not null).ToDictionary(shape => shape.Function.Symbol, shape => shape.Lowering!);
+        var functions = ProgramOptimizer.Optimize([.. shapes.Values.Select(shape => shape.Function)], tables.Describe(dispatch, objectTypes), locations);
         return new MirProgram(
-            shapes.Values.Select(shape => shape.Function).ToArray(),
+            functions.Select(function => lowerings.TryGetValue(function.Symbol, out var lower) ? lower(function) : function).ToArray(),
             thunks,
             OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray(),
             objectTypes,
             tables,
+            locations,
             SymbolOf(new MethodReference(entryPoint, [])),
             entryPoint.ReturnType != AvaType.Unit);
 
         // Callers through an interface do not know the dictionary, so a thunk supplies it.
-        string DispatchTarget(MethodReference method)
+        string FindThunk(MethodReference method)
         {
             var (symbol, dictionary) = DescribeCall(method);
             if (dictionary is null)

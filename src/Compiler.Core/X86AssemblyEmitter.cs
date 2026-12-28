@@ -20,6 +20,7 @@ internal sealed class X86AssemblyEmitter
     private readonly MachineFunction function;
     private readonly RegisterAllocation allocation;
     private readonly SourceSet sources;
+    private readonly InlinedLocations locations;
     private readonly string symbol;
     private readonly GcMetadata metadata;
     private readonly IReadOnlyDictionary<MachineInstruction, IReadOnlyList<int>> safepointReferences;
@@ -35,8 +36,10 @@ internal sealed class X86AssemblyEmitter
         MachineFunction function,
         RegisterAllocation allocation,
         SourceSet sources,
+        InlinedLocations locations,
         GcMetadata metadata)
     {
+        this.locations = locations;
         this.metadata = metadata;
         safepointReferences = Liveness.FindSafepointReferences(function);
         this.output = output;
@@ -85,7 +88,7 @@ internal sealed class X86AssemblyEmitter
         {
             var function = InstructionSelector.Select(mirFunction);
             var allocation = RegisterAllocator.Allocate(function, registers);
-            new X86AssemblyEmitter(output, function, allocation, sources, metadata).EmitFunction();
+            new X86AssemblyEmitter(output, function, allocation, sources, program.Locations, metadata).EmitFunction();
         }
 
         foreach (var thunk in program.Thunks)
@@ -707,7 +710,7 @@ internal sealed class X86AssemblyEmitter
 
     private void EmitLocation(int sourceOffset)
     {
-        var location = sources.Locate(sourceOffset);
+        var location = sources.Locate(locations.OffsetOf(sourceOffset));
         if (location == lastLocation)
             return;
         Line($".loc {location.File + 1} {location.Line} {location.Column}");

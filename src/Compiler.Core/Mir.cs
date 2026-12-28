@@ -7,6 +7,7 @@ internal sealed record MirProgram(
     IReadOnlyList<(string Symbol, string? Dictionary)> StaticInitializers,
     ObjectTypeTable ObjectTypes,
     RuntimeTables Tables,
+    InlinedLocations Locations,
     string EntryPointSymbol,
     bool EntryPointReturnsValue);
 
@@ -16,12 +17,14 @@ internal sealed record MirThunk(string Symbol, string Target, string Dictionary)
 /// <summary>A function's code and what it uses, in which placeholders stand for shared reference types.</summary>
 /// <param name="DictionarySlots">What the code expects in its dictionary, in order.</param>
 /// <param name="Entities">Everything used, whether or not it comes from the dictionary.</param>
+/// <param name="Lowering">The last step for an async function, after which its values have several definitions.</param>
 internal sealed record FunctionCode(
     MirFunction Function,
     IReadOnlyList<RuntimeEntity> DictionarySlots,
     IReadOnlyCollection<RuntimeEntity> Entities,
     IReadOnlyCollection<MethodReference> Methods,
-    IReadOnlyCollection<StaticEntity> StaticReads);
+    IReadOnlyCollection<StaticEntity> StaticReads,
+    Func<MirFunction, MirFunction>? Lowering);
 
 /// <summary>
 /// Values are scalars, identified by number. A struct, tuple, or slice is one value per
@@ -39,6 +42,19 @@ internal sealed record MirFunction(
 {
     /// <summary>Whether C code calls the function, which may leave garbage above parameters smaller than an int.</summary>
     public bool IsCallback { get; init; }
+
+    /// <summary>The blocks where an async function pauses.</summary>
+    public IReadOnlySet<int> Pauses { get; init; } = new HashSet<int>();
+
+    /// <summary>The leaves of the parameters and the dictionary.</summary>
+    public int ParameterCount => ParameterTypes.Sum(type => type.Leaves.Count) + (Dictionary is null ? 0 : 1);
+
+    /// <summary>A number that no value has, and neither has any above it.</summary>
+    public int NextValue => Blocks
+        .SelectMany(block => block.Phis.Select(phi => phi.Destination)
+            .Concat(block.Instructions.SelectMany(located => MirValues.Definitions(located.Instruction).Select(definition => definition.Value))))
+        .Append(ParameterCount - 1)
+        .Max() + 1;
 }
 
 internal sealed record MirBasicBlock(
@@ -302,15 +318,17 @@ internal static class MirBuilder
                     block.Terminator ?? throw new InvalidOperationException($"Block {block.Id} has no terminator."),
                     block.TerminatorOffset))
                 .ToArray();
-            var parameterCount = function.Parameters.Sum(parameter => parameter.Type.Leaves.Count) + (dictionary is null ? 0 : 1);
-            reachable = Optimizer.Optimize(reachable, new Optimizer.Context(pauses.ToHashSet(), parameterCount));
+            Func<MirFunction, MirFunction>? lowering = null;
             if (pauses.Count != 0)
             {
                 var frame = new FrameType(symbol);
                 entities.Add(new TypeIndexEntity(frame));
                 var parameters = Enumerable.Range(0, dictionary is null ? 1 : 2).ToHashSet();
-                reachable = new AsyncLowering(
-                    (ClosureType)function.Parameters[0].Type, frame, (ulong)program.ObjectTypes.IndexOf(frame), parameters, registerCount).Lower(reachable, pauses);
+                var frameIndex = (ulong)program.ObjectTypes.IndexOf(frame);
+                lowering = code => code with
+                {
+                    Blocks = new AsyncLowering((ClosureType)code.ParameterTypes[0], frame, frameIndex, parameters, code.NextValue).Lower(code.Blocks, pauses),
+                };
             }
             var code = new MirFunction(
                 symbol,
@@ -318,8 +336,8 @@ internal static class MirBuilder
                 dictionary,
                 function.ReturnType,
                 reachable,
-                function.Position) { IsCallback = isCallback };
-            return new FunctionCode(code, dictionarySlots, entities, methods, staticReads);
+                function.Position) { IsCallback = isCallback, Pauses = pauses.ToHashSet() };
+            return new FunctionCode(Optimizer.Optimize(code), dictionarySlots, entities, methods, staticReads, lowering);
         }
 
         /// <summary>What 'return' takes, which for an async function is the result of its task.</summary>

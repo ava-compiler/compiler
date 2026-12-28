@@ -123,6 +123,25 @@ internal sealed class RuntimeTables
     /// <param name="functions">What to call for each type index.</param>
     public void DefineDispatch(DispatchEntity entity, SortedDictionary<int, string> functions) => dispatchRows.Add(entity, functions);
 
+    /// <summary>What the dictionaries and type tests will contain. All code has to exist by now.</summary>
+    public ProgramFacts Describe(IReadOnlyDictionary<string, IReadOnlyDictionary<int, DispatchTarget>> dispatch, ObjectTypeTable objectTypes)
+    {
+        var slots = dictionaries.ToDictionary(
+            pair => LabelOf(new DictionaryEntity(pair.Key)),
+            IReadOnlyList<DictionarySlot> (pair) => [.. pair.Value.Select(slot => DescribeSlot(slot, objectTypes))]);
+        var tests = labels.Where(pair => pair.Key is TypeTestEntity).ToDictionary(
+            pair => pair.Value,
+            IReadOnlySet<int> (pair) => objectTypes.Types.Where(((TypeTestEntity)pair.Key).Matches).Select(objectTypes.IndexOf).ToHashSet());
+        return new ProgramFacts(dispatch, slots, tests);
+    }
+
+    private DictionarySlot DescribeSlot(RuntimeEntity slot, ObjectTypeTable objectTypes) => slot switch
+    {
+        TypeIndexEntity type => new DictionarySlot((ulong)objectTypes.IndexOf(type.Type), null),
+        ResourceEntity resource => new DictionarySlot((ulong)resource.Value, null),
+        _ => new DictionarySlot(0, LabelOf(slot)),
+    };
+
     public void Emit(StringBuilder output, ObjectTypeTable objectTypes)
     {
         // Slots may name entities that nothing else mentions, so these come first.
@@ -131,12 +150,10 @@ internal sealed class RuntimeTables
         {
             dictionaryLines.Add($"{LabelOf(new DictionaryEntity(method))}:");
             foreach (var slot in slots)
-                dictionaryLines.Add($"    .quad {slot switch
-                {
-                    TypeIndexEntity type => Number(objectTypes.IndexOf(type.Type)),
-                    ResourceEntity resource => Number(resource.Value),
-                    _ => LabelOf(slot),
-                }}");
+            {
+                var (number, label) = DescribeSlot(slot, objectTypes);
+                dictionaryLines.Add($"    .quad {label ?? number.ToString(CultureInfo.InvariantCulture)}");
+            }
         }
 
         output.AppendLine(".section .data.rel.ro, \"aw\"");
