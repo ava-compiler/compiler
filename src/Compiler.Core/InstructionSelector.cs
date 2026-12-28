@@ -699,8 +699,8 @@ internal sealed class InstructionSelector
         var divisor = UseRegister(division.Right, type);
         var destination = registers[division.Destination];
         var constant = constants.GetValueOrDefault(division.Right);
-        var mayBeZero = constant is null or { Value: 0 };
-        var mayBeMinusOne = !type.IsUnsigned() && (constant is null or { Value: -1 });
+        var mayBeZero = !division.IsUnchecked && (constant is null or { Value: 0 });
+        var mayBeMinusOne = !division.IsUnchecked && !type.IsUnsigned() && (constant is null or { Value: -1 });
         var done = CreateBlock();
 
         if (mayBeZero)

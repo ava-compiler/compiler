@@ -79,11 +79,11 @@ internal static class RangeChecksTests
         Straight("a masked index", "check 7 5", Constant(2, 8, ScalarType.Long), new MirAllocateArray(4, 2, 2),
             new MirLoad(5, new MirAddress(4, null, 1, ArrayType.LengthOffset), ScalarType.Int, MirMemory.Fixed), Constant(3, 7), Constant(8, 15),
             Binary(6, MirBinaryOperator.And, 1, 3), Check(6, 5), Binary(7, MirBinaryOperator.And, 1, 8), Check(7, 5)),
-        Straight("a remainder", "check 4 2", new MirLoad(2, Length, ScalarType.Int, MirMemory.Fixed),
+        Straight("a remainder", "4=positive, check 4 2", new MirLoad(2, Length, ScalarType.Int, MirMemory.Fixed),
             Binary(3, MirBinaryOperator.Remainder, 1, 2, ScalarType.UInt), Check(3, 2), Binary(4, MirBinaryOperator.Remainder, 1, 2), Check(4, 2)),
 
         // The same register is a large number for one instruction and a negative one for the other.
-        Straight("unsigned remainder", "3=Convert", Constant(2, 0x80000001, ScalarType.UInt),
+        Straight("unsigned remainder", "4=positive, 3=Convert", Constant(2, 0x80000001, ScalarType.UInt),
             Binary(4, MirBinaryOperator.Remainder, 1, 2, ScalarType.UInt), Convert(3, 4, ScalarType.UInt, ScalarType.Int)),
         Straight("a shift count", "", Constant(2, 32), Constant(3, 31), Binary(4, MirBinaryOperator.And, 1, 3),
             new MirBoundsCheck(4, 2, ScalarType.Int, IsInclusive: false, PanicKind.ShiftCount)),
@@ -100,7 +100,7 @@ internal static class RangeChecksTests
             Constant(7, 0xE000, ScalarType.UInt), Binary(8, MirBinaryOperator.Subtract, 6, 7, ScalarType.UInt, isUnchecked: true),
             Constant(9, uint.MaxValue - 0x7FF, ScalarType.UInt), new MirBoundsCheck(8, 9, ScalarType.UInt, IsInclusive: false, PanicKind.Overflow)),
 
-        Straight("arithmetic with small numbers", "",
+        Straight("arithmetic with small numbers", "3=positive",
             Constant(2, 1000), Binary(3, MirBinaryOperator.Remainder, 1, 2), Add(4, 3, 3), Binary(5, MirBinaryOperator.Multiply, 4, 2),
             Binary(6, MirBinaryOperator.Subtract, 5, 3), new MirUnary(7, MirUnaryOperator.Negate, 6, ScalarType.Int)),
         Straight("arithmetic at the limits", "", Constant(2, int.MaxValue), Constant(3, 1), Binary(4, MirBinaryOperator.And, 1, 2),
@@ -115,6 +115,19 @@ internal static class RangeChecksTests
             Add(5, 4, 3, isUnchecked: true), new MirUnary(6, MirUnaryOperator.Negate, 5, ScalarType.Int),
             Add(7, 4, 4, isUnchecked: true), Check(4, 7, isInclusive: true),
             Binary(9, MirBinaryOperator.Subtract, 1, 4, isUnchecked: true), Check(9, 5), Check(9, 1, isInclusive: true)),
+        ("range checks: divisors that are positive in a loop", () => AssertLoop(
+            "8=positive, 9=positive", Constant(2, 1), Less(5, 3, 4), Binary(8, MirBinaryOperator.Divide, 1, 3), Binary(9, MirBinaryOperator.Remainder, 1, 3), Add(6, 3, 7))),
+        ("range checks: a divisor that can be 0", () => AssertLoop(
+            "", Constant(2, 0), Less(5, 3, 4), Binary(8, MirBinaryOperator.Divide, 1, 3), Binary(9, MirBinaryOperator.Remainder, 1, 3), Add(6, 3, 7))),
+
+        // Such a division can move out of the loop, to where nothing is known about the divisor.
+        ("range checks: an unsigned division", () => AssertLoop(
+            "9=positive", Constant(2, 1, ScalarType.UInt), Less(5, 3, 4, ScalarType.UInt), Binary(8, MirBinaryOperator.Divide, 1, 3, ScalarType.UInt),
+            Binary(9, MirBinaryOperator.Remainder, 1, 3, ScalarType.UInt), Add(6, 3, 7, ScalarType.UInt))),
+        ("range checks: a division that only runs if the divisor is not 0", () => Program.AssertProgram("",
+            "static uint F(uint[] a, uint d, int n) { var sum = 0u; for (var i = 0; i < n; i++) { if (d > 0) { sum = sum + a[0] / d + a[0] % d; } } return sum; } " +
+            "static int G(int[] a, int d, int n) { var sum = 0; for (var i = 0; i < n; i++) { if (d > 0) { sum = sum + a[0] / d + a[0] % d; } } return sum; } " +
+            "static int Main() { var a = new uint[] { 9u }; var b = new int[] { 9 }; return (int)(F(a, 0u, 3) + F(a, 2u, 3)) + G(b, 0, 3) + G(b, 2, 3) + G(b, -1, 3) + 12; }", 42)),
         Straight("a remainder by a negative number", "6=Add", Constant(2, MinusOne - 7), Binary(3, MirBinaryOperator.Remainder, 1, 2),
             Constant(4, int.MaxValue - 7), Add(5, 3, 4), Constant(7, int.MaxValue - 6), Add(6, 3, 7)),
         Straight("a shift by more than the size", "6=Add", Constant(2, 1000), Constant(3, 32), Binary(4, MirBinaryOperator.ShiftRight, 2, 3, isUnchecked: true),
@@ -339,6 +352,7 @@ internal static class RangeChecksTests
             MirUnary { Operator: MirUnaryOperator.Negate, IsUnchecked: false } unary => $"{unary.Destination}=Negate",
             MirBinary { Operator: MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply, IsUnchecked: false } binary =>
                 $"{binary.Destination}={binary.Operator}",
+            MirBinary { Operator: MirBinaryOperator.Divide or MirBinaryOperator.Remainder, IsUnchecked: true } binary => $"{binary.Destination}=positive",
             MirConversion { IsUnchecked: false } conversion when CanPanic(conversion) => $"{conversion.Destination}=Convert",
             _ => null,
         })

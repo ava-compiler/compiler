@@ -31,8 +31,14 @@ internal static class RangeChecks
     {
         MirBoundsCheck => true,
         MirUnary unary => unary is { Operator: MirUnaryOperator.Negate, IsUnchecked: false } && unary.OperandType.IsInteger(),
-        MirBinary binary => !binary.IsUnchecked && binary.OperandType.IsInteger() &&
-            binary.Operator is MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply,
+        MirBinary { IsUnchecked: false, OperandType: var type, Operator: var operation } => type.IsInteger() && operation switch
+        {
+            MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply or MirBinaryOperator.Remainder => true,
+
+            // This never panics for unsigned types, so other passes may move it to where the divisor can still be zero.
+            MirBinaryOperator.Divide => !type.IsUnsigned(),
+            _ => false,
+        },
         MirConversion conversion => !conversion.IsUnchecked && conversion.SourceType.IsInteger() && conversion.TargetType.IsInteger() &&
             !RangeInType(conversion.TargetType).Contains(RangeInType(conversion.SourceType)),
         _ => false,
@@ -820,7 +826,7 @@ internal static class RangeChecks
                     DefineChecked(result, new Number(quotient), RangeOf(type), type);
                     if (minimum >= 0 && otherMinimum >= 0)
                         Compare(NumberOf(result), left, 0);
-                    return false;
+                    return IsCheck(binary) && otherMinimum > 0;
                 }
                 case MirBinaryOperator.Remainder:
                 {
@@ -836,7 +842,7 @@ internal static class RangeChecks
                     }
                     if (minimum >= 0)
                         Compare(NumberOf(result), left, 0);
-                    return false;
+                    return IsCheck(binary) && otherMinimum > 0;
                 }
                 case MirBinaryOperator.And when minimum >= 0 || otherMinimum >= 0:
                     Define(result, new Number(new Range(0, minimum < 0 ? otherMaximum : otherMinimum < 0 ? maximum : Int128.Min(maximum, otherMaximum))));

@@ -125,6 +125,7 @@ internal enum MirBinaryOperator
     ShiftRight,
 }
 
+/// <param name="IsUnchecked">Whether a result that is too large wraps around. For a quotient or remainder, whether the divisor is certainly positive.</param>
 internal sealed record MirBinary(
     int Destination,
     MirBinaryOperator Operator,
@@ -763,7 +764,8 @@ internal static class MirBuilder
                         var limit = EmitConstant((ulong)type.Size() * 8, ScalarType.Int);
                         Emit(new MirBoundsCheck(right, limit, ScalarType.Int, IsInclusive: false, PanicKind.ShiftCount));
                     }
-                    return [EmitBinary(ConvertOperator(binary.Operator), left, right, type, binary.IsUnchecked)];
+                    var isUnchecked = binary.IsUnchecked && binary.Operator is not (HirBinaryOperator.Divide or HirBinaryOperator.Remainder);
+                    return [EmitBinary(ConvertOperator(binary.Operator), left, right, type, isUnchecked)];
                 }
                 case HirCall or HirDispatchedCall:
                     return EmitCall(expression, BuildArguments(expression));

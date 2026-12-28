@@ -466,7 +466,7 @@ internal sealed class RandomMir
         {
             foreach (var (instruction, _) in current.Instructions)
             {
-                if (!Execute(instruction, values))
+                if (!Execute(instruction, values) || removed.Contains(instruction) && instruction is MirBinary division && !HasPositiveDivisor(division, values))
                     return removed.Contains(instruction) ? instruction : null;
                 if (removed.Contains(instruction))
                     passed++;
@@ -479,6 +479,15 @@ internal sealed class RandomMir
         }
         return null;
     }
+
+    private static bool HasPositiveDivisor(MirBinary binary, ulong[] values) =>
+        binary.Operator is not (MirBinaryOperator.Divide or MirBinaryOperator.Remainder) || binary.OperandType switch
+        {
+            ScalarType.Int => (int)values[binary.Right] > 0,
+            ScalarType.UInt => (uint)values[binary.Right] > 0,
+            ScalarType.Long => (long)values[binary.Right] > 0,
+            _ => values[binary.Right] > 0,
+        };
 
     /// <summary>An array is only its length, so all of the same length are the same one.</summary>
     private ulong[] CreateInputs() =>
