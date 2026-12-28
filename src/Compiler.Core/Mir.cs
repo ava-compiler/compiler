@@ -150,10 +150,28 @@ internal sealed record MirSymbolAddress(int Destination, string Symbol, ScalarTy
 /// </summary>
 internal sealed record MirAddress(int Base, int? Index, int Scale, int Displacement);
 
-internal sealed record MirLoad(int Destination, MirAddress Address, ScalarType Type) : MirInstruction;
+/// <summary>What can happen to memory between two accesses.</summary>
+internal enum MirMemory
+{
+    /// <summary>Only this thread changes it, until something like a lock passes it to another (D18).</summary>
+    Ordinary,
+
+    /// <summary>It never changes once it can be read: array lengths, object headers, tables, and static fields.</summary>
+    Fixed,
+
+    /// <summary>
+    /// Other threads or C code may use it at any time: raw pointers, and the fields of unsafe classes. These
+    /// accesses are not merged or moved, and no access to ordinary memory may move from one side of it to the other, because it may be what
+    /// passes that memory between threads.
+    /// </summary>
+    Shared,
+}
+
+internal sealed record MirLoad(int Destination, MirAddress Address, ScalarType Type, MirMemory Memory = MirMemory.Ordinary) : MirInstruction;
 
 /// <param name="IsStatic">Whether the address is outside the managed heap.</param>
-internal sealed record MirStore(MirAddress Address, int Value, ScalarType Type, bool IsStatic = false) : MirInstruction;
+internal sealed record MirStore(
+    MirAddress Address, int Value, ScalarType Type, bool IsStatic = false, MirMemory Memory = MirMemory.Ordinary) : MirInstruction;
 
 /// <summary>Creates a zeroed object. May collect garbage, and so may move every object.</summary>
 /// <param name="TypeIndex">The value that holds the type index.</param>
@@ -790,7 +808,7 @@ internal static class MirBuilder
         private sealed record OverlapPlace(int FirstSlot, AggregateType Container, int Offset) : Place;
 
         /// <param name="Offset">Byte offset from the start of the object, past its header.</param>
-        private sealed record ObjectPlace(int Object, int Offset) : Place;
+        private sealed record ObjectPlace(int Object, int Offset, bool IsShared = false) : Place;
 
         /// <param name="Index">A long, or null.</param>
         /// <param name="Offset">Byte offset within the element.</param>
@@ -838,7 +856,8 @@ internal static class MirBuilder
                 case HirObjectField access:
                     return new ObjectPlace(
                         BuildExpression(access.Target, access.Target.Type)[0],
-                        ObjectType.FieldsOffset + access.Field.Offset);
+                        ObjectType.FieldsOffset + access.Field.Offset,
+                        IsShared: access.Field.Declaration.Owner?.Syntax.IsUnsafe == true);
                 case HirProperty property:
                     return new PropertyPlace(property.Call, BuildArguments(property.Call));
                 case HirStaticField field:
@@ -895,7 +914,7 @@ internal static class MirBuilder
             if (place is StaticPlace { Entity: var entity })
                 staticReads.Add(entity);
             return LocateLeaves(place, type)
-                .Select(leaf => Emit(new MirLoad(NextRegister(), leaf.Address, leaf.Type)).Destination)
+                .Select(leaf => Emit(new MirLoad(NextRegister(), leaf.Address, leaf.Type, MemoryOf(place))).Destination)
                 .ToArray();
         }
 
@@ -918,8 +937,16 @@ internal static class MirBuilder
                 return;
             }
             foreach (var ((address, leafType), value) in LocateLeaves(place, type).Zip(values))
-                Emit(new MirStore(address, value, leafType, IsStatic: place is StaticPlace));
+                Emit(new MirStore(address, value, leafType, IsStatic: place is StaticPlace, MemoryOf(place)));
         }
+
+        /// <summary>Initializers run before anything that reads their fields, so what is read has its final value.</summary>
+        private static MirMemory MemoryOf(Place place) => place switch
+        {
+            StaticPlace => MirMemory.Fixed,
+            PointerPlace or ObjectPlace { IsShared: true } => MirMemory.Shared,
+            _ => MirMemory.Ordinary,
+        };
 
         private IEnumerable<(Leaf Leaf, int Value)> ReadContainer(OverlapPlace place) =>
             place.Container.Leaves.Zip(ReadSlots(place.FirstSlot, place.Container));
@@ -987,7 +1014,8 @@ internal static class MirBuilder
             : Emit(new MirLoad(
                 NextRegister(),
                 new MirAddress(container[0], null, 1, ArrayType.LengthOffset),
-                ScalarType.Int)).Destination;
+                ScalarType.Int,
+                MirMemory.Fixed)).Destination;
 
         private IReadOnlyList<int> BuildSlice(HirSlice slice)
         {
@@ -1050,7 +1078,7 @@ internal static class MirBuilder
                     dictionarySlots.Add(entity);
                 }
                 var address = new MirAddress(dictionary!.Value, null, 1, slot * 8);
-                return Emit(new MirLoad(NextRegister(), address, ScalarType.Long)).Destination;
+                return Emit(new MirLoad(NextRegister(), address, ScalarType.Long, MirMemory.Fixed)).Destination;
             }
             return entity switch
             {
@@ -1102,7 +1130,7 @@ internal static class MirBuilder
         {
             var row = BuildEntity(new DispatchEntity(call.Owner, call.Method));
             var typeIndex = LoadTypeIndex(arguments[0].Values[0]);
-            var target = Emit(new MirLoad(NextRegister(), new MirAddress(row, typeIndex, 8, 0), ScalarType.Long)).Destination;
+            var target = Emit(new MirLoad(NextRegister(), new MirAddress(row, typeIndex, 8, 0), ScalarType.Long, MirMemory.Fixed)).Destination;
             return Emit(new MirCall(
                 call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
                 null,
@@ -1113,7 +1141,7 @@ internal static class MirBuilder
 
         /// <summary>While Ava code runs, the header of an object is nothing but its type index.</summary>
         private int LoadTypeIndex(int reference) =>
-            Emit(new MirLoad(NextRegister(), new MirAddress(reference, null, 1, 0), ScalarType.Long)).Destination;
+            Emit(new MirLoad(NextRegister(), new MirAddress(reference, null, 1, 0), ScalarType.Long, MirMemory.Fixed)).Destination;
 
         private int BuildBox(HirBox box)
         {
@@ -1353,7 +1381,8 @@ internal static class MirBuilder
                 ? Emit(new MirLoad(
                     NextRegister(),
                     new MirAddress(BuildEntity(new TypeTestEntity(target)), typeIndex, 1, 0),
-                    ScalarType.Bool)).Destination
+                    ScalarType.Bool,
+                    MirMemory.Fixed)).Destination
                 : EmitBinary(MirBinaryOperator.Equal, typeIndex, BuildEntity(new TypeIndexEntity(objectType)), ScalarType.Long);
             BranchUnless(isMatch, true, failure);
             Assign(test.Variable, objectType is BoxType box ? Load(PlaceInBox(box, reference), target) : [reference]);

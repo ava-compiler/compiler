@@ -102,6 +102,13 @@ internal static class MirValues
         Terminator = ReplaceUses(block.Terminator, replace),
     };
 
+    /// <summary>
+    /// Whether ordinary memory can change here without a store in this function, or be read by others. That is also
+    /// so in <see cref="MirFunction.Pauses"/>. A safepoint is no barrier, because what it moves stays the same.
+    /// </summary>
+    public static bool IsBarrier(MirInstruction instruction) =>
+        instruction is MirCall or MirLoad { Memory: MirMemory.Shared } or MirStore { Memory: MirMemory.Shared };
+
     private static MirAddress ReplaceUses(MirAddress address, Func<int, int> replace) =>
         address with { Base = replace(address.Base), Index = address.Index is int index ? replace(index) : null };
 
