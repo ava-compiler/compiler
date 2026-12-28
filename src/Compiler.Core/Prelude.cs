@@ -13,14 +13,24 @@ internal static class Prelude
 
     /// <summary>Names the compiler defines itself, so that programs cannot.</summary>
     public static readonly IReadOnlySet<string> ReservedTypeNames =
-        new HashSet<string>(StringComparer.Ordinal) { "Option", "Result", "Slice", "string", EquatableInterface, SendableInterface, SendableType, "Some", "None", "Ok", "Err" };
+        new HashSet<string>(StringComparer.Ordinal) { "Slice", "string", EquatableInterface, SendableInterface, SendableType };
 
     public static readonly IReadOnlySet<string> ReservedFunctionNames =
-        new HashSet<string>(StringComparer.Ordinal) { "Some", "None", "Ok", "Err", "GetHashCode" };
+        new HashSet<string>(StringComparer.Ordinal) { "GetHashCode" };
 
     // Names that start with '__' get a character that programs cannot use, so they are private to these declarations.
     // An error that Main returns is reported with its message (D64). 'using' calls Dispose (D47).
     private const string Source = """
+        public union Option<T>
+        {
+            Some(T value),
+            None,
+        }
+        public union Result<T, E>
+        {
+            Ok(T value),
+            Err(E error),
+        }
         public readonly interface IError
         {
             string Message();

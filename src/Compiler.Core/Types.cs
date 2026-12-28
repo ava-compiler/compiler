@@ -354,7 +354,7 @@ internal abstract class AggregateType : AvaType, IFieldContainer
     public override bool IsSendable => Declarations.All(field => field.Type.IsSendable);
 }
 
-/// <summary>A class, struct, interface, or enum declaration, which may have type parameters.</summary>
+/// <summary>A class, struct, interface, enum, or union declaration, which may have type parameters.</summary>
 internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList<TypeParameterType> parameters)
 {
     // Shared so that the layout of a type without parameters is computed only once.
@@ -375,6 +375,9 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
     public List<FieldDeclaration> Fields { get; } = new();
     public List<FieldDeclaration> StaticFields { get; } = new();
     public List<InterfaceType> Interfaces { get; } = new();
+
+    /// <summary>The cases of a union. Empty for other types.</summary>
+    public List<UnionCase> Cases { get; } = new();
     public ClassType? BaseClass { get; set; }
 
     /// <summary>
@@ -394,6 +397,7 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
         DeclarationKind.Class => new ClassType(this, arguments),
         DeclarationKind.Struct => new StructType(this, arguments),
         DeclarationKind.Enum => new EnumType(this),
+        DeclarationKind.Union => new UnionType(this, arguments),
         _ => new InterfaceType(this, arguments),
     };
 }
@@ -584,80 +588,78 @@ internal sealed class StringType : AvaType
     public override string ToString() => "string";
 }
 
-internal enum VariantCase
+/// <summary>One case of a union, as its declaration sees it.</summary>
+/// <param name="tag">The number that marks values of this case. If there are cases without values, 0 is the first of them.</param>
+internal sealed class UnionCase(TypeDefinition definition, UnionCaseSyntax syntax, int tag, IReadOnlyList<AvaType> parameterTypes)
 {
-    None,
-    Some,
-    Ok,
-    Err,
-}
+    public TypeDefinition Definition => definition;
+    public string Name => syntax.Name;
+    public int Tag => tag;
+    public IReadOnlyList<AvaType> ParameterTypes => parameterTypes;
 
-/// <summary>
-/// Option&lt;T&gt; or Result&lt;T, E&gt;: a tag, then room for each payload. A payload that is not in use is
-/// zero, so comparing every field compares the values.
-/// </summary>
-internal sealed class VariantType : AggregateType
-{
-    private VariantType(string name, IReadOnlyList<AvaType> arguments)
+    /// <summary>What a value of this case holds: nothing, its only value, or a tuple of them.</summary>
+    public AvaType? Payload { get; } = Combine(parameterTypes);
+
+    public static AvaType? Combine(IReadOnlyList<AvaType> types) => types.Count switch
     {
-        Name = name;
-        Arguments = arguments;
-        Declarations =
-        [
-            new FieldDeclaration("tag", Bool),
-            .. arguments.Select((argument, index) => new FieldDeclaration($"payload{index}", argument)),
-        ];
-    }
-
-    public static VariantType Option(AvaType value) => new("Option", [value]);
-    public static VariantType Result(AvaType value, AvaType error) => new("Result", [value, error]);
-
-    public string Name { get; }
-    public IReadOnlyList<AvaType> Arguments { get; }
-    public bool IsOption => Name == "Option";
-    public override IReadOnlyList<FieldDeclaration> Declarations { get; }
-
-    // The zero Option is None, whose payload is never read. Neither case of Result is a natural zero.
-    public override bool HasZeroValue => IsOption;
-
-    public bool HasCase(VariantCase variantCase) => IsOption == variantCase is VariantCase.None or VariantCase.Some;
-
-    /// <summary>The field that holds the case's payload, or null for None.</summary>
-    public Field? PayloadOf(VariantCase variantCase) => variantCase switch
-    {
-        VariantCase.None => null,
-        VariantCase.Err => Fields[2],
-        _ => Fields[1],
+        0 => null,
+        1 => types[0],
+        _ => new TupleType(types),
     };
 
-    /// <summary>The value of the tag, chosen so that zero means None and Ok.</summary>
-    public static bool TagOf(VariantCase variantCase) => variantCase is VariantCase.Some or VariantCase.Err;
-
-    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
-        new VariantType(Name, RewriteAll(Arguments, replace));
-
-    public override bool Equals(AvaType? other) =>
-        other is VariantType variant && variant.Name == Name && variant.Arguments.SequenceEqual(Arguments);
-
-    public override int GetHashCode() => Arguments.Aggregate(Name.GetHashCode(StringComparison.Ordinal), HashCode.Combine);
-    public override string ToString() => $"{Name}<{string.Join(", ", Arguments)}>";
+    public string Describe(IReadOnlyList<object> values) => values.Count == 0 ? Name : $"{Name}({string.Join(", ", values)})";
 }
 
 /// <summary>
-/// The type of None, Ok(x), or Err(x) on its own, which does not say everything about the Option or
-/// Result it belongs to. It converts to any that fits.
+/// A value that is one of the declared cases: a tag, then room for what each case holds. What is not in
+/// use is zero, so comparing every field compares the values.
 /// </summary>
-internal sealed class UnresolvedVariantType(VariantCase variantCase, AvaType? payload) : AvaType
+internal sealed class UnionType(TypeDefinition definition, IReadOnlyList<AvaType> arguments) : AggregateType, IDeclaredType
 {
-    public AvaType? Payload => payload;
+    private IReadOnlyList<FieldDeclaration>? declarations;
+
+    public TypeDefinition Definition => definition;
+    public IReadOnlyList<AvaType> Arguments => arguments;
+    public bool IsOption => definition.Name == "Option" && Prelude.Declares(definition);
+    public bool IsResult => definition.Name == "Result" && Prelude.Declares(definition);
+
+    public override IReadOnlyList<FieldDeclaration> Declarations => declarations ??=
+    [
+        new FieldDeclaration("tag", definition.Cases.Count switch { <= 2 => Bool, <= 256 => Byte, _ => UShort }),
+        .. definition.Cases.Where(item => item.Payload is not null).Select(item => new FieldDeclaration(item.Name, this.Substitution().Apply(item.Payload!))),
+    ];
+
+    /// <summary>The zero value is the first case without values. Which other case it should be would not be obvious.</summary>
+    public override bool HasZeroValue => definition.Cases.Any(item => item.Payload is null);
+
+    public UnionCase FindCase(string name) => definition.Cases.First(item => item.Name == name);
+
+    /// <summary>The field that holds the case's payload, or null if it has none.</summary>
+    public Field? PayloadOf(UnionCase item) => item.Payload is null ? null : Fields.Skip(1).First(field => field.Name == item.Name);
+
+    protected override AvaType RewriteParts(Func<AvaType, AvaType?> replace) =>
+        arguments.Count == 0 ? this : new UnionType(definition, RewriteAll(arguments, replace));
+
+    public override bool Equals(AvaType? other) => this.IsSame(other);
+    public override int GetHashCode() => this.Hash();
+    public override string ToString() => this.Describe();
+}
+
+/// <summary>
+/// The type of None, Ok(x), or the like on its own, which does not say everything about the union that it
+/// belongs to. It converts to any that fits.
+/// </summary>
+internal sealed class UnresolvedUnionType(UnionCase item, IReadOnlyList<AvaType> valueTypes) : AvaType
+{
+    public IReadOnlyList<AvaType> ValueTypes => valueTypes;
     public override int Size => 1;
     public override int Alignment => 1;
     public override IReadOnlyList<Leaf> Leaves => [];
     public override bool HasZeroValue => false;
     public override bool IsEquatable => false;
     public override bool Equals(AvaType? other) => ReferenceEquals(this, other);
-    public override int GetHashCode() => variantCase.GetHashCode();
-    public override string ToString() => payload is null ? $"{variantCase}" : $"{variantCase}({payload})";
+    public override int GetHashCode() => item.Name.GetHashCode(StringComparison.Ordinal);
+    public override string ToString() => item.Describe(valueTypes);
 }
 
 /// <summary>

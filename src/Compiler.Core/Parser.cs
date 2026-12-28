@@ -104,12 +104,20 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             AttributeValues.Check(attributes, "enum");
             return ParseEnum();
         }
+        if (Current is { Kind: TokenKind.Identifier, Text: "union" } && Next.Kind == TokenKind.Identifier)
+        {
+            if (isReadonly)
+                throw new CompilationException("A union cannot be 'readonly'. Its values never change.", Current.Position);
+            position++;
+            AttributeValues.Check(attributes, "union");
+            return ParseUnion();
+        }
         var kind = Current.Kind switch
         {
             TokenKind.Class => DeclarationKind.Class,
             TokenKind.Struct => DeclarationKind.Struct,
             TokenKind.Interface => DeclarationKind.Interface,
-            _ => throw new CompilationException("Expected 'class', 'struct', 'interface', or 'enum'.", Current.Position),
+            _ => throw new CompilationException("Expected 'class', 'struct', 'interface', 'enum', or 'union'.", Current.Position),
         };
         var keyword = tokens[position++].Text;
         var values = AttributeValues.Check(attributes, keyword);
@@ -178,6 +186,38 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             Expect(TokenKind.RightBracket, "Expected ']' after the attribute.");
         }
         return attributes;
+    }
+
+    /// <summary>Parses a union after its keyword.</summary>
+    private TypeDeclarationSyntax ParseUnion()
+    {
+        var name = Expect(TokenKind.Identifier, "Expected a union name.");
+        var parameterNames = ParseTypeParameterNames();
+        var typeParameters = ParseTypeParameterConstraints(parameterNames);
+        Expect(TokenKind.LeftBrace, "Expected '{'.");
+        var cases = new List<UnionCaseSyntax>();
+        while (Current.Kind != TokenKind.RightBrace)
+        {
+            var item = Expect(TokenKind.Identifier, "Expected the name of a case.");
+            if (cases.Any(other => other.Name == item.Text))
+                throw new CompilationException($"Case '{item.Text}' is already declared.", item.Position);
+            var hasValues = Match(TokenKind.LeftParen);
+            var parameters = hasValues ? ParseParameters() : [];
+            if (hasValues && parameters.Count == 0)
+                throw new CompilationException($"Case '{item.Text}' has no values, so leave out the parentheses.", item.Position);
+            cases.Add(new UnionCaseSyntax(item.Text, parameters, item.Position));
+            if (!Match(TokenKind.Comma))
+                break;
+        }
+        Expect(TokenKind.RightBrace, "Expected ',' or '}'.");
+        if (cases.Count == 0)
+            throw new CompilationException("A union needs at least one case.", name.Position);
+        return new TypeDeclarationSyntax(
+            name.Text, DeclarationKind.Union, typeParameters, null, [], null, [], [], [], [], IsAbstract: false, IsSealed: false, IsReadonly: false,
+            IsSynchronized: false, name.Position)
+        {
+            Cases = cases,
+        };
     }
 
     /// <summary>Parses an enum after its keyword. A member without a value has one more than the member before it.</summary>
@@ -289,6 +329,15 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     {
         AttributeValues.Check(ParseAttributes(), "member of an interface");
         var type = ParseReturnType("Expected an interface method or '}'.");
+        if (Current.Kind == TokenKind.This)
+        {
+            var indexer = tokens[position++];
+            Expect(TokenKind.LeftBracket, "Expected '[' after 'this'.");
+            ParseProperty(
+                type, indexer, Access.Public, false, MethodModifiers.None, isInterface: true, fields, functions, properties,
+                indexes: ParseIndexerParameters(isStatic: false, indexer.Position));
+            return;
+        }
         var name = Expect(TokenKind.Identifier, "Expected a method name.");
         if (Current.Kind == TokenKind.LeftBrace)
         {
@@ -331,13 +380,42 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 
         var isVoid = IsVoid;
         var type = ParseReturnType("Expected a member type or '}'.");
-        var name = Expect(TokenKind.Identifier, "Expected a member name.");
+        var isIndexer = Current.Kind == TokenKind.This;
+        var name = isIndexer ? tokens[position++] : Expect(TokenKind.Identifier, "Expected a member name.");
+        if (isIndexer)
+        {
+            if (isReadonly || isExtern || modifiers.HasFlag(MethodModifiers.Async))
+                throw new CompilationException("An indexer cannot be 'readonly', 'extern', or 'async'.", modifiersPosition);
+            AttributeValues.Check(attributes, "indexer");
+            var typeParameterNames = ParseTypeParameterNames();
+            Expect(TokenKind.LeftBracket, "Expected '[' after 'this'.");
+            var parameters = ParseIndexerParameters(isStatic, name.Position);
+            var typeParameters = ParseTypeParameterConstraints(typeParameterNames);
+            if (typeParameters.Count != 0 && !isStatic)
+                throw new CompilationException("An indexer of the type itself cannot have type parameters.", name.Position);
+            if (Current.Kind is not (TokenKind.LeftBrace or TokenKind.Arrow))
+                throw new CompilationException("Expected '{' or '=>' after the indexer's parameters.", Current.Position);
+            ParseProperty(type, name, access, isStatic, modifiers, isInterface: false, fields, functions, properties, typeParameters, parameters);
+            return;
+        }
         if (!isReadonly && Current.Kind is TokenKind.LeftParen or TokenKind.Less)
         {
             var typeParameterNames = ParseTypeParameterNames();
             Expect(TokenKind.LeftParen, "Expected '(' after the type parameters.");
-            var parameters = ParseParameters();
+            var parameters = ParseParameters(canExtend: isStatic);
             var typeParameters = ParseTypeParameterConstraints(typeParameterNames);
+            if (parameters is [{ IsExtended: true }, ..] && Current.Kind == TokenKind.LeftBrace &&
+                Next is { Kind: TokenKind.Identifier, Text: "get" or "set" } &&
+                Second.Kind is TokenKind.Arrow or TokenKind.LeftBrace or TokenKind.Semicolon)
+            {
+                if (parameters.Count != 1)
+                    throw new CompilationException("An extension property has no other parameters. Write a method or an indexer instead.", name.Position);
+                if (isExtern || modifiers.HasFlag(MethodModifiers.Async))
+                    throw new CompilationException("A property cannot be 'extern' or 'async'.", modifiersPosition);
+                AttributeValues.Check(attributes, "property");
+                ParseProperty(type, name, access, isStatic, modifiers, isInterface: false, fields, functions, properties, typeParameters, parameters);
+                return;
+            }
             var values = AttributeValues.Check(attributes, "function");
             var import = values.FindText("Import");
             CheckForeign(import is not null, isExtern, isStatic, values.Has("Blocking"), name.Position);
@@ -423,8 +501,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         bool isInterface,
         List<FieldSyntax> fields,
         List<FunctionSyntax> functions,
-        List<PropertySyntax> properties)
+        List<PropertySyntax> properties,
+        IReadOnlyList<TypeParameterSyntax>? typeParameters = null,
+        IReadOnlyList<ParameterSyntax>? indexes = null)
     {
+        indexes ??= [];
         if (type is KeywordTypeSyntax { Type: var keyword } && keyword == AvaType.Unit)
             throw new CompilationException("A property cannot have type 'void'.", type.Position);
         if (Current.Kind == TokenKind.Arrow)
@@ -466,6 +547,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         if (hasBodies && (getter is { Body: null } || setter is { Body: null }))
             throw new CompilationException("Either both accessors have bodies or neither does.", name.Position);
         var isAutomatic = !isAbstract && !hasBodies;
+        if (isAutomatic && indexes.Count != 0)
+            throw new CompilationException($"The accessors of an {(name.Kind == TokenKind.This ? "indexer" : "extension property")} need bodies.", name.Position);
         if (isAutomatic && getter is null)
             throw new CompilationException("A property that stores its value needs a getter.", name.Position);
 
@@ -499,9 +582,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 
         void AddAccessor(bool isGetter, Access accessorAccess, IReadOnlyList<StatementSyntax> body) => functions.Add(new FunctionSyntax(
             isGetter ? PropertyNames.Getter(name.Text) : PropertyNames.Setter(name.Text),
-            [],
+            typeParameters ?? [],
             isGetter ? type : new KeywordTypeSyntax(AvaType.Unit, name.Position),
-            isGetter ? [] : [new ParameterSyntax("value", type, name.Position)],
+            isGetter ? indexes : [.. indexes, new ParameterSyntax("value", type, name.Position)],
             body,
             isStatic,
             accessorAccess,
@@ -558,19 +641,36 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     }
 
     /// <summary>Parses parameters up to and including the closing parenthesis.</summary>
-    private IReadOnlyList<ParameterSyntax> ParseParameters()
+    /// <param name="canExtend">Whether 'this' may come before the first one.</param>
+    private IReadOnlyList<ParameterSyntax> ParseParameters(bool canExtend = false, TokenKind end = TokenKind.RightParen)
     {
         var parameters = new List<ParameterSyntax>();
-        if (Current.Kind != TokenKind.RightParen)
+        if (Current.Kind != end)
         {
             do
             {
+                var start = Current.Position;
+                var isExtended = Match(TokenKind.This);
+                if (isExtended && (!canExtend || parameters.Count != 0))
+                    throw new CompilationException("'this' can only be before the first parameter of a static function, property, or indexer.", start);
                 var type = ParseType("Expected a parameter type.");
                 var parameter = Expect(TokenKind.Identifier, "Expected a parameter name.");
-                parameters.Add(new ParameterSyntax(parameter.Text, type, parameter.Position));
+                parameters.Add(new ParameterSyntax(parameter.Text, type, parameter.Position) { IsExtended = isExtended });
             } while (Match(TokenKind.Comma));
         }
-        Expect(TokenKind.RightParen, "Expected ')'.");
+        Expect(end, $"Expected '{(end == TokenKind.RightParen ? ")" : "]")}'.");
+        return parameters;
+    }
+
+    /// <summary>Parses the parameters of an indexer up to and including the closing bracket.</summary>
+    private IReadOnlyList<ParameterSyntax> ParseIndexerParameters(bool isStatic, int start)
+    {
+        var parameters = ParseParameters(canExtend: isStatic, TokenKind.RightBracket);
+        var isExtension = parameters is [{ IsExtended: true }, ..];
+        if (isStatic && !isExtension)
+            throw new CompilationException("A static indexer needs 'this' before its first parameter, whose type it extends.", start);
+        if (parameters.Count <= (isExtension ? 1 : 0))
+            throw new CompilationException("An indexer needs a parameter for the index.", start);
         return parameters;
     }
 
@@ -900,34 +1000,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         return Match(TokenKind.Greater) ? arguments : null;
     }
 
-    private static VariantCase? CaseNamed(string name) => name switch
-    {
-        "None" => VariantCase.None,
-        "Some" => VariantCase.Some,
-        "Ok" => VariantCase.Ok,
-        "Err" => VariantCase.Err,
-        _ => null,
-    };
-
-    /// <summary>Parses what may follow 'is', or appear inside Some(...) and the like.</summary>
+    /// <summary>Parses what may follow 'is', or appear inside the case of a union.</summary>
     private PatternSyntax ParsePattern()
     {
         var token = Current;
-        if (token.Kind == TokenKind.Identifier && CaseNamed(token.Text) is { } variantCase)
-        {
-            position++;
-            PatternSyntax? payload = null;
-            if (variantCase != VariantCase.None)
-            {
-                Expect(TokenKind.LeftParen, $"Expected '(' after '{token.Text}'.");
-                payload = Current.Kind == TokenKind.RightParen
-                    ? new TypePatternSyntax(new KeywordTypeSyntax(AvaType.Unit, Current.Position), Current.Position)
-                    : ParsePattern();
-                Expect(TokenKind.RightParen, "Expected ')' after the pattern.");
-            }
-            return new CasePatternSyntax(variantCase, payload, token.Position);
-        }
-
         if (TryParseComparePattern() is { } comparison)
             return comparison;
         if (token.Kind == TokenKind.LeftBrace)
@@ -962,9 +1038,17 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         var type = ParseType("Expected a type or pattern.");
         if (Current.Kind == TokenKind.LeftBrace)
             return ParseMembersPattern(type);
+        if (Current.Kind == TokenKind.LeftParen && type is NamedTypeSyntax { Arguments.Count: 0 } unionCase)
+        {
+            var nameStart = unionCase.Name.LastIndexOf('.') + 1;
+            return ParseCasePattern(
+                nameStart == 0 ? null : unionCase with { Name = unionCase.Name[..(nameStart - 1)] }, unionCase.Name[nameStart..], type.Position);
+        }
         if (Match(TokenKind.Dot))
         {
-            var member = Expect(TokenKind.Identifier, "Expected the name of an enum member.");
+            var member = Expect(TokenKind.Identifier, "Expected the name of a case or an enum member.");
+            if (Current.Kind == TokenKind.LeftParen)
+                return ParseCasePattern(type, member.Text, member.Position);
             return new EnumPatternSyntax(type, member.Text, member.Position);
         }
         if (TryParsePatternName() is not { } variable)
@@ -978,6 +1062,18 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             return new TypePatternSyntax(type, type.Position);
         }
         return new NamePatternSyntax(type, variable.Text, variable.Position);
+    }
+
+    private CasePatternSyntax ParseCasePattern(TypeSyntax? union, string name, int start)
+    {
+        Expect(TokenKind.LeftParen, "Expected '('.");
+        var values = new List<PatternSyntax>();
+        if (Current.Kind != TokenKind.RightParen)
+        {
+            do values.Add(ParsePattern()); while (Match(TokenKind.Comma));
+        }
+        Expect(TokenKind.RightParen, "Expected ')' after the pattern.");
+        return new CasePatternSyntax(union, name, values, start);
     }
 
     /// <summary>The name after a pattern. 'when' starts the guard of a case instead.</summary>
@@ -1319,7 +1415,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
                 }
                 else
                 {
-                    expression = new IndexExpression(expression, start!, token.Position);
+                    var indexes = new List<ExpressionSyntax> { start! };
+                    while (Match(TokenKind.Comma))
+                        indexes.Add(ParseExpression());
+                    expression = new IndexExpression(expression, indexes, token.Position);
                 }
                 Expect(TokenKind.RightBracket, "Expected ']'.");
             }

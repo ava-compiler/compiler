@@ -170,6 +170,7 @@ internal sealed record TypeMembers(
 internal sealed class ProgramSymbols
 {
     private readonly Dictionary<TypeDefinition, TypeMembers> members = new();
+    private readonly Dictionary<string, List<FunctionSymbol>> extensions = new(StringComparer.Ordinal);
 
     public ProgramSymbols(IReadOnlyList<SourceFile> files)
     {
@@ -188,6 +189,8 @@ internal sealed class ProgramSymbols
                     .ToArray()));
         }
         Types.FinishDeclarations();
+        foreach (var indexer in FindExtensions(PropertyNames.Getter(PropertyNames.Indexer)).Concat(FindExtensions(PropertyNames.Setter(PropertyNames.Indexer))))
+            CheckExtensionIndexer(indexer);
         foreach (var type in members.Values.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
         {
             CheckModifiers(type);
@@ -203,6 +206,9 @@ internal sealed class ProgramSymbols
     public TypeResolver Types { get; }
 
     public IEnumerable<TypeMembers> Members => members.Values;
+
+    /// <summary>Every extension with this name, whether or not it can be used somewhere.</summary>
+    public IReadOnlyList<FunctionSymbol> FindExtensions(string name) => extensions.GetValueOrDefault(name) ?? [];
 
     /// <summary>The members of a declared type, or null for any other.</summary>
     public TypeMembers? Find(AvaType type) => type is IDeclaredType declared ? members[declared.Definition] : null;
@@ -270,10 +276,52 @@ internal sealed class ProgramSymbols
                 ResolveParameters(function.Parameters, functionScope));
             if (symbol.IsForeign)
                 ForeignFunctions.Check(symbol);
+            if (function.IsExtension)
+            {
+                CheckExtension(symbol);
+                if (!extensions.TryGetValue(function.Name, out var others))
+                    extensions.Add(function.Name, others = []);
+                others.Add(symbol);
+            }
             if (!functions.TryAdd(function.Name, symbol))
                 throw new CompilationException($"Function '{function.Name}' is already declared.", function.Position);
         }
         return functions;
+    }
+
+    private static void CheckExtension(FunctionSymbol function)
+    {
+        if (function.Owner.Parameters.Count != 0)
+            throw new CompilationException("A type with type parameters cannot contain extensions. Give them to the extension itself.", function.Position);
+        if (function.Property is null)
+            return;
+        var extended = function.ParameterTypes[0];
+        if (function.OwnParameters.FirstOrDefault(parameter => !extended.Contains(part => part == parameter)) is { } unknown)
+        {
+            throw new CompilationException(
+                $"The extended type '{extended}' must contain '{unknown}', because there is no place to write type arguments.", function.Position);
+        }
+        if (function.ReturnType == AvaType.Unit && extended.WithoutNull() is not (ClassType or InterfaceType))
+        {
+            throw new CompilationException(
+                $"Only an extension of a class or an interface can have a setter. This one would change a copy of the '{extended}'.", function.Position);
+        }
+    }
+
+    /// <summary>Rejects an indexer for a type that has one, because that would always be chosen instead.</summary>
+    private void CheckExtensionIndexer(FunctionSymbol function)
+    {
+        var extended = function.ParameterTypes[0].WithoutNull();
+        var indexCount = function.ParameterTypes.Count - (function.ReturnType == AvaType.Unit ? 2 : 1);
+        var hasOwn = extended is ArrayType or SliceType or PointerType
+            ? indexCount == 1
+            : extended.SelfAndBases().Concat(extended.FindInterfaces()).Any(type =>
+                Find(type) is { } found && (IsPublic(found, PropertyNames.Getter(PropertyNames.Indexer)) || IsPublic(found, PropertyNames.Setter(PropertyNames.Indexer))));
+        if (hasOwn)
+            throw new CompilationException($"'{extended}' already has an indexer, which would always be used instead of this one.", function.Position);
+
+        static bool IsPublic(TypeMembers type, string name) =>
+            type.Functions.TryGetValue(name, out var accessor) && accessor.Syntax is { Access: Access.Public, IsExtension: false };
     }
 
     private List<ConstructorSymbol> CollectConstructors(
@@ -337,10 +385,10 @@ internal sealed class ProgramSymbols
         {
             if (function.IsAsync && !TaskRules.IsTask(function.ReturnType))
                 throw new CompilationException("An async function must return 'Task' or 'Task<T>'.", function.Position);
-            if (declaration.Kind == DeclarationKind.Struct && function.Property is not null && function.ReturnType == AvaType.Unit)
+            if (declaration.Kind == DeclarationKind.Struct && function.Property is not null && function.ReturnType == AvaType.Unit && !function.Syntax.IsExtension)
             {
                 throw new CompilationException(
-                    $"A struct's members cannot change it, so property '{function.Property}' cannot have a setter.", function.Position);
+                    $"A struct's members cannot change it, so {(function.Property == PropertyNames.Indexer ? "an indexer" : $"property '{function.Property}'")} cannot have a setter.", function.Position);
             }
             var modifiers = function.Syntax.Modifiers & ~(MethodModifiers.Unsafe | MethodModifiers.Async);
             if (modifiers == MethodModifiers.None)
@@ -455,13 +503,17 @@ internal sealed class ProgramSymbols
 
     private static string DescribeSignature(FunctionSymbol method, Substitution substitution)
     {
-        var parameters = string.Join(", ", substitution.Apply(method.ParameterTypes)
-            .Zip(method.Syntax.Parameters, (parameterType, parameter) => $"{parameterType} {parameter.Name}"));
+        var parameters = substitution.Apply(method.ParameterTypes)
+            .Zip(method.Syntax.Parameters, (parameterType, parameter) => $"{parameterType} {parameter.Name}")
+            .ToArray();
         if (method.Property is null)
-            return $"{substitution.Apply(method.ReturnType)} {method.Name}({parameters})";
-        return method.ReturnType == AvaType.Unit
-            ? $"{substitution.Apply(method.ParameterTypes[0])} {method.Property} {{ set; }}"
-            : $"{substitution.Apply(method.ReturnType)} {method.Property} {{ get; }}";
+            return $"{substitution.Apply(method.ReturnType)} {method.Name}({string.Join(", ", parameters)})";
+        var isSetter = method.ReturnType == AvaType.Unit;
+        var indexes = string.Join(", ", parameters.Take(method.ParameterTypes.Count - (isSetter ? 1 : 0)));
+        var name = method.Property == PropertyNames.Indexer ? $"this[{indexes}]" : method.Property;
+        return isSetter
+            ? $"{substitution.Apply(method.ParameterTypes[^1])} {name} {{ set; }}"
+            : $"{substitution.Apply(method.ReturnType)} {name} {{ get; }}";
     }
 
     private void CheckImplementations(TypeMembers type)

@@ -115,7 +115,7 @@ internal static class NamespaceTests
         ("short name for nothing", () => Rejects("There is no namespace or type 'Game.X'", 1, Body, "using X = Game.X; " + MainOf("42"))),
         ("using a type", () => Rejects("'Game.Physics.Body' is a type, not a namespace", 1, Body, "using Game.Physics.Body; " + MainOf("42"))),
         ("repeated short name", () => Rejects("The short name 'P' is already declared", 1, Body, "using P = Game; using P = Game.Physics; " + MainOf("42"))),
-        ("reserved short name", () => Rejects("'Option' is reserved", 1, Body, "using Option = Game; " + MainOf("42"))),
+        ("reserved short name", () => Rejects("'Slice' is reserved", 1, Body, "using Slice = Game; " + MainOf("42"))),
         ("repeated type in two files", () => Rejects("Type 'Game.Physics.Body' is already declared", 1, Body, "namespace Game.Physics; class Body { } " + MainOf("42"))),
         ("type named like a namespace", () => Rejects("'Game' is also the name of a namespace", 1, Body, "class Game { } " + MainOf("42"))),
         ("two namespaces in a file", () => Rejects("only one namespace", 0, "namespace A; namespace B; " + MainOf("42"))),

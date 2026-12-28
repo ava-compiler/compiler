@@ -12,7 +12,9 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Classes](#classes)
 - [Structs](#structs)
 - [Enums](#enums)
-- [Properties](#properties)
+- [Unions](#unions)
+- [Properties and indexers](#properties-and-indexers)
+- [Extensions](#extensions)
 - [Inheritance](#inheritance)
 - [Interfaces](#interfaces)
 - [Null safety](#null-safety)
@@ -33,7 +35,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 
 ## Programs
 
-A program consists of classes, structs, interfaces, and enums in one or more `.ava` files, in any order. Exactly one class has a static `Main` without parameters.
+A program consists of classes, structs, interfaces, enums, and unions in one or more `.ava` files, in any order. Exactly one class has a static `Main` without parameters.
 
 ```csharp
 class Program
@@ -110,11 +112,11 @@ The library's own namespaces are these. A program cannot declare types in them.
 
 | Namespace | Types |
 |---|---|
-| `Ava`, which needs no `using` | `IError`, `IDisposable`, `Task`, `TaskGroup` |
+| `Ava`, which needs no `using` | `Option`, `Result`, `IError`, `IDisposable`, `Task`, `TaskGroup` |
 | `Ava.Threading` | `Lock`, `LockKind`, `Channel`, `AtomicInt`, `AtomicLong` |
 | `Ava.Memory` | `Memory`, `Arena` |
 
-`string`, `Slice`, `Option`, `Result`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
+`string`, `Slice`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
 
 ## Lexical structure
 
@@ -135,7 +137,7 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `(A, B)` | value | [Tuple](#tuples) |
 | `struct` types | value | [Structs](#structs) |
 | `enum` types | value | [Enums](#enums) |
-| `Option<T>`, `Result<T, E>` | value | [Optional values and errors](#option-result-and-errors) |
+| `union` types | value | [Unions](#unions), such as [`Option<T>` and `Result<T, E>`](#option-result-and-errors) |
 | `Slice<T>` | value | A [view of part of an array](#arrays-and-slices) |
 | `string` | reference | Immutable UTF-8 text |
 | `T[]` | reference | [Array](#arrays-and-slices) |
@@ -149,7 +151,7 @@ Assigning a value type copies it. Assigning a reference type copies the referenc
 
 ### Zero values
 
-Numbers, `bool`, nullable references, and pointers have a zero value: `0`, `false`, and `null`. The zero value of an `Option` is `None`, and that of a `Slice` is empty. An enum has one if a member has the value 0. `Result` has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
+Numbers, `bool`, nullable references, and pointers have a zero value: `0`, `false`, and `null`. The zero value of a `Slice` is empty. That of a [union](#unions) is its first case without values, such as `None`. An enum has one if a member has the value 0. A union in which every case has values, such as `Result`, has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
 
 ### Equality and hashing
 
@@ -157,9 +159,10 @@ Numbers, `bool`, nullable references, and pointers have a zero value: `0`, `fals
 
 - numbers, `bool`, enums, strings, and pointers by value;
 - structs and tuples field by field;
+- unions by their case and its values;
 - classes, interfaces, and arrays by identity.
 
-Slices and functions have neither. Neither does a struct or tuple that contains one.
+Slices and functions have neither. Neither does a struct, tuple, or union that contains one.
 
 ### Conversions
 
@@ -362,7 +365,56 @@ An enum is a set of named values. Each has a number, which is one more than that
 - Only a cast converts to and from numbers. Casting a number that no member has panics, so every value has a name and a `switch` that names every member is complete.
 - An enum without a member for 0 has no zero value: `new Level[3]` is an error, and `new Level[3](Level.Low)` is not.
 
-## Properties
+## Unions
+
+A value of a union is one of its cases. Each case can hold values of its own:
+
+```csharp
+union Shape
+{
+    Circle(int radius),
+    Box(int width, int height),
+    Point,
+}
+
+union Tree<T>
+{
+    Leaf(T value),
+    Node(Tree<T>[] children),
+}
+
+class Program
+{
+    static int Area(Shape shape) => shape switch
+    {
+        Circle(var r) => 3 * r * r,
+        Box(var w, var h) when w == h => w * w,
+        Box(var w, var h) => w * h,
+        Point => 0,
+    };
+
+    static int Main()
+    {
+        var shapes = new Shape[] { Circle(3), Shape.Box(5, 3), Point };
+        Tree<int> tree = Leaf(0);
+        if (tree is Leaf(var value))
+        {
+            return Area(shapes[0]) + Area(shapes[1]) + Area(shapes[2]) + value;
+        }
+        return 1;
+    }
+}
+```
+
+- The values can only be read with a [pattern](#patterns-and-switch), and never change.
+- A case can be written alone if only one union that the file can use has a case with that name. Otherwise write the union too, as in `Shape.Point`. A variable, field, property, or function of the same name is chosen over a case.
+- In a pattern, a name alone always means the case of the union that is tested.
+- Type arguments follow from the values or from the type that is expected. They can also be written, as in `Tree<int>.Leaf(1)`.
+- A union can contain itself only through a reference, such as an array or a class.
+- A value has room for the values of all cases together.
+- Unions have no members of their own, but [extensions](#extensions) can add some.
+
+## Properties and indexers
 
 ```csharp
 class Thermostat
@@ -386,6 +438,91 @@ class Thermostat
 ```
 
 A property looks like a field and runs accessors. `{ get; }` and `{ get; set; }` store the value themselves; one without a setter can be assigned only during construction. Properties can be static, virtual, abstract, and part of an interface.
+
+An indexer is a property named `this` that takes values in brackets. A type can have one:
+
+```csharp
+class Grid(int width, int height)
+{
+    readonly int width = width;
+    readonly int[] cells = new int[width * height];
+
+    public int this[int x, int y]
+    {
+        get => cells[y * width + x];
+        set => cells[y * width + x] = value;
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var grid = new Grid(3, 2);
+        grid[2, 1] = 42;
+        return grid[2, 1];
+    }
+}
+```
+
+An indexer that is only read can be written `public int this[int i] => ...;`. The values can have any types. Like a struct's properties, its indexer cannot have a setter.
+
+## Extensions
+
+A static function whose first parameter has `this` before it can be used like a method of that parameter's type. Properties and indexers can do the same:
+
+```csharp
+class Order(int net)
+{
+    public int Net { get; set; } = net;
+}
+
+class Extensions
+{
+    // order.Taxed(10)
+    public static int Taxed(this Order order, int tax) => order.Net + tax;
+
+    // order.Doubled
+    public static int Doubled(this Order order)
+    {
+        get => order.Net * 2;
+        set => order.Net = value / 2;
+    }
+
+    // items.IsEmpty
+    public static bool IsEmpty<T>(this T[] items) { get => items.Length == 0; }
+
+    // items[row, column]
+    public static T this<T>[this T[] items, int row, int column] => items[row * 2 + column];
+}
+
+class Program
+{
+    static int Main()
+    {
+        var order = new Order(1);
+        order.Doubled = 20;
+        var table = new int[] { 1, 2, 3, 12 };
+        if (table.IsEmpty)
+        {
+            return 1;
+        }
+        return order.Taxed(20) + table[1, 1];
+    }
+}
+```
+
+What follows the parameters decides which it is: `{ get ... }` makes a property, and everything else a method.
+
+- Any type without type parameters can contain extensions. Files can use those in their own namespace and the ones around it, and in namespaces that they import with `using`.
+- Extensions can only use what the type lets their class use, so not its private members.
+- A member of the type itself is chosen over an extension, if it can be used there. Of several extensions, those in the file's own namespaces come first, then imported ones, and then the library's. Among these, the one for the most specific type is chosen. If none is, that is an error.
+- An indexer for a type that already has a public one is an error. Arrays and slices have one for a single value, so an extension can only add indexers for several, as above.
+- The first parameter can be nullable, as in `this string? text`. The extension can then be used on a value that may be null.
+- An `int` cannot be used where `this long` is asked for, and a struct not where an interface is. For structs, write `this T value` with `where T : IShape`.
+- Only extensions of classes and interfaces can have setters, because other values would be copied.
+- In a property or indexer, the first parameter's type must contain every type parameter.
+- A method can also be called as `Extensions.Taxed(order, 10)`. Properties and indexers cannot.
 
 ## Inheritance
 
@@ -574,7 +711,7 @@ Generic types are invariant: `Box<Dog>` is not a `Box<Animal>`.
 
 ## Option, Result, and errors
 
-`Option<T>` is `Some(value)` or `None`. `Result<T, E>` is `Ok(value)` or `Err(error)`. These names are built in.
+`Option<T>` is `Some(value)` or `None`. `Result<T, E>` is `Ok(value)` or `Err(error)`. Both are ordinary [unions](#unions) of the library. Only `?` and `Main` treat them specially.
 
 ```csharp
 readonly class NotFound(string what) : IError
@@ -663,13 +800,13 @@ class Program
 | `Color.Red` | That member of an [enum](#enums) |
 | `< 5`, `<= 5`, `> 5`, `>= 5` | Numbers in that range |
 | `null`, `not null` | Null, or anything else |
-| `Some(p)`, `None`, `Ok(p)`, `Err(p)` | That case, if its content matches |
+| `Some(p)`, `None`, `Box(p, q)`, `Shape.Box(p, q)` | That case of a [union](#unions), if its values match |
 | `(p, q)` | Tuples whose elements match |
 | `{ Side: p }`, `Square { Side: p } s` | Objects whose fields or properties match, optionally of a type |
 
 Variables of a pattern can be used wherever the match is known to have succeeded.
 
-A `switch` must cover every value, and the compiler names one that is missing. It can tell for numbers, `bool`, enums, null, `Option`, `Result`, and tuples of these. Other types, including classes, always need a case that matches anything. A case that can never be reached is an error, and a case with a `when` guard does not count as covering anything.
+A `switch` must cover every value, and the compiler names one that is missing. It can tell for numbers, `bool`, enums, null, unions, and tuples of these. Other types, including classes, always need a case that matches anything. A case that can never be reached is an error, and a case with a `when` guard does not count as covering anything.
 
 ## Function types and lambdas
 
@@ -956,7 +1093,7 @@ A type is **sendable** if several threads can hold the same value without a data
 | Type | Sendable |
 |---|---|
 | Numbers, `bool`, `()`, and strings | Yes |
-| Tuples, structs, `Option`, `Result`, and `T?` | If everything in them is |
+| Tuples, structs, unions, and `T?` | If everything in them is |
 | Classes and interfaces | If declared `readonly` |
 | `Sendable<(A) -> R>` | Yes |
 | `(A) -> R` | No, because it may have captured something that can change |

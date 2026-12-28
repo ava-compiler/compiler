@@ -108,7 +108,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         HirBox box => new HirBox(Rewrite(box.Operand), (InterfaceType)Rewrite(box.Interface)),
         HirVariant variant => new HirVariant(Rewrite(variant.ValueType), variant.Case, RewriteOptional(variant.Payload)),
         HirPropagate propagate => new HirPropagate(
-            Rewrite(propagate.Operand), Rewrite(propagate.PayloadType), (VariantType)Rewrite(propagate.ReturnType)),
+            Rewrite(propagate.Operand), Rewrite(propagate.PayloadType), (UnionType)Rewrite(propagate.ReturnType)),
         HirAwait wait => new HirAwait(Rewrite(wait.Operand), Rewrite(wait.ResultType)),
         HirStaticField field => new HirStaticField(Rewrite(field.Owner), field.Index, Rewrite(field.FieldType)),
         HirLambda lambda => new HirLambda(
@@ -149,7 +149,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
             Rewrite(members.Variable),
             members.Members.Select(member => (Rewrite(member.Value), Rewrite(member.Pattern))).ToArray()),
         HirCasePattern variant => new HirCasePattern(
-            (VariantType)Rewrite(variant.VariantType),
+            (UnionType)Rewrite(variant.UnionType),
             variant.Case,
             variant.Payload is null ? null : Rewrite(variant.Payload)),
         HirTuplePattern tuple => new HirTuplePattern(

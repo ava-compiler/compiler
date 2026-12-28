@@ -34,7 +34,7 @@ internal static class Binder
         CheckChains(chains);
         CheckBaseCalls(binders);
         CallableSymbol entryPoint = main;
-        if (main.ReturnType is VariantType || usesTasks)
+        if (main.ReturnType is UnionType || usesTasks)
         {
             var wrapper = WrapMain(symbols, main, usesTasks);
             functions.Add(wrapper.Symbol, wrapper);
@@ -89,7 +89,7 @@ internal static class Binder
         if (main.IsForeign)
             throw new CompilationException("Main cannot be a C function.", main.Position);
         var result = TaskRules.IsTask(main.ReturnType) ? TaskRules.ResultOf(main.ReturnType) : main.ReturnType;
-        var isResult = result is VariantType { IsOption: false } variant && variant.Arguments[0] == AvaType.Unit;
+        var isResult = result is UnionType { IsResult: true } variant && variant.Arguments[0] == AvaType.Unit;
         if (main.ParameterTypes.Count != 0 || (result != AvaType.Int && result != AvaType.Unit && !isResult))
         {
             throw new CompilationException(
@@ -127,7 +127,7 @@ internal static class Binder
                 position));
             result = symbols.CallLibrary(main.ReturnType, "$Result", result);
         }
-        if (result.Type is VariantType resultType)
+        if (result.Type is UnionType resultType)
         {
             var errorInterface = new InterfaceType(symbols.Types.Names.FindInLibrary(Prelude.ErrorInterface), []);
             var errorType = resultType.Arguments[1];
@@ -138,7 +138,7 @@ internal static class Binder
             }
             var error = new VariableSymbol(1, "error", errorType);
             var message = symbols.Find(errorInterface)!.Functions.Values.Single();
-            var isError = new HirIs(result, new HirCasePattern(resultType, VariantCase.Err, new HirAnyPattern(error)));
+            var isError = new HirIs(result, new HirCasePattern(resultType, resultType.FindCase("Err"), new HirAnyPattern(error)));
             var text = new HirDispatchedCall(errorInterface, message, [new HirVariable(error)], [errorType], AvaType.String);
             body.Add(new HirIf(isError, [Execute("ava_print_error", text), Exit(1)], [], position));
         }

@@ -54,9 +54,11 @@ internal static class Sendability
         {
             case NullableType nullable:
                 return Explain(nullable.Element, subject, possessive);
-            case VariantType variant:
+            case UnionType union:
             {
-                var argument = variant.Arguments.First(argument => !argument.IsSendable);
+                var argument = union.Definition.Cases
+                    .SelectMany(item => union.Substitution().Apply(item.ParameterTypes))
+                    .First(argument => !argument.IsSendable);
                 return $"{subject} can contain '{argument}', {ExplainMentioned(argument)}";
             }
             case AggregateType aggregate:

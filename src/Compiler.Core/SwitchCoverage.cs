@@ -4,7 +4,7 @@ namespace Ava.Compiler;
 
 /// <summary>
 /// Finds out whether patterns match every value of a type. Values are split by how patterns can tell
-/// them apart: null or not, by the case of an Option or Result, by enum member, and by ranges of numbers.
+/// them apart: null or not, by the case of a union, by enum member, and by ranges of numbers.
 /// </summary>
 internal static class SwitchCoverage
 {
@@ -20,7 +20,7 @@ internal static class SwitchCoverage
 
     private sealed record NotNull(Cover Value) : Cover;
 
-    private sealed record Case(VariantCase Name, Cover? Payload) : Cover;
+    private sealed record Case(UnionCase Name, Cover? Payload) : Cover;
 
     private sealed record Tuple(IReadOnlyList<Cover> Elements) : Cover;
 
@@ -80,7 +80,7 @@ internal static class SwitchCoverage
             case HirCasePattern { Payload: null } variant:
                 return [new Case(variant.Case, null)];
             case HirCasePattern { Payload: { } payload } variant:
-                return Convert(payload, variant.VariantType.PayloadOf(variant.Case)!.Type).Select(cover => new Case(variant.Case, cover));
+                return Convert(payload, variant.UnionType.PayloadOf(variant.Case)!.Type).Select(cover => new Case(variant.Case, cover));
             case HirTuplePattern tuple:
             {
                 IEnumerable<Cover[]> rows = [[]];
@@ -141,18 +141,11 @@ internal static class SwitchCoverage
             case NullableType nullable:
                 return Split(cover => cover is Null ? [] : null, [], _ => "null")
                     ?? Split(cover => cover is NotNull notNull ? [notNull.Value] : null, [nullable.Element], parts => parts[0]);
-            case VariantType variant:
-            {
-                var cases = variant.IsOption ? new[] { VariantCase.None, VariantCase.Some } : [VariantCase.Ok, VariantCase.Err];
-                return cases.Select(name =>
-                {
-                    var payload = variant.PayloadOf(name);
-                    return Split(
-                        cover => cover is Case match && match.Name == name ? match.Payload is null ? [] : [match.Payload] : null,
-                        payload is null ? [] : [payload.Type],
-                        parts => parts.Length == 0 ? $"{name}" : $"{name}({parts[0]})");
-                }).FirstOrDefault(result => result is not null);
-            }
+            case UnionType union:
+                return union.Definition.Cases.OrderBy(item => item.Tag).Select(item => Split(
+                    cover => cover is Case match && match.Name == item ? TakeApart(match.Payload, item.ParameterTypes.Count) : null,
+                    union.Substitution().Apply(item.ParameterTypes),
+                    parts => item.Describe(parts))).FirstOrDefault(result => result is not null);
             case TupleType tuple:
                 return Split(
                     cover => cover is Tuple match ? [.. match.Elements] : null,
@@ -184,6 +177,14 @@ internal static class SwitchCoverage
             default:
                 return Split(_ => null, [], _ => "_");
         }
+
+        // What a case requires of its values, which are a tuple if there are several.
+        static Cover[] TakeApart(Cover? payload, int count) => payload switch
+        {
+            null => [],
+            Tuple tuple when count > 1 => [.. tuple.Elements],
+            _ => Enumerable.Repeat(payload, count).ToArray(),
+        };
 
         // Considers the values made in one way. 'Take apart' returns what a cover requires of their parts,
         // or null if it does not match such values.

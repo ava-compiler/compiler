@@ -139,19 +139,24 @@ internal sealed class TypeResolver
         var substitution = new Substitution(parameters, arguments);
         foreach (var (parameter, argument) in parameters.Zip(arguments))
         {
-            foreach (var constraint in parameter.Constraints.Select(substitution.Apply))
-            {
-                if (!argument.FindInterfaces().Contains(constraint))
-                    throw new CompilationException($"Type '{argument}' does not implement '{constraint}', which '{parameter}' requires.", position);
-            }
-            if (parameter.RequiresEquatable && !argument.IsEquatable)
-                throw new CompilationException($"Type '{argument}' has no equality, which '{parameter}' requires.", position);
-            if (parameter.RequiresSendable && !argument.IsSendable)
-            {
-                throw new CompilationException(
-                    $"'{argument}' is not sendable, which '{parameter}' requires: {Sendability.Explain(argument)}.", position);
-            }
+            if (FindProblem(parameter, argument, substitution) is { } problem)
+                throw new CompilationException(problem, position);
         }
+    }
+
+    /// <summary>Says which requirement of its parameter an argument does not meet, or returns null.</summary>
+    public static string? FindProblem(TypeParameterType parameter, AvaType argument, Substitution substitution)
+    {
+        foreach (var constraint in parameter.Constraints.Select(substitution.Apply))
+        {
+            if (!argument.FindInterfaces().Contains(constraint))
+                return $"Type '{argument}' does not implement '{constraint}', which '{parameter}' requires.";
+        }
+        if (parameter.RequiresEquatable && !argument.IsEquatable)
+            return $"Type '{argument}' has no equality, which '{parameter}' requires.";
+        return parameter.RequiresSendable && !argument.IsSendable
+            ? $"'{argument}' is not sendable, which '{parameter}' requires: {Sendability.Explain(argument)}."
+            : null;
     }
 
     private AvaType ResolveNamed(NamedTypeSyntax syntax, IReadOnlyDictionary<string, TypeParameterType> scope)
@@ -170,12 +175,6 @@ internal sealed class TypeResolver
             case "Slice":
                 RequireCount(1);
                 return new SliceType(arguments[0]);
-            case "Option":
-                RequireCount(1);
-                return VariantType.Option(arguments[0]);
-            case "Result":
-                RequireCount(2);
-                return VariantType.Result(arguments[0], arguments[1]);
             case Prelude.SendableType:
                 RequireCount(1);
                 return arguments[0] is FunctionType function
@@ -258,10 +257,17 @@ internal sealed class TypeResolver
     {
         var scope = CreateScope(definition.Parameters, null);
         var names = new HashSet<string>(StringComparer.Ordinal);
+        var tag = definition.Syntax.Cases.Any(item => item.Parameters.Count == 0) ? 1 : 0;
+        var first = definition.Syntax.Cases.FirstOrDefault(item => item.Parameters.Count == 0);
+        foreach (var item in definition.Syntax.Cases)
+        {
+            if (item.Parameters.GroupBy(parameter => parameter.Name).FirstOrDefault(group => group.Count() > 1) is { } repeated)
+                throw new CompilationException($"Value '{repeated.Key}' is already declared.", repeated.Last().Position);
+            definition.Cases.Add(new UnionCase(
+                definition, item, item == first ? 0 : tag++, item.Parameters.Select(parameter => Resolve(parameter.Type, scope)).ToArray()));
+        }
         foreach (var property in definition.Syntax.Properties)
         {
-            if (property.Name == "None")
-                throw new CompilationException("A property cannot be named 'None'.", property.Position);
             if (!names.Add(property.Name))
                 throw new CompilationException($"Property '{property.Name}' is already declared.", property.Position);
         }
@@ -329,7 +335,7 @@ internal sealed class TypeResolver
         if (type is not AggregateType aggregate || finished.Contains(type))
             return;
         if (!containers.Add(type) || type.CountParts() > AvaType.MaximumParts)
-            throw new CompilationException($"Struct '{start.Name}' contains itself.", start.Position);
+            throw new CompilationException($"{start.Kind} '{start.Name}' contains itself.", start.Position);
         foreach (var field in aggregate.Declarations)
             CheckFinite(field.Type, containers, finished, start);
         containers.Remove(type);

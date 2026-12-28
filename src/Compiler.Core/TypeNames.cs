@@ -4,6 +4,7 @@ namespace Ava.Compiler;
 internal sealed class TypeNames
 {
     private readonly Dictionary<string, TypeDefinition> definitions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<TypeDefinition>> unionsByCase = new(StringComparer.Ordinal);
     private readonly HashSet<string> namespaces = new(StringComparer.Ordinal);
     private readonly IReadOnlyList<SourceFile> files;
     private readonly int[] starts;
@@ -48,23 +49,47 @@ internal sealed class TypeNames
     /// <param name="name">May contain dots.</param>
     public TypeDefinition? Find(string name, int position)
     {
+        var found = FindAll(name, position);
+        if (found.Count > 1)
+        {
+            throw new CompilationException(
+                $"'{name}' could be '{found[0].FullName}' or '{found[1].FullName}'. Write one of them in full, or give it a short name with 'using'.",
+                position);
+        }
+        return found.FirstOrDefault();
+    }
+
+    /// <summary>The unions that a file can use by their names alone and that have a case with this name.</summary>
+    public IReadOnlyList<TypeDefinition> FindUnionsWithCase(string name, int position)
+    {
+        if (!unionsByCase.TryGetValue(name, out var unions))
+            return [];
+        var file = FindFile(position);
+        return unions
+            .Where(union => FindAll(union.Name, position).Contains(union) || file.Usings.Any(item => item.ShortName is not null && item.Name == union.FullName))
+            .ToArray();
+    }
+
+    /// <summary>Like <see cref="Find"/>, but returns every type of that name if there are several imports.</summary>
+    private IReadOnlyList<TypeDefinition> FindAll(string name, int position)
+    {
         var file = FindFile(position);
         var end = name.IndexOf('.');
         var first = end < 0 ? name : name[..end];
         if (file.Usings.FirstOrDefault(item => item.ShortName == first) is { } alias)
-            return definitions.GetValueOrDefault(alias.Name + name[first.Length..]);
+            return definitions.TryGetValue(alias.Name + name[first.Length..], out var named) ? [named] : [];
 
         for (var current = file.Namespace; current.Length != 0; current = ParentOf(current))
         {
             if (definitions.TryGetValue($"{current}.{name}", out var found))
-                return found;
+                return [found];
         }
 
         // A program's own types must not take the place of those that the library uses.
         if (file != Prelude.File && definitions.TryGetValue(name, out var outermost))
-            return outermost;
+            return [outermost];
         if (end >= 0)
-            return null;
+            return [];
 
         var imported = file.Usings
             .Where(item => item.ShortName is null)
@@ -72,13 +97,9 @@ internal sealed class TypeNames
             .OfType<TypeDefinition>()
             .Distinct()
             .ToArray();
-        if (imported.Length > 1)
-        {
-            throw new CompilationException(
-                $"'{name}' could be '{imported[0].FullName}' or '{imported[1].FullName}'. Write one of them in full, or give it a short name with 'using'.",
-                position);
-        }
-        return imported.FirstOrDefault() ?? definitions.GetValueOrDefault($"{Prelude.Namespace}.{name}");
+        if (imported.Length != 0)
+            return imported;
+        return definitions.TryGetValue($"{Prelude.Namespace}.{name}", out var general) ? [general] : [];
     }
 
     /// <summary>What to add to a message about an unknown name, if a type in another namespace has it.</summary>
@@ -86,6 +107,20 @@ internal sealed class TypeNames
     {
         var candidates = Definitions.Where(definition => definition.Name == name && definition.Syntax.Namespace.Length != 0).ToArray();
         return candidates.Length == 0 ? "" : $" To use '{candidates[0].FullName}', add 'using {candidates[0].Syntax.Namespace};'.";
+    }
+
+    /// <summary>
+    /// How far away a namespace is whose extensions a file can use: 0 for its own and those around it, 1 for
+    /// imported ones, and 2 for the library's main one. Null if it is none of these.
+    /// </summary>
+    public int? FindDistance(string place, int position)
+    {
+        var file = FindFile(position);
+        if (place == file.Namespace || (place.Length == 0 && file != Prelude.File) || file.Namespace.StartsWith($"{place}.", StringComparison.Ordinal))
+            return 0;
+        return file.Usings.Any(item => item.ShortName is null && item.Name == place) ? 1
+            : place == Prelude.Namespace ? 2
+            : null;
     }
 
     public bool IsNamespace(string name) => namespaces.Contains(name);
@@ -101,6 +136,12 @@ internal sealed class TypeNames
         AddNamespace(declaration.Namespace);
         if (!definitions.TryAdd(definition.FullName, definition))
             throw new CompilationException($"Type '{definition.FullName}' is already declared.", declaration.Position);
+        foreach (var item in declaration.Cases)
+        {
+            if (!unionsByCase.TryGetValue(item.Name, out var unions))
+                unionsByCase.Add(item.Name, unions = []);
+            unions.Add(definition);
+        }
     }
 
     private void AddNamespace(string name)

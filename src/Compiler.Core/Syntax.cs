@@ -48,7 +48,11 @@ internal enum DeclarationKind
     Struct,
     Interface,
     Enum,
+    Union,
 }
+
+/// <summary>One case of a union, such as <c>Some(T value)</c>. Without parentheses, it has no parameters.</summary>
+internal sealed record UnionCaseSyntax(string Name, IReadOnlyList<ParameterSyntax> Parameters, int Position);
 
 internal sealed record EnumMember(string Name, Int128 Value);
 
@@ -109,6 +113,9 @@ internal sealed record TypeDeclarationSyntax(
     /// <summary>What an enum consists of. Null for other types.</summary>
     public EnumSyntax? Enum { get; init; }
 
+    /// <summary>The cases of a union, in the order of their declaration. Empty for other types.</summary>
+    public IReadOnlyList<UnionCaseSyntax> Cases { get; init; } = [];
+
     /// <summary>The largest alignment that a struct's fields get, from [Pack], or null.</summary>
     public int? Pack { get; init; }
 }
@@ -119,6 +126,12 @@ internal sealed record TypeDeclarationSyntax(
 /// </summary>
 internal static class PropertyNames
 {
+    /// <summary>The name of an indexer. It is a keyword, so nothing else can have it.</summary>
+    public const string Indexer = "this";
+
+    /// <summary>How messages call a property, at the start of a sentence.</summary>
+    public static string Describe(string property) => property == Indexer ? "The indexer" : $"Property '{property}'";
+
     public static string Getter(string property) => $"get {property}";
     public static string Setter(string property) => $"set {property}";
     public static string Field(string property) => $"field {property}";
@@ -155,7 +168,11 @@ internal sealed record ConstructorSyntax(
     public bool IsUnsafe { get; init; }
 }
 
-internal sealed record ParameterSyntax(string Name, TypeSyntax Type, int Position);
+internal sealed record ParameterSyntax(string Name, TypeSyntax Type, int Position)
+{
+    /// <summary>Whether 'this' is before it, so that the function extends the parameter's type.</summary>
+    public bool IsExtended { get; init; }
+}
 
 /// <param name="Body">Empty for an interface method, an abstract one, or a C function.</param>
 internal sealed record FunctionSyntax(
@@ -169,6 +186,9 @@ internal sealed record FunctionSyntax(
     MethodModifiers Modifiers,
     int Position)
 {
+    /// <summary>Whether it can be used like a member of its first parameter's type (D193).</summary>
+    public bool IsExtension => Parameters is [{ IsExtended: true }, ..];
+
     /// <summary>The C function that this stands for, from [Import], or null.</summary>
     public string? Import { get; init; }
 
@@ -201,7 +221,8 @@ internal sealed record TuplePatternSyntax(IReadOnlyList<PatternSyntax> Elements,
 internal sealed record TypePatternSyntax(TypeSyntax Type, int Position) : PatternSyntax(Position);
 
 /// <summary><c>None</c>, <c>Some(p)</c>, <c>Ok(p)</c>, or <c>Err(p)</c>.</summary>
-internal sealed record CasePatternSyntax(VariantCase Case, PatternSyntax? Payload, int Position) : PatternSyntax(Position);
+/// <param name="Union">What comes before the case, as in <c>Shape.Circle(var r)</c>, or null.</param>
+internal sealed record CasePatternSyntax(TypeSyntax? Union, string Name, IReadOnlyList<PatternSyntax> Values, int Position) : PatternSyntax(Position);
 
 /// <summary>A literal, or a comparison with one: <c>5</c>, <c>null</c>, or <c>&gt;= 5</c>.</summary>
 internal sealed record ComparePatternSyntax(BinaryOperator Operator, bool IsNegative, ExpressionSyntax Literal, int Position)
@@ -337,7 +358,7 @@ internal sealed record MethodCallExpression(
     IReadOnlyList<ExpressionSyntax> Arguments,
     int Position) : ExpressionSyntax(Position);
 
-internal sealed record IndexExpression(ExpressionSyntax Target, ExpressionSyntax Index, int Position)
+internal sealed record IndexExpression(ExpressionSyntax Target, IReadOnlyList<ExpressionSyntax> Indexes, int Position)
     : ExpressionSyntax(Position);
 
 /// <summary><c>target[start..end]</c>, where either bound may be omitted.</summary>

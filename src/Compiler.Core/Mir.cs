@@ -1074,7 +1074,7 @@ internal static class MirBuilder
 
         private IReadOnlyList<int> BuildVariant(HirVariant variant)
         {
-            if (variant.ValueType is not VariantType type)
+            if (variant.ValueType is not UnionType type)
             {
                 // Nothing needed to know the whole type, so the value is never used.
                 if (variant.Payload is not null)
@@ -1086,10 +1086,10 @@ internal static class MirBuilder
             return CreateVariant(type, variant.Case, payload);
         }
 
-        private int[] CreateVariant(VariantType type, VariantCase variantCase, IReadOnlyList<int> payload)
+        private int[] CreateVariant(UnionType type, UnionCase variantCase, IReadOnlyList<int> payload)
         {
             var used = type.PayloadOf(variantCase);
-            var values = new List<int> { EmitConstant(VariantType.TagOf(variantCase) ? 1UL : 0UL, ScalarType.Bool) };
+            var values = new List<int> { EmitConstant((ulong)variantCase.Tag, type.Leaves[0].Type) };
             foreach (var field in type.Fields.Skip(1))
                 values.AddRange(field == used ? payload : field.Type.Leaves.Select(leaf => EmitConstant(0, leaf.Type)));
             return values.ToArray();
@@ -1100,9 +1100,9 @@ internal static class MirBuilder
 
         private IReadOnlyList<int> BuildPropagate(HirPropagate propagate)
         {
-            var source = (VariantType)propagate.Operand.Type;
+            var source = (UnionType)propagate.Operand.Type;
             var values = BuildExpression(propagate.Operand, source);
-            var success = SelectField(source.PayloadOf(source.IsOption ? VariantCase.Some : VariantCase.Ok)!, values).Values;
+            var success = SelectField(source.PayloadOf(source.FindCase(source.IsOption ? "Some" : "Ok"))!, values).Values;
             if (current!.Terminator is MirUnreachable)
                 return success;
 
@@ -1112,8 +1112,8 @@ internal static class MirBuilder
             var next = current;
             current = failure;
             var result = source.IsOption
-                ? CreateVariant(propagate.ReturnType, VariantCase.None, [])
-                : CreateVariant(propagate.ReturnType, VariantCase.Err, SelectField(source.PayloadOf(VariantCase.Err)!, values).Values);
+                ? CreateVariant(propagate.ReturnType, propagate.ReturnType.FindCase("None"), [])
+                : CreateVariant(propagate.ReturnType, propagate.ReturnType.FindCase("Err"), SelectField(source.PayloadOf(source.FindCase("Err"))!, values).Values);
             BuildReturn(result);
             current = next;
             return success;
@@ -1228,13 +1228,19 @@ internal static class MirBuilder
                         BuildMatch(element, field.Type, SelectField(field, values).Values, failure);
                     break;
                 case HirCasePattern variant:
-                    BranchUnless(values[0], VariantType.TagOf(variant.Case), failure);
+                {
+                    var tag = variant.UnionType.Leaves[0].Type;
+                    if (tag == ScalarType.Bool)
+                        BranchUnless(values[0], variant.Case.Tag != 0, failure);
+                    else
+                        BranchUnless(EmitBinary(MirBinaryOperator.Equal, values[0], EmitConstant((ulong)variant.Case.Tag, tag), tag), true, failure);
                     if (variant.Payload is not null)
                     {
-                        var (payloadType, payload) = SelectField(variant.VariantType.PayloadOf(variant.Case)!, values);
+                        var (payloadType, payload) = SelectField(variant.UnionType.PayloadOf(variant.Case)!, values);
                         BuildMatch(variant.Payload, payloadType, payload, failure);
                     }
                     break;
+                }
                 case HirTypePattern test:
                     BuildTypeTest(test, values[0], failure);
                     break;

@@ -223,11 +223,11 @@ internal sealed record HirString(string Text) : HirExpression(AvaType.String);
 
 internal sealed record HirUnit() : HirExpression(AvaType.Unit);
 
-/// <param name="ValueType">The Option or Result, or an <see cref="UnresolvedVariantType"/> until it is known.</param>
-internal sealed record HirVariant(AvaType ValueType, VariantCase Case, HirExpression? Payload) : HirExpression(ValueType);
+/// <param name="ValueType">The union, or an <see cref="UnresolvedUnionType"/> until it is known.</param>
+internal sealed record HirVariant(AvaType ValueType, UnionCase Case, HirExpression? Payload) : HirExpression(ValueType);
 
 /// <summary>Unwraps an Option or Result, or returns its failure as the function's result.</summary>
-internal sealed record HirPropagate(HirExpression Operand, AvaType PayloadType, VariantType ReturnType)
+internal sealed record HirPropagate(HirExpression Operand, AvaType PayloadType, UnionType ReturnType)
     : HirExpression(PayloadType);
 
 /// <summary>Pauses the function until a task ends, and has the value of the task's result.</summary>
@@ -287,6 +287,6 @@ internal sealed record HirMembersPattern(
     VariableSymbol Variable,
     IReadOnlyList<(HirExpression Value, HirPattern Pattern)> Members) : HirPattern;
 
-internal sealed record HirCasePattern(VariantType VariantType, VariantCase Case, HirPattern? Payload) : HirPattern;
+internal sealed record HirCasePattern(UnionType UnionType, UnionCase Case, HirPattern? Payload) : HirPattern;
 
 internal sealed record HirTuplePattern(TupleType TupleType, IReadOnlyList<HirPattern> Elements) : HirPattern;
