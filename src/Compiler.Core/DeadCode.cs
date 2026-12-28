@@ -1,8 +1,9 @@
 namespace Ava.Compiler;
 
 /// <summary>
-/// Removes calculations that nothing needs, and joins or skips blocks that only pass control on. Allocations stay
-/// even if they are not used, because programs that measure or test the collector make garbage on purpose.
+/// Removes calculations that nothing needs, and joins or skips blocks that only pass control on. Arrays stay even if they
+/// are not used, because programs that measure or test the collector make garbage on purpose. For objects, see
+/// <see cref="ObjectSplitting"/>.
 /// </summary>
 internal static class DeadCode
 {

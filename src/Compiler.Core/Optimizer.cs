@@ -16,11 +16,16 @@ internal static class Optimizer
     /// <summary>Takes the blocks that can be reached, the first of which is the entry, and returns such blocks.</summary>
     private delegate IReadOnlyList<MirBasicBlock> Pass(IReadOnlyList<MirBasicBlock> blocks, Context context);
 
-    private static readonly Pass[] Passes =
+    // These show each other what they can do, so they run again after an object is gone.
+    private static readonly Pass[] FirstPasses =
     [
         ConstantFolding.Run,
         JumpThreading.Run,
         CopyPropagation.Run,
+    ];
+
+    private static readonly Pass[] Passes =
+    [
         CommonSubexpressions.Run,
         RangeChecks.Run,
         LoopInvariants.Run,
@@ -35,11 +40,23 @@ internal static class Optimizer
     internal static IReadOnlyList<MirBasicBlock> Optimize(IReadOnlyList<MirBasicBlock> blocks, Context context)
     {
         MirVerifier.Check(blocks, context, "building");
+        IReadOnlyList<MirBasicBlock> before;
+        do
+        {
+            foreach (var pass in FirstPasses)
+                Apply(pass);
+            before = blocks;
+            Apply(ObjectSplitting.Run);
+        }
+        while (!ReferenceEquals(blocks, before));
         foreach (var pass in Passes)
+            Apply(pass);
+        return blocks;
+
+        void Apply(Pass pass)
         {
             blocks = pass(blocks, context);
             MirVerifier.Check(blocks, context, pass.Method.DeclaringType!.Name);
         }
-        return blocks;
     }
 }

@@ -111,7 +111,7 @@ internal static partial class Program
             "static int Main() { var a = new A(true); var y = a.Y; var s = new S(a.Log); if (y == 1 && a.Log.Digits == 123 && s.V == 12) { return a.X + 2; } return 1; }",
             42)),
         ("using keeps results alive while cleanup allocates", () => AssertProgram(
-            NodeType + "class Churn : IDisposable { public void Dispose() { var i = 0; while (i < 300) { new Node(i, new Node(i, null)); i = i + 1; } } }",
+            NodeType + "class Churn : IDisposable { public void Dispose() { var i = 0; while (i < 300) { var x = new Node[] { new Node(i, null) }; i = i + 1; } } }",
             "static (Node, Node[]) F(int n) { using var a = new Churn(); using var b = new Churn(); return (new Node(n, new Node(n + 1, null)), new Node[2](i => new Node(i, null))); } static int Main() { var i = 0; while (i < 5) { using var c = new Churn(); var (a, b) = F(i); var next = a.Next; if (next == null || a.Value + next.Value != 2 * i + 1 || b[1].Value != 1) { return 1; } i = i + 1; } return 42; }",
             42)),
         ("using a checked nullable", () => AssertProgram(

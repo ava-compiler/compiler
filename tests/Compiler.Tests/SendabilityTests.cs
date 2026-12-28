@@ -156,7 +156,7 @@ internal static class SendabilityTests
         Accepts("static objects of a generic type", "readonly class Cell<T>(Option<T> x) where T : ISendable { public readonly Option<T> X = x; public static readonly Cell<T> Empty = new Cell<T>(None); }",
             "static int Main() { if (Cell<string>.Empty.X is None && Cell<int>.Empty == Cell<int>.Empty) { return 42; } return 0; }"),
         Accepts("static objects survive collections", "readonly class Node(int v, Node? next) { public readonly int V = v; public readonly Node? Next = next; } class A { public static readonly Node Head = new Node(40, new Node(2, null)); }",
-            "static int Main() { var i = 0; while (i < 200) { new Node(i, A.Head); i = i + 1; } var n = A.Head.Next; if (n == null) { return 0; } return A.Head.V + n.V; }"),
+            "static int Main() { var i = 0; while (i < 200) { var x = new Node[] { A.Head }; i = i + 1; } var n = A.Head.Next; if (n == null) { return 0; } return A.Head.V + n.V; }"),
         Rejects("static function that needs itself", "class A { public static readonly Sendable<() -> int> F = () => X; public static readonly int X = F(); }", "", "depends on itself"),
         Rejects("static object that needs itself", "readonly class C { public readonly int X; public C() { X = A.Only.X; } } class A { public static readonly C Only = new C(); }", "", "The initial value of static field 'Only' depends on itself."),
         Rejects("static mutable object", "class C { int x; } class A { static readonly C Only = new C(); }", "", "Static field 'Only' has type 'C', which threads cannot safely share: its field 'x' can change."),

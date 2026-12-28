@@ -38,8 +38,13 @@ internal sealed class RandomMir
     // Whether many blocks do nothing but find out where to go.
     private readonly bool hasTests;
 
-    private RandomMir(int seed, bool usesMemory = false, bool hasTests = false)
+    // Whether to create objects, which most of the memory accesses then use.
+    private readonly bool usesObjects;
+    private readonly HashSet<int> objects = [];
+
+    private RandomMir(int seed, bool usesMemory = false, bool hasTests = false, bool usesObjects = false)
     {
+        this.usesObjects = usesObjects;
         this.usesMemory = usesMemory;
         this.hasTests = hasTests;
         random = new Random(seed);
@@ -48,8 +53,22 @@ internal sealed class RandomMir
 
     /// <summary>Requires that functions do the same after all passes, which run twice as they do after inlining.</summary>
     /// <returns>How many runs came to an end.</returns>
-    public static int CompareOptimized(int firstSeed, int count, bool hasTests = false) =>
-        CompareRuns(firstSeed, count, blocks => Optimizer.Optimize(Optimizer.Optimize(blocks, Context), Context), hasTests);
+    public static int CompareOptimized(int firstSeed, int count, bool hasTests = false, bool usesObjects = false) =>
+        CompareRuns(firstSeed, count, blocks => Optimizer.Optimize(Optimizer.Optimize(blocks, Context), Context), hasTests, usesObjects);
+
+    /// <summary>Requires that functions do the same after <see cref="ObjectSplitting"/>.</summary>
+    /// <returns>How many functions it changed.</returns>
+    public static int CompareSplit(int firstSeed, int count)
+    {
+        var changed = 0;
+        CompareRuns(firstSeed, count, blocks =>
+        {
+            var result = ObjectSplitting.Run(blocks, Context);
+            changed += ReferenceEquals(result, blocks) ? 0 : 1;
+            return result;
+        }, usesObjects: true);
+        return changed;
+    }
 
     /// <summary>Requires that functions do the same after <see cref="JumpThreading"/>.</summary>
     /// <returns>How many functions it changed.</returns>
@@ -65,12 +84,12 @@ internal sealed class RandomMir
         return changed;
     }
 
-    private static int CompareRuns(int firstSeed, int count, Func<IReadOnlyList<MirBasicBlock>, IReadOnlyList<MirBasicBlock>> optimize, bool hasTests = false)
+    private static int CompareRuns(int firstSeed, int count, Func<IReadOnlyList<MirBasicBlock>, IReadOnlyList<MirBasicBlock>> optimize, bool hasTests = false, bool usesObjects = false)
     {
         var finished = 0;
         for (var seed = firstSeed; seed < firstSeed + count; seed++)
         {
-            var function = new RandomMir(seed, usesMemory: true, hasTests);
+            var function = new RandomMir(seed, usesMemory: true, hasTests, usesObjects);
             var blocks = function.Create();
             Assert.Equal("", MirVerifier.FindProblem(blocks, Context) ?? "");
             var result = optimize(blocks);
@@ -111,15 +130,25 @@ internal sealed class RandomMir
         var seen = new List<ulong>();
         var memory = new SortedDictionary<ulong, byte>();
         var current = blocks[0];
+
+        // Objects have numbers above all arrays, whose number is their length. These can end up in arrays, so they do not
+        // depend on how many other objects there are.
+        var created = new Dictionary<int, ulong>();
         for (var step = 0; step < MaximumSteps; step++)
         {
             foreach (var (instruction, _) in current.Instructions)
             {
                 switch (instruction)
                 {
+                    case MirAllocateObject allocation:
+                        created[allocation.Destination] = created.GetValueOrDefault(allocation.Destination) + 1;
+                        values[allocation.Destination] = (1UL << 31) + (ulong)allocation.Destination * 256 + created[allocation.Destination];
+                        for (var index = 0; index < 8; index++)
+                            memory[(values[allocation.Destination] << 32) + (ulong)index] = (byte)(values[allocation.TypeIndex] >> index * 8);
+                        break;
                     case MirSafepoint:
                         break;
-                    case MirLoad { Memory: not MirMemory.Fixed } load:
+                    case MirLoad load when load.Memory != MirMemory.Fixed || load.Address.Displacement == 0:
                     {
                         var bytes = Enumerable.Range(0, load.Type.Size()).Select(index => memory.GetValueOrDefault(AddressOf(load.Address) + (ulong)index));
                         values[load.Destination] = ConstantEvaluator.Normalize(bytes.Index().Aggregate(0UL, (bits, item) => bits | (ulong)item.Item << item.Index * 8), load.Type);
@@ -153,13 +182,13 @@ internal sealed class RandomMir
         return (seen, null);
 
         ulong AddressOf(MirAddress address) => unchecked((values[address.Base] << 32) +
-            (address.Index is int index ? values[index] * (ulong)address.Scale : 0) + (ulong)address.Displacement);
+            (uint)((address.Index is int index ? values[index] * (ulong)address.Scale : 0) + (ulong)address.Displacement));
 
-        // Sees all memory, and changes some of it.
+        // Sees all memory but that of the objects, and changes some of it.
         void LetOthersRun()
         {
-            seen.Add(memory.Where(item => item.Value != 0).Aggregate(17UL, (sum, item) => unchecked((sum * 31 + item.Key) * 31 + item.Value)));
-            foreach (var place in memory.Keys.Where(key => key % 8 == 0).ToArray())
+            seen.Add(memory.Where(item => item.Value != 0 && item.Key >> 32 <= int.MaxValue).Aggregate(17UL, (sum, item) => unchecked((sum * 31 + item.Key) * 31 + item.Value)));
+            foreach (var place in memory.Keys.Where(key => key % 8 == 0 && key >> 32 <= int.MaxValue).ToArray())
                 memory[place] = (byte)(memory[place] + seen.Count);
         }
     }
@@ -207,7 +236,9 @@ internal sealed class RandomMir
             var phis = new List<MirPhi>();
             for (var count = block.Predecessors.Count < 2 ? 0 : random.Next(1, 4); count > 0; count--)
             {
-                var type = random.Next(5) == 0 ? ScalarType.Bool : PickType();
+                var type = random.Next(5) == 0 ? ScalarType.Bool : usesObjects && random.Next(6) == 0 ? ScalarType.Reference : PickType();
+                if (type == ScalarType.Reference)
+                    objects.Add(types.Count);
                 phis.Add(new MirPhi(Define(type, known), type, []));
             }
             var instructions = new List<MirInstruction>();
@@ -229,8 +260,12 @@ internal sealed class RandomMir
             {
                 instructions.AddRange([Constant(ScalarType.Bool, 0, known), Constant(ScalarType.Bool, 1, known), Constant(ScalarType.Int, 0, known), Constant(ScalarType.Int, 10, known)]);
                 AddLength(instructions, known);
+
+                // For phis, which must not mix objects with arrays, because these have different types.
+                if (usesObjects)
+                    AddObject(instructions, known);
             }
-            foreach (var phi in phis.Where(phi => phi.Type != ScalarType.Bool && random.Next(3) != 0))
+            foreach (var phi in phis.Where(phi => phi.Type is not (ScalarType.Bool or ScalarType.Reference) && random.Next(3) != 0))
             {
                 var step = Constant(phi.Type, (ulong)random.Next(1, 3), known);
                 instructions.Add(step);
@@ -257,7 +292,7 @@ internal sealed class RandomMir
             {
                 foreach (var predecessor in block.Predecessors)
                 {
-                    var known = values[predecessor].Where(value => IsSimilar(types[value], phi.Type)).ToArray();
+                    var known = values[predecessor].Where(value => IsSimilar(types[value], phi.Type) && (phi.Type != ScalarType.Reference || objects.Contains(value))).ToArray();
                     if (hasTests && random.Next(2) == 0)
                     {
                         var constants = created.Values.SelectMany(other => other.Instructions).Select(located => located.Instruction).OfType<MirConstant>()
@@ -282,6 +317,7 @@ internal sealed class RandomMir
     {
         types.RemoveRange(Parameters.Length, types.Count - Parameters.Length);
         lengths.Clear();
+        objects.Clear();
         return Create();
     }
 
@@ -311,6 +347,11 @@ internal sealed class RandomMir
 
     private void AddInstruction(List<MirInstruction> instructions, List<int> known)
     {
+        if (usesObjects && random.Next(3) == 0)
+        {
+            AddObjectAccess(instructions, known);
+            return;
+        }
         if (usesMemory && random.Next(2) == 0)
         {
             AddAccess(instructions, known);
@@ -376,7 +417,7 @@ internal sealed class RandomMir
     private void AddAccess(List<MirInstruction> instructions, List<int> known)
     {
         // The places are few and some overlap, so that many accesses are to the same one.
-        var array = Pick(known.Where(value => types[value] == ScalarType.Reference));
+        var array = Pick(known.Where(value => types[value] == ScalarType.Reference && !objects.Contains(value)));
         var address = random.Next(3) == 0
             ? new MirAddress(array, Find(ScalarType.Long, instructions, known), 4, ArrayType.ElementsOffset)
             : new MirAddress(array, null, 1, ArrayType.ElementsOffset + random.Next(3) * 4);
@@ -399,12 +440,55 @@ internal sealed class RandomMir
         }
     }
 
+    /// <summary>Creates an object or uses one, mostly in a way that does not let others see it.</summary>
+    private void AddObjectAccess(List<MirInstruction> instructions, List<int> known)
+    {
+        var existing = known.Where(objects.Contains).ToArray();
+        if (random.Next(6) == 0)
+        {
+            AddObject(instructions, known);
+            return;
+        }
+        var target = Pick(existing);
+
+        // The fields are an int, a long, and another object. Sometimes, two ints take the place of the long.
+        var (offset, type) = random.Next(40) == 0 ? (ObjectType.FieldsOffset + 12, ScalarType.Int)
+            : random.Next(2) == 0 ? (ObjectType.FieldsOffset, ScalarType.Int) : (ObjectType.FieldsOffset + 8, ScalarType.Long);
+        var address = new MirAddress(target, null, 1, offset);
+        switch (random.Next(12))
+        {
+            case 0:
+                instructions.Add(new MirLoad(Define(ScalarType.Long, known), address with { Displacement = 0 }, ScalarType.Long, MirMemory.Fixed));
+                break;
+            case 1:
+                instructions.Add(new MirBinary(Define(ScalarType.Bool, known), random.Next(2) == 0 ? MirBinaryOperator.Equal : MirBinaryOperator.NotEqual,
+                    target, random.Next(2) == 0 ? target : Pick(known.Where(value => types[value] == ScalarType.Reference)), ScalarType.Reference));
+                break;
+            case 2:
+                instructions.Add(new MirStore(address with { Displacement = ObjectType.FieldsOffset + 16 }, Pick(existing), ScalarType.Reference));
+                break;
+            case 3 or 4 or 5 or 6:
+                instructions.Add(new MirStore(address, Find(type, instructions, known), type));
+                break;
+            default:
+                instructions.Add(new MirLoad(Define(type, known), address, type));
+                break;
+        }
+    }
+
+    private void AddObject(List<MirInstruction> instructions, List<int> known)
+    {
+        var typeIndex = Constant(ScalarType.Long, (ulong)random.Next(20), known);
+        objects.Add(types.Count);
+        instructions.AddRange([typeIndex, new MirAllocateObject(Define(ScalarType.Reference, known), new FrameType("F"), typeIndex.Destination)]);
+    }
+
     private void AddCall(List<MirInstruction> instructions, List<int> known) => instructions.Add(new MirCall(
         [], "F", [new MirArgument(AvaType.Int, [Find(ScalarType.Int, instructions, known)]), new MirArgument(AvaType.Int, [Find(ScalarType.Int, instructions, known)])], AvaType.Unit));
 
     private void AddLength(List<MirInstruction> instructions, List<int> known)
     {
-        var address = new MirAddress(Pick(known.Where(value => types[value] == ScalarType.Reference)), null, 1, ArrayType.LengthOffset);
+        var address = new MirAddress(Pick(known.Where(value => types[value] == ScalarType.Reference && !objects.Contains(value))), null, 1, ArrayType.LengthOffset);
         lengths.Add(types.Count);
         instructions.Add(new MirLoad(Define(ScalarType.Int, known), address, ScalarType.Int, MirMemory.Fixed));
     }

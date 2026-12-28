@@ -27,6 +27,8 @@ internal static class OptimizerTests
             "static int Sum(Option<Node> first) { var sum = 0; var at = first; while (at is Some(var node)) { sum = sum + node.N; if (node.Next is Some(var next) && next.N > 5) { sum = sum + 1; } at = node.Next; } return sum; } " +
             "static int Main() => Sum(Some(new Node(30, Some(new Node(4, Some(new Node(7, None)))))));", 42)),
         ("jump threading: random code", () => Assert.True(RandomMir.CompareThreaded(1, 1500) > 40, "Too few functions changed.")),
+        ("object splitting: random code", () => Assert.True(RandomMir.CompareSplit(1, 1500) > 300, "Too few functions changed.")),
+        ("all passes: random code with objects", () => Assert.True(RandomMir.CompareOptimized(1, 1500, usesObjects: true) > 1500, "Too few runs came to an end.")),
         ("all passes: random code", () => Assert.True(RandomMir.CompareOptimized(1, 1500) > 1500, "Too few runs came to an end.")),
     ];
 

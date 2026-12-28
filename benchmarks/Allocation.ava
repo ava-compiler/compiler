@@ -1,10 +1,4 @@
-// Allocation throughput: 200 million short-lived objects, or 4.8 GB.
-class Point(int x, int y)
-{
-    public int X = x;
-    public int Y = y;
-}
-
+// Allocation throughput: 200 million short-lived arrays, or 4.8 GB. The compiler would remove objects that are used like this.
 class Program
 {
     static int Main()
@@ -13,8 +7,8 @@ class Program
         var i = 0;
         while (i < 200000000)
         {
-            var point = new Point(i, 1);
-            sum = sum + point.X + point.Y;
+            var point = new int[] { i, 1 };
+            sum = sum + point[0] + point[1];
             i = i + 1;
         }
         if (sum == 20000000100000000L)

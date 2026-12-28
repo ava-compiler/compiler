@@ -332,7 +332,7 @@ internal static partial class Program
             """)),
         ("GC write barrier into old objects", () => AssertHeapLimited(8, """
             static int Main() {
-                var root = new Node(0, null); var i = 0; var sum = 0L;
+                var root = new Node(0, null); var roots = new Node[] { root }; var i = 0; var sum = 0L;
                 while (i < 2000000) { root.Next = new Node(i, root.Next); 
                     if (i % 1000 == 999) { var n = root.Next; while (n != null) { sum = sum + n.Value; n = n.Next; } root.Next = null; }
                     i = i + 1; }
@@ -358,7 +358,7 @@ internal static partial class Program
             """)),
         ("GC deep stacks", () => AssertHeapLimited(16, """
             static int Down(int n, Node a, Node b) {
-                if (n == 0) { var i = 0; while (i < 300000) { var x = new Node(i, a); i = i + 1; } return 0; }
+                if (n == 0) { var i = 0; while (i < 300000) { var x = new Node?[] { a }; i = i + 1; } return 0; }
                 var c = new Node(n, b);
                 var rest = Down(n - 1, b, c);
                 if (a.Value + b.Value + c.Value - n != a.Value + b.Value) { return 1; }
@@ -801,6 +801,7 @@ internal static partial class Program
         .. DebugInfoTests.All,
         .. CommonSubexpressionsTests.All,
         .. LoopInvariantsTests.All,
+        .. ObjectSplittingTests.All,
         .. RangeChecksTests.All,
         .. RegisterTests.All,
         .. ConstantDivisionTests.All,
@@ -1281,7 +1282,7 @@ internal static partial class Program
         NodeType + WrapClass("""
             static string Text() { return "hello"; }
             static bool Check(string s) { return s == "hello"; }
-            static void Churn() { var i = 0; while (i < 1000000) { new Node(i, null); i = i + 1; } }
+            static void Churn() { var i = 0; while (i < 1000000) { var x = new int[2]; i = i + 1; } }
             static int Main() { return 0; }
             """),
         """
@@ -1309,7 +1310,7 @@ internal static partial class Program
             static int[] Block() { return new int[15000]; }
             static I Wrap(Node n) { return (I)new Holder(n); }
             static bool Holds(I box, Node n) { return box is Holder h && h.N == n && h.N.Value == 42; }
-            static void Churn() { var i = 0; while (i < 200000) { new Node(i, null); i = i + 1; } }
+            static void Churn() { var i = 0; while (i < 200000) { var x = new int[2]; i = i + 1; } }
             static int Main() { return 0; }
             """),
         """
