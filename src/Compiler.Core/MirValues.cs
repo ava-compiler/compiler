@@ -43,6 +43,46 @@ internal static class MirValues
         _ => [],
     };
 
+    /// <summary>Uses other values instead. Its own results keep their numbers.</summary>
+    public static MirInstruction ReplaceUses(MirInstruction instruction, Func<int, int> replace) => instruction switch
+    {
+        MirUnary unary => unary with { Operand = replace(unary.Operand) },
+        MirConversion conversion => conversion with { Operand = replace(conversion.Operand) },
+        MirBinary binary => binary with { Left = replace(binary.Left), Right = replace(binary.Right) },
+        MirCall call => call with
+        {
+            Arguments = [.. call.Arguments.Select(argument => argument with { Values = [.. argument.Values.Select(replace)] })],
+            Hidden = call.Hidden is int hidden ? replace(hidden) : null,
+        },
+        MirAllocateObject allocation => allocation with { TypeIndex = replace(allocation.TypeIndex) },
+        MirAllocateArray allocation => allocation with { Length = replace(allocation.Length), TypeIndex = replace(allocation.TypeIndex) },
+        MirBoundsCheck check => check with { Index = replace(check.Index), Limit = replace(check.Limit) },
+        MirScale scale => scale with { Index = replace(scale.Index) },
+        MirLoad load => load with { Address = ReplaceUses(load.Address, replace) },
+        MirStore store => store with { Address = ReplaceUses(store.Address, replace), Value = replace(store.Value) },
+        MirOverlay overlay => overlay with { Stores = [.. overlay.Stores.Select(store => (store.Leaf, replace(store.Value)))] },
+        MirConstant or MirSymbolAddress or MirSafepoint or MirPanic => instruction,
+        _ => throw new InvalidOperationException($"Unknown MIR instruction {instruction.GetType().Name}."),
+    };
+
+    public static MirTerminator ReplaceUses(MirTerminator terminator, Func<int, int> replace) => terminator switch
+    {
+        MirBranch branch => branch with { Condition = replace(branch.Condition) },
+        MirReturn returnStatement => new MirReturn([.. returnStatement.Values.Select(replace)]),
+        _ => terminator,
+    };
+
+    /// <summary>Replaces the values that the block uses, also in its phis.</summary>
+    public static MirBasicBlock ReplaceUses(MirBasicBlock block, Func<int, int> replace) => block with
+    {
+        Phis = [.. block.Phis.Select(phi => phi with { Sources = phi.Sources.ToDictionary(source => source.Key, source => replace(source.Value)) })],
+        Instructions = [.. block.Instructions.Select(located => located with { Instruction = ReplaceUses(located.Instruction, replace) })],
+        Terminator = ReplaceUses(block.Terminator, replace),
+    };
+
+    private static MirAddress ReplaceUses(MirAddress address, Func<int, int> replace) =>
+        address with { Base = replace(address.Base), Index = address.Index is int index ? replace(index) : null };
+
     public static IEnumerable<int> Successors(MirTerminator terminator) => terminator switch
     {
         MirGoto jump => [jump.Target],

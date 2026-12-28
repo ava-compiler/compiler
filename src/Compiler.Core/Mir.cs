@@ -302,6 +302,8 @@ internal static class MirBuilder
                     block.Terminator ?? throw new InvalidOperationException($"Block {block.Id} has no terminator."),
                     block.TerminatorOffset))
                 .ToArray();
+            var parameterCount = function.Parameters.Sum(parameter => parameter.Type.Leaves.Count) + (dictionary is null ? 0 : 1);
+            reachable = Optimizer.Optimize(reachable, new Optimizer.Context(pauses.ToHashSet(), parameterCount));
             if (pauses.Count != 0)
             {
                 var frame = new FrameType(symbol);
