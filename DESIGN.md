@@ -1,9 +1,9 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.34 — high-level design, project identity, and cross-cutting semantics settled (185 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.35 — high-level design, project identity, and cross-cutting semantics settled (190 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
-> **Last updated:** 2026-12-27
+> **Last updated:** 2026-12-28
 > **Decision owner:** The project owner. A choice becomes a decision only after the owner explicitly approves it.
 
 ## 1. Purpose
@@ -200,7 +200,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D174 | Channel capacity | It must be **at least 1**; anything less panics. | 2026-12-27 |
 | D175 | Canceled `Receive` | If a task is canceled just as it receives a value from a channel, **the value is lost**. | 2026-12-27 |
 | D176 | Nursery size | The default grows with the number of threads, **8 MiB for each, up to 64 MiB**. `AVA_GC_NURSERY` (D101) sets a fixed size. | 2026-12-27 |
-| D177 | `Lock<T>` | **`Lock<T>` replaces `Mutex<T>`** (D154), for ordinary and async code: `With`, and `await WithAsync`, whose function may use `await`. The kind is chosen at creation: **`LockKind.Standard`** (the default), **`Spin`** (very short work, without `await`), or **`Fair`** (first come, first served). There is no reader/writer lock for now. Not built yet. | 2026-12-27 |
+| D177 | `Lock<T>` | **`Lock<T>` replaces `Mutex<T>`** (D154), for ordinary and async code: `With`, and `await WithAsync`, whose function may use `await`. The kind is chosen at creation: **`LockKind.Standard`** (the default), **`Spin`** (very short work, without `await`), or **`Fair`** (first come, first served). There is no reader/writer lock for now. | 2026-12-27 |
 | D178 | No `sendable` and `equatable` keywords | The two words **leave the language**, amending D70 and D133. The compiler **still checks** both, so safe code stays free of data races (D68). See D180 for what replaces them. Not built yet. | 2026-12-27 |
 | D179 | Types in the standard library | `Option`, `Result`, and similar types **move from the compiler into the core standard library** (D65), and programs can **replace the library's types with their own**. The rules of type checking stay the same for all code. Not built yet. | 2026-12-27 |
 | D180 | Spelling of the capabilities | **`where T : IEquatable`** and **`where T : ISendable`**, library interfaces that the compiler fills in, and **`Sendable<() -> T>`** for functions (D178). Not built yet. | 2026-12-27 |
@@ -209,6 +209,11 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D183 | Ordinary files | They **always count as ready**. Calls that may read them slowly should be `[Blocking]`. | 2026-12-27 |
 | D184 | After a blocking call | The thread **continues at once** (D161), even if more threads than `AVA_THREADS` then run for a moment, because it may hold a lock that the others wait for. | 2026-12-27 |
 | D185 | Number of threads | **At most 2048** in total. Beyond that, no thread takes over for a blocked one. | 2026-12-27 |
+| D186 | Spin locks in async code | `WithAsync` on a lock of kind `Spin` (D177) **panics** when the program runs. The compiler does not catch it. | 2026-12-28 |
+| D187 | How long `WithAsync` lasts | It keeps the lock until **every task that its function started has ended**. | 2026-12-28 |
+| D188 | Taking a lock twice | Using a lock again inside its own `With` or `WithAsync` **panics**, also from a task started inside. | 2026-12-28 |
+| D189 | Library namespaces | The root is **`Ava`**. `Ava` itself needs no `using`: `Option`, `Result`, `IError`, `IDisposable`, `IEquatable`, `ISendable`, `Sendable`, `Task`, and `TaskGroup`. Others do: `Ava.Threading` (locks, channels, atomics), `Ava.Memory`, `Ava.IO`, `Ava.Net`, and `Ava.Testing`. A program's own type **wins over** one that is imported automatically. Not built yet. | 2026-12-28 |
+| D190 | Library packages | The library consists of **ordinary packages that come installed with the toolchain and can be pinned, updated, or replaced**, amending D65, which tied their version to the toolchain. The compiler finds the types that syntax needs through **markers** in the package. Built in stay primitive types, arrays, slices, pointers, function types, the text of strings, the garbage collector, startup, the capability rules (D178), and the lowering of `async`. Not built yet. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -261,7 +266,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - C# codebase: layered solution (`Compiler.Core`, `Compiler.Cli`, runtime sources, stdlib sources, test projects). Early native output includes DWARF line/source information.
 - Still open: full variable/type debug information, further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
 
-**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D177, D181–D185).**
+**Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D177, D181–D188).**
 
 - OS threads plus `async`/`await`; async functions start eagerly and run synchronously until the first incomplete `await`, then return `Task`/`Task<T>`; continuations run on a work-stealing thread pool; Linux I/O uses epoll. No `async void`, no captured synchronization context.
 - Safe code is data-race-free via `Local`/`Sendable` derivation, deep immutability, and trusted synchronized wrappers. Mutable graphs have no exclusive transfer in v1; `unsafe` may implement trusted wrappers.
@@ -311,7 +316,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Null-state narrowing follows stable locals that have not been assigned since the check and are not mutably captured, plus readonly fields after construction. Mutable fields, mutable captures, and arbitrary properties are not narrowed across uses.
 - Zero-filled length-only array creation is available only when zero is a valid value of the element type. In particular, a non-nullable reference or a struct containing one has no implicit zero value. Other arrays require an initial value copied to every element or a per-index initializer; reference elements must not accidentally alias unless the same initial reference is explicitly requested.
 
-**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D177, D181–D185).**
+**Tasks, cancellation, and cleanup (D71, D72, D76, D142, D143, D152–D177, D181–D188).**
 
 - The runtime creates a root task group for `Main`. Direct async calls and explicit group spawns create children of the current group; task-group context follows async execution but is not a synchronization context and never implies thread affinity.
 - Leaving a group waits for all descendants, even if their task handles were ignored. Safe v1 has no detached tasks, fire-and-forget API, or general blocking `Task.Wait`; asynchronous entry points provide the synchronous/runtime bridge. Raw OS-thread creation is `unsafe`; any safe thread wrapper must be scoped and enforce the same `Sendable` rules.
@@ -432,7 +437,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D185 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D190 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -445,7 +450,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D185 | See Section 3 | Accepted 2026-12-27 |
+| D1–D190 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

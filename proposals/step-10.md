@@ -1,6 +1,6 @@
 # Proposal: threads and async (step 10)
 
-Approved on 2026-12-27 as recommended, and recorded in `DESIGN.md` as D152–D162. All three parts are built; see `LANGUAGE.md`. "Already decided" refers to `DESIGN.md`.
+Approved on 2026-12-27 as recommended, and recorded in `DESIGN.md` as D152–D162. All three parts are built; see `LANGUAGE.md`. `Lock<T>` has since replaced `Mutex<T>` (D177). "Already decided" refers to `DESIGN.md`.
 
 ## At a glance
 

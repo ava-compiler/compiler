@@ -1138,12 +1138,373 @@ internal static class Prelude
             }
         }
 
-        synchronized sealed class __MutexWait
+        synchronized sealed class __Sleep
         {
-            __MutexWait() { }
+            __Sleep() { }
 
-            [Import("ava_mutex_wait")]
-            public static extern void __Wait(__Shared mutex, int offset);
+            // Returns once the state is not 0, or earlier for no reason.
+            [Import("ava_sleep_until_changed")]
+            static extern void Wait(__Shared waiter, int offset);
+
+            public static void __While0(__Shared waiter)
+            {
+                unsafe
+                {
+                    Wait(waiter, 20);
+                }
+            }
+        }
+
+        public enum LockKind { Standard, Spin, Fair }
+
+        // A task or, without one, a thread that waits for a lock. The state is 1 once it should go on, and 2 if a
+        // thread should look at the lock again.
+        synchronized sealed class __LockWaiter : __Shared
+        {
+            readonly __Work? work;
+            public bool __isGranted;
+            public bool __isQueued;
+            public __LockWaiter? __previous;
+            public __LockWaiter? __next;
+
+            public __LockWaiter(__Work? work) => this.work = work;
+
+            public void __GoOn()
+            {
+                __ExchangeState(1);
+                if (work is __Work task)
+                {
+                    task.__Signal(true);
+                }
+                else
+                {
+                    ava_wake_sleeper(this);
+                }
+            }
+
+            public void __LookAgain()
+            {
+                if (work is null && __ChangeState(0, 2))
+                {
+                    ava_wake_sleeper(this);
+                }
+            }
+        }
+
+        // An object that one thread or task at a time can use. The state is 0 if it is free, 1 if someone has it, and
+        // 2 if others may be in the queue as well. The inherited lock protects the queue.
+        //
+        // A lock that is not fair becomes free before the first in the queue goes on, so someone else can be faster.
+        // That one then goes back to the front. A fair lock is handed over and does not become free in between.
+        synchronized sealed class Lock<T> : __Shared
+        {
+            readonly T value;
+            readonly LockKind kind;
+            long owner;
+            TaskGroup? ownerGroup;
+            bool isUsedAsync;
+            __LockWaiter? firstWaiter;
+            __LockWaiter? lastWaiter;
+
+            public Lock(sendable () -> T create) : this(create, LockKind.Standard) { }
+
+            public Lock(sendable () -> T create, LockKind kind)
+            {
+                value = create();
+                this.kind = kind;
+            }
+
+            public R With<R>(sendable (T) -> R use) where R : sendable
+            {
+                var thread = ava_thread_id();
+                if (owner == thread)
+                {
+                    ava_panic_lock_held();
+                }
+                CheckGroup();
+                if (!__ChangeState(0, 1))
+                {
+                    WaitUntilFree();
+                }
+                owner = thread;
+                var result = use(value);
+                owner = 0L;
+                Release();
+                return result;
+            }
+
+            // Everything that the function starts belongs to a group of its own, and the lock is held until that has
+            // ended. This also tells who already holds the lock.
+            public Task<R> WithAsync<R>(sendable (T) -> Task<R> use) where R : sendable
+            {
+                if (kind == LockKind.Spin)
+                {
+                    ava_panic_spin_async();
+                }
+                CheckGroup();
+                AnnounceAsync();
+                var result = Task<R>.__Create();
+                var waiter = new __LockWaiter(result);
+                var group = TaskGroup.__Create(result.__group);
+                Task<R>? started = null;
+                result.__Start(() =>
+                {
+                    if (started is Task<R> task)
+                    {
+                        if (!task.__isFinished)
+                        {
+                            result.__WaitFor(task);
+                            return;
+                        }
+                        if (task.__isCanceled)
+                        {
+                            group.Cancel();
+                        }
+                        if (group.__TryClose() is __Work member)
+                        {
+                            result.__WaitFor(member);
+                            return;
+                        }
+                        ownerGroup = null;
+                        Release();
+                        result.__Follow(task);
+                    }
+                    else if (result.__group.__IsCanceled)
+                    {
+                        Withdraw(waiter);
+                        group.__TryClose();
+                        result.__Stop();
+                    }
+                    else if (TryTake(waiter))
+                    {
+                        ownerGroup = group;
+                        var previous = ava_task_group();
+                        ava_set_task_group(group);
+                        var created = use(value);
+                        ava_set_task_group(previous);
+                        started = created;
+                        result.__WaitFor(created);
+                    }
+                    else
+                    {
+                        result.__WaitForSignal();
+                    }
+                });
+                return result;
+            }
+
+            void CheckGroup()
+            {
+                if (ownerGroup is TaskGroup group && group.__Contains(__Scheduler.__CurrentGroup()))
+                {
+                    ava_panic_lock_held();
+                }
+            }
+
+            // From now on, threads that wait must let others run, because a paused task may have the lock.
+            void AnnounceAsync()
+            {
+                if (!isUsedAsync)
+                {
+                    __Lock();
+                    isUsedAsync = true;
+                    var next = firstWaiter;
+                    while (next is __LockWaiter waiter)
+                    {
+                        waiter.__LookAgain();
+                        next = waiter.__next;
+                    }
+                    __Unlock();
+                }
+            }
+
+            void WaitUntilFree()
+            {
+                var attempt = 0;
+                while (kind == LockKind.Spin || (kind == LockKind.Standard && attempt < 100))
+                {
+                    if (__state == 0 && __ChangeState(0, 1))
+                    {
+                        return;
+                    }
+                    ava_spin(attempt);
+                    attempt = attempt % 1024 + 1;
+                }
+                var waiter = new __LockWaiter(null);
+                while (!TryTake(waiter))
+                {
+                    Sleep(waiter);
+                }
+            }
+
+            void Sleep(__LockWaiter waiter)
+            {
+                var attempt = 0;
+                while (attempt < 50 && waiter.__state == 0)
+                {
+                    ava_spin(attempt);
+                    attempt = attempt + 1;
+                }
+                while (waiter.__state != 1)
+                {
+                    waiter.__ChangeState(2, 0);
+                    if (isUsedAsync)
+                    {
+                        __Scheduler.__BeginBlocking();
+                        __Sleep.__While0(waiter);
+                        ava_pool_unblock();
+                    }
+                    else
+                    {
+                        __Sleep.__While0(waiter);
+                    }
+                }
+            }
+
+            // Returns whether the waiter now has the lock. If not, it is in the queue.
+            bool TryTake(__LockWaiter waiter)
+            {
+                __Lock();
+                var hasLock = waiter.__isGranted;
+                while (!hasLock && !waiter.__isQueued)
+                {
+                    if (__state == 0)
+                    {
+                        hasLock = __ChangeState(0, HeldState());
+                    }
+                    else if (__state == 2 || __ChangeState(1, 2))
+                    {
+                        // One that was in the queue before goes to the front.
+                        Enqueue(waiter, waiter.__state == 1);
+                    }
+                }
+                __Unlock();
+                return hasLock;
+            }
+
+            int HeldState()
+            {
+                if (firstWaiter is null)
+                {
+                    return 1;
+                }
+                return 2;
+            }
+
+            void Release()
+            {
+                if (__ChangeState(1, 0))
+                {
+                    return;
+                }
+                __Lock();
+                var next = firstWaiter;
+                if (next is __LockWaiter waiter)
+                {
+                    Unlink(waiter);
+                }
+                if (kind == LockKind.Fair && next is __LockWaiter heir)
+                {
+                    heir.__isGranted = true;
+                    __state = HeldState();
+                }
+                else
+                {
+                    __state = 0;
+                }
+                __Unlock();
+                if (next is __LockWaiter woken)
+                {
+                    woken.__GoOn();
+                }
+            }
+
+            // For a task that no longer wants the lock, although it may just have got it or been told to take it.
+            void Withdraw(__LockWaiter waiter)
+            {
+                __Lock();
+                if (waiter.__isQueued)
+                {
+                    Unlink(waiter);
+                }
+                var hasLock = waiter.__isGranted;
+                __LockWaiter? next = null;
+                if (!hasLock && waiter.__state == 1 && firstWaiter is __LockWaiter first)
+                {
+                    // Someone else has to look after the queue: the first in it, or whoever has the lock now.
+                    while (__state != 2 && !__ChangeState(1, 2))
+                    {
+                        if (__state == 0)
+                        {
+                            next = first;
+                            Unlink(first);
+                            break;
+                        }
+                    }
+                }
+                __Unlock();
+                if (hasLock)
+                {
+                    Release();
+                }
+                if (next is __LockWaiter woken)
+                {
+                    woken.__GoOn();
+                }
+            }
+
+            void Enqueue(__LockWaiter waiter, bool isFirst)
+            {
+                waiter.__state = 0;
+                waiter.__isQueued = true;
+                if (isFirst)
+                {
+                    waiter.__next = firstWaiter;
+                    if (firstWaiter is __LockWaiter first)
+                    {
+                        first.__previous = waiter;
+                    }
+                    else
+                    {
+                        lastWaiter = waiter;
+                    }
+                    firstWaiter = waiter;
+                    return;
+                }
+                waiter.__previous = lastWaiter;
+                if (lastWaiter is __LockWaiter last)
+                {
+                    last.__next = waiter;
+                }
+                else
+                {
+                    firstWaiter = waiter;
+                }
+                lastWaiter = waiter;
+            }
+
+            void Unlink(__LockWaiter waiter)
+            {
+                if (waiter.__previous is __LockWaiter previous)
+                {
+                    previous.__next = waiter.__next;
+                }
+                else
+                {
+                    firstWaiter = waiter.__next;
+                }
+                if (waiter.__next is __LockWaiter next)
+                {
+                    next.__previous = waiter.__previous;
+                }
+                else
+                {
+                    lastWaiter = waiter.__previous;
+                }
+                waiter.__previous = null;
+                waiter.__next = null;
+                waiter.__isQueued = false;
+            }
         }
 
         // Something that waits until a file descriptor can be read or written.
@@ -1304,58 +1665,6 @@ internal static class Prelude
                     return right;
                 }
                 return 3;
-            }
-        }
-
-        // An object that one thread at a time can use. The lock is 0 if it is free, 1 if a thread has it, and 2 if
-        // others may be asleep until it is free.
-        synchronized sealed class Mutex<T> : __Shared
-        {
-            readonly T value;
-            long owner;
-
-            public Mutex(sendable () -> T create) => value = create();
-
-            public R With<R>(sendable (T) -> R use) where R : sendable
-            {
-                var thread = ava_thread_id();
-                if (owner == thread)
-                {
-                    ava_panic_locked_mutex();
-                }
-                if (!ava_atomic_compare_exchange(this, 16, 0, 1))
-                {
-                    WaitUntilFree();
-                }
-                owner = thread;
-                var result = use(value);
-                owner = 0L;
-                if (ava_atomic_exchange(this, 16, 0) == 2)
-                {
-                    ava_mutex_wake(this);
-                }
-                return result;
-            }
-
-            void WaitUntilFree()
-            {
-                var attempt = 0;
-                while (attempt < 100)
-                {
-                    if (__lock == 0 && ava_atomic_compare_exchange(this, 16, 0, 1))
-                    {
-                        return;
-                    }
-                    ava_spin(attempt);
-                    attempt = attempt + 1;
-                }
-                while (ava_atomic_exchange(this, 16, 2) != 0)
-                {
-                    unsafe
-                    {
-                        __MutexWait.__Wait(this, 16);
-                    }
-                }
             }
         }
 
@@ -1665,7 +1974,8 @@ internal static class Prelude
         ["ava_atomic_exchange_long"] = AvaType.Long,
         ["ava_atomic_compare_exchange"] = AvaType.Bool,
         ["ava_atomic_compare_exchange_long"] = AvaType.Bool,
-        ["ava_mutex_wake"] = AvaType.Unit,
+        ["ava_wake_sleeper"] = AvaType.Unit,
+        ["ava_pool_unblock"] = AvaType.Unit,
         ["ava_thread_id"] = AvaType.Long,
         ["ava_pool_has_place"] = AvaType.Bool,
         ["ava_pool_initialize"] = AvaType.Int,
@@ -1675,7 +1985,8 @@ internal static class Prelude
         ["ava_pool_wake_main"] = AvaType.Unit,
         ["ava_set_task_group"] = AvaType.Unit,
         ["ava_panic_closed_group"] = AvaType.Unit,
-        ["ava_panic_locked_mutex"] = AvaType.Unit,
+        ["ava_panic_spin_async"] = AvaType.Unit,
+        ["ava_panic_lock_held"] = AvaType.Unit,
     };
 
     /// <summary>

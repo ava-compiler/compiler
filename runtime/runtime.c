@@ -115,8 +115,12 @@ __attribute__((noreturn)) void ava_panic_closed_group(void) {
     ava_fatal("Ava panic: the task group has already ended\n");
 }
 
-__attribute__((noreturn)) void ava_panic_locked_mutex(void) {
-    ava_fatal("Ava panic: this code has already locked the mutex\n");
+__attribute__((noreturn)) void ava_panic_spin_async(void) {
+    ava_fatal("Ava panic: a lock of kind 'Spin' cannot be used with 'WithAsync'\n");
+}
+
+__attribute__((noreturn)) void ava_panic_lock_held(void) {
+    ava_fatal("Ava panic: this code already holds the lock\n");
 }
 
 uint64_t ava_hash_64(uint64_t state, uint64_t value) {

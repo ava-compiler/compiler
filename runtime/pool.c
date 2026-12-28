@@ -58,38 +58,39 @@ void ava_spin(int32_t attempt) {
         __builtin_ia32_pause();
 }
 
-/* ---- Waiting for a mutex ----
+/* ---- Waiting for a lock ----
  *
- * The lock is a field of an object: 0 if free, 1 if held, and 2 if held and others may be waiting. Objects
- * move, so threads that wait meet at a place that is chosen by the object's hash instead. */
+ * Each thread that waits has an object with a field that is 0 until it should go on. Objects move, so the
+ * thread sleeps in a bed that is chosen by the object's hash instead, which others may use too. */
 
-enum { PLACE_COUNT = 64 };
+enum { BED_COUNT = 64 };
 
 static struct {
     pthread_mutex_t mutex;
-    pthread_cond_t released;
-} places[PLACE_COUNT] = {[0 ... PLACE_COUNT - 1] = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}};
+    pthread_cond_t changed;
+} beds[BED_COUNT] = {[0 ... BED_COUNT - 1] = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}};
 
 /* Called like a C function that does not block. It leaves the runtime itself, once it no longer needs the object. */
-void ava_mutex_wait(struct ava_object *object, int32_t offset) {
-    uint32_t place = ava_identity_hash(object) % PLACE_COUNT;
-    pthread_mutex_lock(&places[place].mutex);
-    if (__atomic_load_n((int32_t *)field_of(object, offset), __ATOMIC_SEQ_CST) != 2) {
-        pthread_mutex_unlock(&places[place].mutex);
+void ava_sleep_until_changed(struct ava_object *object, int32_t offset) {
+    uint32_t bed = ava_identity_hash(object) % BED_COUNT;
+    pthread_mutex_lock(&beds[bed].mutex);
+    if (__atomic_load_n((int32_t *)field_of(object, offset), __ATOMIC_SEQ_CST) != 0) {
+        pthread_mutex_unlock(&beds[bed].mutex);
         return;
     }
     ava_thread_leave();
-    /* May also return for another mutex or for no reason. The caller tries again in any case. */
-    pthread_cond_wait(&places[place].released, &places[place].mutex);
-    pthread_mutex_unlock(&places[place].mutex);
+    /* May also return for another object or for no reason. The caller checks the field in any case. */
+    pthread_cond_wait(&beds[bed].changed, &beds[bed].mutex);
+    pthread_mutex_unlock(&beds[bed].mutex);
     ava_thread_enter();
 }
 
-void ava_mutex_wake(struct ava_object *object) {
-    uint32_t place = ava_identity_hash(object) % PLACE_COUNT;
-    pthread_mutex_lock(&places[place].mutex);
-    pthread_cond_broadcast(&places[place].released);
-    pthread_mutex_unlock(&places[place].mutex);
+/* Called after changing the field. */
+void ava_wake_sleeper(struct ava_object *object) {
+    uint32_t bed = ava_identity_hash(object) % BED_COUNT;
+    pthread_mutex_lock(&beds[bed].mutex);
+    pthread_cond_broadcast(&beds[bed].changed);
+    pthread_mutex_unlock(&beds[bed].mutex);
 }
 
 /* ---- The pool ----
@@ -99,7 +100,7 @@ void ava_mutex_wake(struct ava_object *object) {
  * a blocking call, so that another one can go on with the queue.
  *
  * A thread that returns from a blocking call goes on even if there is no place for it, because it may hold a
- * mutex that the others wait for. It must get a place before it runs another task.
+ * lock that the others wait for. It must get a place before it runs another task.
  *
  * Threads that find nothing to do wait here. A permit lets one of them go to look for work. While there are
  * timers or descriptors to wait for, one of the waiting threads is the watcher, which sleeps in ppoll. */

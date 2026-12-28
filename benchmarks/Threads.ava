@@ -1,4 +1,4 @@
-// Shares work between threads: calculating, allocating, a mutex that all of them want, and a channel.
+// Shares work between threads: calculating, allocating, a lock that all of them want, and a channel.
 class Total
 {
     long sum;
@@ -52,7 +52,7 @@ class Program
     // Runs the function 64 times and adds the results.
     static async Task<long> RunAll(sendable (int) -> long work) => await TaskGroup.Open(async group =>
     {
-        var total = new Mutex<Total>(() => new Total());
+        var total = new Lock<Total>(() => new Total());
         await TaskGroup.Open(async inner =>
         {
             var index = 1;
@@ -73,7 +73,7 @@ class Program
 
     static async Task<long> Lock()
     {
-        var total = new Mutex<Total>(() => new Total());
+        var total = new Lock<Total>(() => new Total());
         await RunAll(seed =>
         {
             var count = 0;

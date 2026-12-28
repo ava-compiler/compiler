@@ -902,7 +902,7 @@ A type is **sendable** if several threads can hold the same value without a data
 | `sendable (A) -> R` | Yes |
 | `(A) -> R` | No, because it may have captured something that can change |
 | `Task<T>`, `TaskGroup`, `Channel<T>`, `AtomicInt`, and `AtomicLong` | Yes |
-| `Mutex<T>` | Yes, even if `T` is not |
+| `Lock<T>` | Yes, even if `T` is not |
 | Arrays and slices | No, because their elements can change |
 | Type parameters | With `where T : sendable` |
 
@@ -1185,7 +1185,7 @@ There is no library for files and sockets yet, but tasks can wait for the descri
 - Ordinary files are always ready, so waiting for them does nothing. Reading them can still take time, so mark such calls `[Blocking]`.
 - Do not close a descriptor while a task waits for it. The task might never go on.
 
-### Mutexes
+### Locks
 
 ```csharp
 class Scores
@@ -1204,7 +1204,7 @@ class Program
 {
     static async Task<int> Main()
     {
-        var scores = new Mutex<Scores>(() => new Scores());
+        var scores = new Lock<Scores>(() => new Scores());
         await TaskGroup.Open(async group =>
         {
             _ = group.Run(() => { scores.With(s => s.Add(30)); return 0; });
@@ -1215,12 +1215,26 @@ class Program
 }
 ```
 
-A `Mutex<T>` lets tasks share an object that can change. It creates the object itself, and only one thread at a time can use it, through `mutex.With(f)`. The result is that of `f`.
+A `Lock<T>` lets tasks share an object that can change. It creates the object itself, and only one thread or task at a time can use it. The result is that of the function.
 
-- Both functions must be `sendable`, and so must the result of `f`. The object can therefore not get out.
-- `f` cannot use `await`. Keep it short, because other threads wait for it.
-- Locking a mutex again inside its own `With` panics.
-- Two tasks that lock the same two mutexes in opposite orders can wait for each other forever. This is not detected.
+| Function | For |
+|---|---|
+| `lock.With(s => ...)` | Ordinary code. The function cannot use `await`. The thread waits until the lock is free, so keep the function short. |
+| `await lock.WithAsync(async s => ...)` | Async code. The function can use `await`. Only the task waits, and threads run others in the meantime. |
+
+Both can be used with the same lock. The kind of lock can be given when it is created, as in `new Lock<Scores>(() => new Scores(), LockKind.Fair)`:
+
+| Kind | Best for |
+|---|---|
+| `LockKind.Standard` | Most uses, and the default. Threads that wait for long go to sleep. |
+| `LockKind.Spin` | Functions of a few instructions. Threads that wait keep trying and never sleep. It cannot be used with `WithAsync`, which panics. |
+| `LockKind.Fair` | When nobody may wait much longer than the others. Whoever asked first gets it first, which is slower if many want the lock. |
+
+- The functions must be `sendable`, and so must their results. The object can therefore not get out.
+- Using a lock again inside its own `With` or `WithAsync` panics.
+- A canceled task stops waiting for a lock. One that has the lock gives it back once its function has ended.
+- `WithAsync` keeps the lock until every task that the function started has ended.
+- Two tasks that take the same two locks in opposite orders can wait for each other forever. This is not always detected.
 
 ### Channels
 
@@ -1301,7 +1315,7 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - in unsafe code, a negative allocation size or a disposed arena;
 - a negative delay, or using a task group that has ended;
 - a channel without room for a value;
-- locking a mutex again while using its object;
+- using a lock again while having it, or `WithAsync` with a spin lock;
 - tasks that all wait for each other, unless a thread that C code created is registered and could still end the wait.
 
 Running out of stack, for example through endless recursion, also ends the program, but as a segmentation fault without a message.
