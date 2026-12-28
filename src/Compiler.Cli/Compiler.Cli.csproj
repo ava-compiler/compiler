@@ -9,6 +9,7 @@
     <RuntimeSource Include="../../runtime/*.c" />
     <RuntimeHeader Include="../../runtime/*.h" />
     <Content Include="$(IntermediateOutputPath)ava_runtime.o" Link="runtime/ava_runtime.o" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../library/**/*.ava" LinkBase="library" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../runtime/ava_runtime.h" Link="runtime/ava_runtime.h" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The collector reads the same memory as references and as integers, hence no strict aliasing. -->

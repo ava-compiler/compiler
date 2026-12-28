@@ -1,0 +1,30 @@
+namespace Ava.Threading;
+
+public unsafe sealed class AtomicInt : ISendable
+{
+    int value;
+
+    public AtomicInt(int value) => this.value = value;
+
+    public int Load() => value;
+    public void Store(int value)
+    {
+        Atomic.Exchange(this.value, value);
+    }
+
+    // Returns the new value.
+    public int Add(int amount)
+    {
+        while (true)
+        {
+            var current = value;
+            var sum = current + amount;
+            if (Atomic.CompareExchange(value, current, sum))
+            {
+                return sum;
+            }
+        }
+    }
+
+    public bool CompareExchange(int expected, int value) => Atomic.CompareExchange(this.value, expected, value);
+}

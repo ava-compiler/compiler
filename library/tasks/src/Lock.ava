@@ -1,0 +1,353 @@
+namespace Ava.Threading;
+
+public enum LockKind { Standard, Spin, Fair }
+
+// An object that one thread or task at a time can use. The state is 0 if it is free, 1 if someone has it, and
+// 2 if others may be in the queue as well. The inherited lock protects the queue.
+//
+// A lock that is not fair becomes free before the first in the queue goes on, so someone else can be faster.
+// That one then goes back to the front. A fair lock is handed over and does not become free in between.
+public unsafe sealed class Lock<T> : Shared, ISendable
+{
+    readonly T value;
+    readonly LockKind kind;
+    long owner;
+    TaskGroup? ownerGroup;
+    bool isUsedAsync;
+    LockWaiter? firstWaiter;
+    LockWaiter? lastWaiter;
+
+    public Lock(Sendable<() -> T> create) : this(create, LockKind.Standard) { }
+
+    public Lock(Sendable<() -> T> create, LockKind kind)
+    {
+        value = create();
+        this.kind = kind;
+    }
+
+    public R With<R>(Sendable<(T) -> R> use) where R : ISendable
+    {
+        var thread = Runtime.ThreadId();
+        if (owner == thread)
+        {
+            Runtime.PanicLockHeld();
+        }
+        CheckGroup();
+        if (!ChangeState(0, 1))
+        {
+            WaitUntilFree();
+        }
+        owner = thread;
+        var result = use(value);
+        owner = 0L;
+        Release();
+        return result;
+    }
+
+    // Everything that the function starts belongs to a group of its own, and the lock is held until that has
+    // ended. This also tells who already holds the lock.
+    public Task<R> WithAsync<R>(Sendable<(T) -> Task<R>> use) where R : ISendable
+    {
+        if (kind == LockKind.Spin)
+        {
+            Runtime.PanicSpinAsync();
+        }
+        CheckGroup();
+        AnnounceAsync();
+        var result = Task<R>.Create();
+        var waiter = new LockWaiter(result);
+        var group = TaskGroup.Create(result.group);
+        Task<R>? started = null;
+        result.Start(() =>
+        {
+            if (started is Task<R> task)
+            {
+                if (!task.isFinished)
+                {
+                    result.WaitFor(task);
+                    return;
+                }
+                if (task.isCanceled)
+                {
+                    group.Cancel();
+                }
+                if (group.TryClose() is Work member)
+                {
+                    result.WaitFor(member);
+                    return;
+                }
+                ownerGroup = null;
+                Release();
+                result.Follow(task);
+            }
+            else if (result.group.IsCanceled)
+            {
+                Withdraw(waiter);
+                group.TryClose();
+                result.Stop();
+            }
+            else if (TryTake(waiter))
+            {
+                ownerGroup = group;
+                var previous = Runtime.FindTaskGroup();
+                Runtime.SetTaskGroup(group);
+                var created = use(value);
+                Runtime.SetTaskGroup(previous);
+                started = created;
+                result.WaitFor(created);
+            }
+            else
+            {
+                result.WaitForSignal();
+            }
+        });
+        return result;
+    }
+
+    void CheckGroup()
+    {
+        if (ownerGroup is TaskGroup group && group.Contains(Scheduler.CurrentGroup()))
+        {
+            Runtime.PanicLockHeld();
+        }
+    }
+
+    // From now on, threads that wait must let others run, because a paused task may have the lock.
+    void AnnounceAsync()
+    {
+        if (!isUsedAsync)
+        {
+            Enter();
+            isUsedAsync = true;
+            var next = firstWaiter;
+            while (next is LockWaiter waiter)
+            {
+                waiter.LookAgain();
+                next = waiter.next;
+            }
+            Exit();
+        }
+    }
+
+    void WaitUntilFree()
+    {
+        var attempt = 0;
+        while (kind == LockKind.Spin || (kind == LockKind.Standard && attempt < 100))
+        {
+            if (state == 0 && ChangeState(0, 1))
+            {
+                return;
+            }
+            Runtime.Spin(attempt);
+            attempt = attempt % 1024 + 1;
+        }
+        var waiter = new LockWaiter(null);
+        while (!TryTake(waiter))
+        {
+            Sleep(waiter);
+        }
+    }
+
+    void Sleep(LockWaiter waiter)
+    {
+        var attempt = 0;
+        while (attempt < 50 && waiter.state == 0)
+        {
+            Runtime.Spin(attempt);
+            attempt = attempt + 1;
+        }
+        while (waiter.state != 1)
+        {
+            waiter.ChangeState(2, 0);
+            if (isUsedAsync)
+            {
+                Scheduler.BeginBlocking();
+                Sleep.While0(waiter);
+                Runtime.EndBlocking();
+            }
+            else
+            {
+                Sleep.While0(waiter);
+            }
+        }
+    }
+
+    // Returns whether the waiter now has the lock. If not, it is in the queue.
+    bool TryTake(LockWaiter waiter)
+    {
+        Enter();
+        var hasLock = waiter.isGranted;
+        while (!hasLock && !waiter.isQueued)
+        {
+            if (state == 0)
+            {
+                hasLock = ChangeState(0, HeldState());
+            }
+            else if (state == 2 || ChangeState(1, 2))
+            {
+                // One that was in the queue before goes to the front.
+                Enqueue(waiter, waiter.state == 1);
+            }
+        }
+        Exit();
+        return hasLock;
+    }
+
+    int HeldState()
+    {
+        if (firstWaiter is null)
+        {
+            return 1;
+        }
+        return 2;
+    }
+
+    void Release()
+    {
+        if (ChangeState(1, 0))
+        {
+            return;
+        }
+        Enter();
+        var next = firstWaiter;
+        if (next is LockWaiter waiter)
+        {
+            Unlink(waiter);
+        }
+        if (kind == LockKind.Fair && next is LockWaiter heir)
+        {
+            heir.isGranted = true;
+            state = HeldState();
+        }
+        else
+        {
+            state = 0;
+        }
+        Exit();
+        if (next is LockWaiter woken)
+        {
+            woken.GoOn();
+        }
+    }
+
+    // For a task that no longer wants the lock, although it may just have got it or been told to take it.
+    void Withdraw(LockWaiter waiter)
+    {
+        Enter();
+        if (waiter.isQueued)
+        {
+            Unlink(waiter);
+        }
+        var hasLock = waiter.isGranted;
+        LockWaiter? next = null;
+        if (!hasLock && waiter.state == 1 && firstWaiter is LockWaiter first)
+        {
+            // Someone else has to look after the queue: the first in it, or whoever has the lock now.
+            while (state != 2 && !ChangeState(1, 2))
+            {
+                if (state == 0)
+                {
+                    next = first;
+                    Unlink(first);
+                    break;
+                }
+            }
+        }
+        Exit();
+        if (hasLock)
+        {
+            Release();
+        }
+        if (next is LockWaiter woken)
+        {
+            woken.GoOn();
+        }
+    }
+
+    void Enqueue(LockWaiter waiter, bool isFirst)
+    {
+        waiter.state = 0;
+        waiter.isQueued = true;
+        if (isFirst)
+        {
+            waiter.next = firstWaiter;
+            if (firstWaiter is LockWaiter first)
+            {
+                first.previous = waiter;
+            }
+            else
+            {
+                lastWaiter = waiter;
+            }
+            firstWaiter = waiter;
+            return;
+        }
+        waiter.previous = lastWaiter;
+        if (lastWaiter is LockWaiter last)
+        {
+            last.next = waiter;
+        }
+        else
+        {
+            firstWaiter = waiter;
+        }
+        lastWaiter = waiter;
+    }
+
+    void Unlink(LockWaiter waiter)
+    {
+        if (waiter.previous is LockWaiter previous)
+        {
+            previous.next = waiter.next;
+        }
+        else
+        {
+            firstWaiter = waiter.next;
+        }
+        if (waiter.next is LockWaiter next)
+        {
+            next.previous = waiter.previous;
+        }
+        else
+        {
+            lastWaiter = waiter.previous;
+        }
+        waiter.previous = null;
+        waiter.next = null;
+        waiter.isQueued = false;
+    }
+}
+
+// A task or, without one, a thread that waits for a lock. The state is 1 once it should go on, and 2 if a
+// thread should look at the lock again.
+internal unsafe sealed class LockWaiter : Shared, ISendable
+{
+    readonly Work? work;
+    internal bool isGranted;
+    internal bool isQueued;
+    internal LockWaiter? previous;
+    internal LockWaiter? next;
+
+    public LockWaiter(Work? work) => this.work = work;
+
+    internal void GoOn()
+    {
+        ExchangeState(1);
+        if (work is Work task)
+        {
+            task.Signal(true);
+        }
+        else
+        {
+            Runtime.WakeSleeper(this);
+        }
+    }
+
+    internal void LookAgain()
+    {
+        if (work is null && ChangeState(0, 2))
+        {
+            Runtime.WakeSleeper(this);
+        }
+    }
+}

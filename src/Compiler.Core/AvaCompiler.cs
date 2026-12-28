@@ -16,23 +16,23 @@ public static class AvaCompiler
 
     public static string CompileToAssembly(SourceSet sources, IReadOnlyList<PhysicalRegister> registers)
     {
-        var files = sources.Files.Select((file, index) => Parse(file.Text, sources.StartOf(index))).ToArray();
-        var hir = Binder.Bind(files);
+        var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));
+        var hir = Binder.Bind([.. files, .. sources.Library.Parsed]);
         var mir = Instantiator.Instantiate(hir);
         return X86AssemblyEmitter.Emit(mir, sources, registers);
     }
 
-    private static SourceFile Parse(string text, int start)
+    internal static SourceFile Parse(SourceText file, int start)
     {
         IReadOnlyList<Token> tokens;
         try
         {
-            tokens = Lexer.Tokenize(text);
+            tokens = Lexer.Tokenize(file.Text);
         }
         catch (CompilationException exception)
         {
             throw new CompilationException(exception.Message, start + exception.Offset);
         }
-        return Parser.Parse(tokens.Select(token => token with { Position = start + token.Position }).ToArray()) with { Start = start };
+        return Parser.Parse(tokens.Select(token => token with { Position = start + token.Position }).ToArray(), file.Package) with { Start = start };
     }
 }

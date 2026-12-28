@@ -1,0 +1,7 @@
+namespace Ava;
+
+[Language("Error")]
+public readonly interface IError
+{
+    string Message();
+}

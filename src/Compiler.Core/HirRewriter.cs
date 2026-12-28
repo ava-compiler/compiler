@@ -85,6 +85,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
             Rewrite(creation.ParameterTypes)),
         HirObjectField access => RewriteField(access.Target, access.Field, (target, field) => new HirObjectField(target, field)),
         HirFieldAccess access => RewriteField(access.Target, access.Field, (target, field) => new HirFieldAccess(target, field)),
+        HirFieldOffset offset when Rewrite(offset.Container) is var container => new HirFieldOffset(container, ((IFieldContainer)container).Fields[offset.Field.Index]),
         HirElementAccess access => new HirElementAccess(
             Rewrite(access.Target), Rewrite(access.Index), Rewrite(access.ElementType)),
         HirDereference access => new HirDereference(

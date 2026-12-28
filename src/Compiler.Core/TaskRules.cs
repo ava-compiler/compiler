@@ -7,9 +7,7 @@ namespace Ava.Compiler;
 /// </summary>
 internal static class TaskRules
 {
-    public const string TaskClass = "Task";
-
-    public static bool IsTask(TypeDefinition definition) => definition.Name == TaskClass && Prelude.Declares(definition);
+    public static bool IsTask(TypeDefinition definition) => definition.Syntax.Language == LanguageTypes.Task;
 
     public static bool IsTask(AvaType type) => type is ClassType declared && IsTask(declared.Definition);
 

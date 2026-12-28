@@ -1,0 +1,31 @@
+namespace Ava.Memory;
+
+public sealed class Arena : IDisposable
+{
+    void* state;
+
+    [Import("ava_arena_create"), Direct]
+    static extern void* CreateState();
+
+    [Import("ava_arena_allocate"), Direct]
+    static extern void* AllocateBytes(void* state, long size);
+
+    [Import("ava_arena_reset"), Direct]
+    static extern void ResetState(void* state);
+
+    [Import("ava_arena_dispose"), Direct]
+    static extern void DisposeState(void* state);
+
+    public unsafe Arena() => state = CreateState();
+    public unsafe void* Allocate(long size) => AllocateBytes(state, size);
+    public unsafe void Reset() => ResetState(state);
+
+    public void Dispose()
+    {
+        unsafe
+        {
+            DisposeState(state);
+            state = null;
+        }
+    }
+}

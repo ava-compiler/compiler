@@ -1,0 +1,16 @@
+namespace Ava;
+
+internal unsafe sealed class Timer : ISendable
+{
+    internal readonly Work work;
+    internal readonly long due;
+    internal int index;
+    internal bool isAdded;
+    internal bool isDue;
+
+    public Timer(Work work, long due)
+    {
+        this.work = work;
+        this.due = due;
+    }
+}

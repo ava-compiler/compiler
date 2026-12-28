@@ -37,6 +37,9 @@ internal sealed record SourceFile(
 {
     /// <summary>The position of the file's first character.</summary>
     public int Start { get; init; }
+
+    /// <summary>The library package that the file belongs to, or empty for the program itself.</summary>
+    public string Package { get; init; } = "";
 }
 
 /// <summary><c>using Name;</c>, or <c>using ShortName = Name;</c>, where the name can also be a type's.</summary>
@@ -66,11 +69,12 @@ internal sealed record TypeParameterSyntax(
     bool IsSendable,
     int Position);
 
-/// <summary>Who may use a member. 'internal' means public for now, because a program is one package (D81).</summary>
+/// <summary>Who may use a member. 'internal' is for the code of the same package (D81).</summary>
 internal enum Access
 {
     Private,
     Protected,
+    Internal,
     Public,
 }
 
@@ -89,7 +93,8 @@ internal enum MethodModifiers
 /// <param name="BaseArguments">The arguments of the primary constructor's call to the base class, or null.</param>
 /// <param name="PrimaryParameters">The parameters after the type name, or null if there are none.</param>
 /// <param name="IsReadonly">Whether its values must be deeply immutable (D69).</param>
-/// <param name="IsSynchronized">Whether its author vouches that threads can share its objects although they change.</param>
+/// <param name="IsUnsafe">Whether all code in it is unsafe.</param>
+/// <param name="PromisesSendable">Whether its author vouches that threads can share its objects although they change (D198).</param>
 internal sealed record TypeDeclarationSyntax(
     string Name,
     DeclarationKind Kind,
@@ -104,11 +109,21 @@ internal sealed record TypeDeclarationSyntax(
     bool IsAbstract,
     bool IsSealed,
     bool IsReadonly,
-    bool IsSynchronized,
+    bool IsUnsafe,
+    bool PromisesSendable,
     int Position)
 {
     /// <summary>The namespace of its file, or empty.</summary>
     public string Namespace { get; init; } = "";
+
+    /// <summary>The library package that declares it, or empty for the program itself.</summary>
+    public string Package { get; init; } = "";
+
+    /// <summary>Whether other packages can use it.</summary>
+    public bool IsPublic { get; init; }
+
+    /// <summary>What syntax needs it for, from [Language], or null.</summary>
+    public string? Language { get; init; }
 
     /// <summary>What an enum consists of. Null for other types.</summary>
     public EnumSyntax? Enum { get; init; }
@@ -194,6 +209,9 @@ internal sealed record FunctionSyntax(
 
     /// <summary>Whether the C function may block, from [Blocking], so that other threads must not wait for it.</summary>
     public bool IsBlocking { get; init; }
+
+    /// <summary>Whether it is a short function of the runtime that is called without a wrapper, from [Direct].</summary>
+    public bool IsDirect { get; init; }
 }
 
 internal abstract record StatementSyntax(int Position);

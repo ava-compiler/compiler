@@ -3,19 +3,22 @@ namespace Ava.Compiler;
 /// <summary>The attributes of one declaration, all of which are built in (D56).</summary>
 internal sealed class AttributeValues
 {
-    /// <param name="Target">The only kind of declaration that the attribute is for.</param>
+    /// <param name="Targets">The kinds of declarations that the attribute is for.</param>
     /// <param name="Usage">How to write it.</param>
-    private sealed record Definition(string Target, string Usage, Func<IReadOnlyList<ExpressionSyntax>, bool> Accepts);
+    private sealed record Definition(string[] Targets, string Usage, Func<IReadOnlyList<ExpressionSyntax>, bool> Accepts);
 
     private static readonly IReadOnlyDictionary<string, Definition> Known = new Dictionary<string, Definition>(StringComparer.Ordinal)
     {
-        ["Import"] = new("function", "[Import(\"getpid\")], with the name of a C function",
+        ["Import"] = new(["function"], "[Import(\"getpid\")], with the name of a C function",
             arguments => arguments is [StringExpression text] && IsForeignName(text.Text)),
-        ["Blocking"] = new("function", "[Blocking], without arguments", arguments => arguments.Count == 0),
-        ["Pack"] = new("struct", "[Pack(n)], where n is 1, 2, 4, or 8",
+        ["Blocking"] = new(["function"], "[Blocking], without arguments", arguments => arguments.Count == 0),
+        ["Direct"] = new(["function"], "[Direct], without arguments", arguments => arguments.Count == 0),
+        ["Pack"] = new(["struct"], "[Pack(n)], where n is 1, 2, 4, or 8",
             arguments => arguments is [LiteralExpression { Type: ScalarType.Int, Value: 1 or 2 or 4 or 8 }]),
-        ["Offset"] = new("field", $"[Offset(n)], where n is from 0 to {MaximumOffset}",
+        ["Offset"] = new(["field"], $"[Offset(n)], where n is from 0 to {MaximumOffset}",
             arguments => arguments is [LiteralExpression { Type: ScalarType.Int, Value: <= MaximumOffset }]),
+        ["Language"] = new(["class", "interface", "union"], $"[Language(\"name\")], where the name is {string.Join(", ", LanguageTypes.All)}",
+            arguments => arguments is [StringExpression name] && LanguageTypes.All.Contains(name.Text)),
     };
 
     private const int MaximumOffset = 65535;
@@ -33,8 +36,8 @@ internal sealed class AttributeValues
                 throw new CompilationException(
                     $"There is no attribute '{attribute.Name}'. The attributes are {string.Join(", ", Known.Keys)}.", attribute.Position);
             }
-            if (definition.Target != target)
-                throw new CompilationException($"[{attribute.Name}] is for a {definition.Target}, not for a {target}.", attribute.Position);
+            if (!definition.Targets.Contains(target))
+                throw new CompilationException($"[{attribute.Name}] is for a {string.Join(" or ", definition.Targets)}, not for a {target}.", attribute.Position);
             if (!definition.Accepts(attribute.Arguments))
                 throw new CompilationException($"This must be {definition.Usage}.", attribute.Position);
             if (!result.values.TryAdd(attribute.Name, attribute.Arguments.FirstOrDefault()))

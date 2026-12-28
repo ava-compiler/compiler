@@ -5,21 +5,23 @@ internal sealed class TypeNames
 {
     private readonly Dictionary<string, TypeDefinition> definitions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TypeDefinition>> unionsByCase = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TypeDefinition> marked = new(StringComparer.Ordinal);
     private readonly HashSet<string> namespaces = new(StringComparer.Ordinal);
     private readonly IReadOnlyList<SourceFile> files;
     private readonly int[] starts;
 
-    /// <param name="files">The files of the program, in order of their positions.</param>
+    /// <param name="files">The files of the program and its libraries, in order of their positions.</param>
     public TypeNames(IReadOnlyList<SourceFile> files)
     {
         this.files = files;
         starts = files.Select(file => file.Start).ToArray();
-        foreach (var declaration in Prelude.File.Types)
-            Add(declaration);
-        foreach (var file in files)
+        foreach (var file in files.OrderBy(file => file.Package.Length == 0))
         {
-            if (file.Namespace == Prelude.Namespace || file.Namespace.StartsWith($"{Prelude.Namespace}.", StringComparison.Ordinal))
+            if (file.Package.Length == 0 &&
+                (file.Namespace == Library.Namespace || file.Namespace.StartsWith($"{Library.Namespace}.", StringComparison.Ordinal)))
                 throw new CompilationException($"The namespace '{file.Namespace}' belongs to the standard library.", file.NamespacePosition);
+            if (file.Package.Length != 0 && file.Namespace.Length == 0 && file.Types.Count != 0)
+                throw new CompilationException("The files of a package need a 'namespace', so that its types cannot be mixed up with a program's.", file.Types[0].Position);
             AddNamespace(file.Namespace);
             foreach (var declaration in file.Types)
                 Add(declaration);
@@ -27,7 +29,7 @@ internal sealed class TypeNames
 
         foreach (var definition in Definitions.Where(definition => namespaces.Contains(definition.FullName)))
             throw new CompilationException($"'{definition.FullName}' is also the name of a namespace.", definition.Syntax.Position);
-        foreach (var group in Definitions.GroupBy(definition => definition.Name).Where(group => group.Count() > 1))
+        foreach (var group in Definitions.Where(IsShown).GroupBy(definition => definition.Name).Where(group => group.Count() > 1))
         {
             foreach (var definition in group)
                 definition.Description = definition.FullName;
@@ -39,8 +41,11 @@ internal sealed class TypeNames
     /// <summary>Every type, those of the library first, then in the order of their declarations.</summary>
     public IEnumerable<TypeDefinition> Definitions => definitions.Values;
 
-    /// <summary>A type that the compiler itself needs, from the library's main namespace.</summary>
-    public TypeDefinition FindInLibrary(string name) => definitions[$"{Prelude.Namespace}.{name}"];
+    /// <summary>The type that is marked with [Language] as the one that syntax needs, or null.</summary>
+    public TypeDefinition? FindMarkedOrNull(string marker) => marked.GetValueOrDefault(marker);
+
+    public TypeDefinition FindMarked(string marker, int position) => FindMarkedOrNull(marker) ??
+        throw new CompilationException($"This needs a type that is marked with [Language(\"{marker}\")], and no package has one.", position);
 
     /// <summary>
     /// Finds the type that a name stands for at a position, or null. What the file itself names comes first,
@@ -77,65 +82,84 @@ internal sealed class TypeNames
         var end = name.IndexOf('.');
         var first = end < 0 ? name : name[..end];
         if (file.Usings.FirstOrDefault(item => item.ShortName == first) is { } alias)
-            return definitions.TryGetValue(alias.Name + name[first.Length..], out var named) ? [named] : [];
+            return FindVisible(alias.Name + name[first.Length..], file) is { } named ? [named] : [];
 
         for (var current = file.Namespace; current.Length != 0; current = ParentOf(current))
         {
-            if (definitions.TryGetValue($"{current}.{name}", out var found))
+            if (FindVisible($"{current}.{name}", file) is { } found)
                 return [found];
         }
 
-        // A program's own types must not take the place of those that the library uses.
-        if (file != Prelude.File && definitions.TryGetValue(name, out var outermost))
+        if (FindVisible(name, file) is { } outermost)
             return [outermost];
         if (end >= 0)
             return [];
 
         var imported = file.Usings
             .Where(item => item.ShortName is null)
-            .Select(item => definitions.GetValueOrDefault($"{item.Name}.{name}"))
+            .Select(item => FindVisible($"{item.Name}.{name}", file))
             .OfType<TypeDefinition>()
             .Distinct()
             .ToArray();
         if (imported.Length != 0)
             return imported;
-        return definitions.TryGetValue($"{Prelude.Namespace}.{name}", out var general) ? [general] : [];
+        return FindVisible($"{Library.Namespace}.{name}", file) is { } general ? [general] : [];
     }
+
+    private TypeDefinition? FindVisible(string fullName, SourceFile file) =>
+        definitions.TryGetValue(fullName, out var definition) && IsVisible(definition, file) ? definition : null;
+
+    /// <summary>
+    /// Whether a file can use a type. Packages do not share internal types, and a program's own types never take
+    /// the place of those that a library uses.
+    /// </summary>
+    private static bool IsVisible(TypeDefinition definition, SourceFile file) =>
+        definition.Syntax.Package == file.Package || (definition.Syntax.IsPublic && definition.Syntax.Package.Length != 0);
+
+    /// <summary>Whether messages about a program can mention a type.</summary>
+    private static bool IsShown(TypeDefinition definition) => definition.Syntax.IsPublic || definition.Syntax.Package.Length == 0;
 
     /// <summary>What to add to a message about an unknown name, if a type in another namespace has it.</summary>
     public string Suggest(string name)
     {
-        var candidates = Definitions.Where(definition => definition.Name == name && definition.Syntax.Namespace.Length != 0).ToArray();
+        var candidates = Definitions.Where(definition => IsShown(definition) && definition.Name == name && definition.Syntax.Namespace.Length != 0).ToArray();
         return candidates.Length == 0 ? "" : $" To use '{candidates[0].FullName}', add 'using {candidates[0].Syntax.Namespace};'.";
     }
 
     /// <summary>
-    /// How far away a namespace is whose extensions a file can use: 0 for its own and those around it, 1 for
-    /// imported ones, and 2 for the library's main one. Null if it is none of these.
+    /// How far away a type is whose extensions a file can use: 0 in its own namespace or one around it, 1 in
+    /// an imported one, and 2 in the library's main one. Null if it cannot use them.
     /// </summary>
-    public int? FindDistance(string place, int position)
+    public int? FindDistance(TypeDefinition definition, int position)
     {
         var file = FindFile(position);
-        if (place == file.Namespace || (place.Length == 0 && file != Prelude.File) || file.Namespace.StartsWith($"{place}.", StringComparison.Ordinal))
+        if (!IsVisible(definition, file))
+            return null;
+        var place = definition.Syntax.Namespace;
+        if (place == file.Namespace || place.Length == 0 || file.Namespace.StartsWith($"{place}.", StringComparison.Ordinal))
             return 0;
         return file.Usings.Any(item => item.ShortName is null && item.Name == place) ? 1
-            : place == Prelude.Namespace ? 2
+            : place == Library.Namespace ? 2
             : null;
     }
 
     public bool IsNamespace(string name) => namespaces.Contains(name);
 
-    private SourceFile FindFile(int position) =>
-        position == Prelude.Position ? Prelude.File : files[SourceSet.FindLast(starts, position)];
+    private SourceFile FindFile(int position) => files[SourceSet.FindLast(starts, position)];
 
     private void Add(TypeDeclarationSyntax declaration)
     {
-        if (Prelude.ReservedTypeNames.Contains(declaration.Name))
+        if (BuiltIn.ReservedTypeNames.Contains(declaration.Name))
             throw new CompilationException($"The type name '{declaration.Name}' is reserved.", declaration.Position);
         var definition = new TypeDefinition(declaration, TypeResolver.CreateParameters(declaration.TypeParameters));
         AddNamespace(declaration.Namespace);
         if (!definitions.TryAdd(definition.FullName, definition))
             throw new CompilationException($"Type '{definition.FullName}' is already declared.", declaration.Position);
+        if (declaration.Language is { } marker && !marked.TryAdd(marker, definition))
+        {
+            throw new CompilationException(
+                $"'{marked[marker].FullName}' is already marked with [Language(\"{marker}\")], and a program can have only one such type.", declaration.Position);
+        }
         foreach (var item in declaration.Cases)
         {
             if (!unionsByCase.TryGetValue(item.Name, out var unions))
@@ -157,7 +181,7 @@ internal sealed class TypeNames
         var shortNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in file.Usings)
         {
-            if (item.ShortName is not null && Prelude.ReservedTypeNames.Contains(item.ShortName))
+            if (item.ShortName is not null && BuiltIn.ReservedTypeNames.Contains(item.ShortName))
                 throw new CompilationException($"The type name '{item.ShortName}' is reserved.", item.Position);
             if (item.ShortName is not null && !shortNames.Add(item.ShortName))
                 throw new CompilationException($"The short name '{item.ShortName}' is already declared.", item.Position);

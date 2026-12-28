@@ -1,0 +1,8 @@
+namespace Ava;
+
+[Language("Result")]
+public union Result<T, E>
+{
+    Ok(T value),
+    Err(E error),
+}

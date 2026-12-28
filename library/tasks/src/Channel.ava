@@ -1,0 +1,231 @@
+namespace Ava.Threading;
+
+public unsafe sealed class Channel<T> : Shared, ISendable where T : ISendable
+{
+    // Those from 'first' on hold values. After the last one comes the first.
+    readonly Option<T>[] items;
+    int first;
+    int count;
+    bool isClosed;
+
+    // Either senders, while all items are in use, or receivers, while none are.
+    Transfer<T>? firstWaiting;
+    Transfer<T>? lastWaiting;
+
+    public Channel(int capacity)
+    {
+        if (capacity < 1)
+        {
+            panic();
+        }
+        items = new Option<T>[capacity](index => None);
+    }
+
+    // Whether the channel took the value, which it does not once it is closed.
+    public Task<bool> Send(T value)
+    {
+        var task = Task<bool>.Create();
+        if (task.group.IsCanceled)
+        {
+            task.Stop();
+            return task;
+        }
+        Enter();
+        if (isClosed)
+        {
+            Exit();
+            task.Complete(false);
+            return task;
+        }
+        if (count == items.Length)
+        {
+            var transfer = new Transfer<T>(task, Some(value));
+            Append(transfer);
+            Exit();
+            task.Start(() =>
+            {
+                if (MustWait(transfer))
+                {
+                    task.WaitForSignal();
+                }
+                else if (transfer.isDone)
+                {
+                    task.Complete(transfer.isAccepted);
+                }
+                else
+                {
+                    task.Stop();
+                }
+            });
+            return task;
+        }
+        if (firstWaiting is Transfer<T> receiver)
+        {
+            Unlink(receiver);
+            receiver.value = Some(value);
+            receiver.isDone = true;
+            Exit();
+            receiver.work.Signal(true);
+        }
+        else
+        {
+            Put(Some(value));
+            Exit();
+        }
+        task.Complete(true);
+        return task;
+    }
+
+    // The next value, or None once the channel is closed and empty.
+    public Task<Option<T>> Receive()
+    {
+        var task = Task<Option<T>>.Create();
+        if (task.group.IsCanceled)
+        {
+            task.Stop();
+            return task;
+        }
+        Enter();
+        if (count == 0 && !isClosed)
+        {
+            var transfer = new Transfer<T>(task, None);
+            Append(transfer);
+            Exit();
+            task.Start(() =>
+            {
+                if (MustWait(transfer))
+                {
+                    task.WaitForSignal();
+                }
+                else if (transfer.isDone)
+                {
+                    task.Complete(transfer.value);
+                }
+                else
+                {
+                    task.Stop();
+                }
+            });
+            return task;
+        }
+        if (count == 0)
+        {
+            Exit();
+            task.Complete(None);
+            return task;
+        }
+        var value = items[first];
+        items[first] = None;
+        first = (first + 1) % items.Length;
+        count = count - 1;
+        if (firstWaiting is Transfer<T> sender)
+        {
+            Unlink(sender);
+            Put(sender.value);
+            sender.isAccepted = true;
+            sender.isDone = true;
+            Exit();
+            sender.work.Signal(true);
+        }
+        else
+        {
+            Exit();
+        }
+        task.Complete(value);
+        return task;
+    }
+
+    // Values that are in the channel can still be received.
+    public void Close()
+    {
+        Enter();
+        isClosed = true;
+        while (firstWaiting is Transfer<T> transfer)
+        {
+            Unlink(transfer);
+            transfer.isDone = true;
+            transfer.work.Signal(true);
+        }
+        Exit();
+    }
+
+    // Withdraws the transfer if its task is canceled.
+    bool MustWait(Transfer<T> transfer)
+    {
+        if (transfer.isDone)
+        {
+            return false;
+        }
+        if (!transfer.work.group.IsCanceled)
+        {
+            return true;
+        }
+        Enter();
+        if (!transfer.isDone)
+        {
+            Unlink(transfer);
+        }
+        Exit();
+        return false;
+    }
+
+    void Put(Option<T> value)
+    {
+        var index = (int)(((long)first + (long)count) % (long)items.Length);
+        items[index] = value;
+        count = count + 1;
+    }
+
+    void Append(Transfer<T> transfer)
+    {
+        transfer.previous = lastWaiting;
+        if (lastWaiting is Transfer<T> last)
+        {
+            last.next = transfer;
+        }
+        else
+        {
+            firstWaiting = transfer;
+        }
+        lastWaiting = transfer;
+    }
+
+    void Unlink(Transfer<T> transfer)
+    {
+        if (transfer.previous is Transfer<T> previous)
+        {
+            previous.next = transfer.next;
+        }
+        else
+        {
+            firstWaiting = transfer.next;
+        }
+        if (transfer.next is Transfer<T> next)
+        {
+            next.previous = transfer.previous;
+        }
+        else
+        {
+            lastWaiting = transfer.previous;
+        }
+        transfer.previous = null;
+        transfer.next = null;
+    }
+}
+
+// Something that waits until it can be sent or received.
+internal unsafe sealed class Transfer<T> : ISendable where T : ISendable
+{
+    internal readonly Work work;
+    internal Option<T> value;
+    internal bool isDone;
+    internal bool isAccepted;
+    internal Transfer<T>? previous;
+    internal Transfer<T>? next;
+
+    public Transfer(Work work, Option<T> value)
+    {
+        this.work = work;
+        this.value = value;
+    }
+}

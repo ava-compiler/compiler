@@ -1,0 +1,232 @@
+namespace Ava;
+
+// The state is 1 once the group is canceled. A group is locked before the groups inside it.
+public unsafe sealed class TaskGroup : Shared, ISendable
+{
+    readonly TaskGroup? parent;
+    TaskGroup? firstChild;
+    TaskGroup? previousSibling;
+    TaskGroup? nextSibling;
+    Work? firstMember;
+    bool isClosed;
+    internal bool isLate;
+
+    TaskGroup(TaskGroup? parent) => this.parent = parent;
+
+    internal bool IsCanceled => state != 0;
+    internal bool HasMembers => firstMember is not null;
+
+    internal static TaskGroup Create(TaskGroup? parent)
+    {
+        var group = new TaskGroup(parent);
+        if (parent != null)
+        {
+            parent.Enter();
+            group.state = parent.state;
+            group.nextSibling = parent.firstChild;
+            if (parent.firstChild is TaskGroup first)
+            {
+                first.previousSibling = group;
+            }
+            parent.firstChild = group;
+            parent.Exit();
+        }
+        return group;
+    }
+
+    public static Task<T> Open<T>((TaskGroup) -> Task<T> body)
+    {
+        var group = Create(Scheduler.CurrentGroup());
+        var result = Task<T>.Create();
+        var task = body(group);
+        result.Start(() =>
+        {
+            if (!task.isFinished)
+            {
+                result.WaitFor(task);
+                return;
+            }
+            if (task.isCanceled)
+            {
+                group.Cancel();
+            }
+            if (group.TryClose() is Work member)
+            {
+                result.WaitFor(member);
+                return;
+            }
+            result.Follow(task);
+        });
+        return result;
+    }
+
+    public Task<T> Run<T>(Sendable<() -> T> work) where T : ISendable
+    {
+        var task = Task<T>.CreateIn(this);
+        task.Schedule(() =>
+        {
+            if (IsCanceled)
+            {
+                task.Stop();
+            }
+            else
+            {
+                task.Complete(work());
+            }
+        }, true);
+        return task;
+    }
+
+    public Task<T> RunAsync<T>(Sendable<() -> Task<T>> work) where T : ISendable
+    {
+        var task = Task<T>.CreateIn(this);
+        Task<T>? started = null;
+        task.Schedule(() =>
+        {
+            if (started is Task<T> known)
+            {
+                task.Follow(known);
+            }
+            else if (IsCanceled)
+            {
+                task.Stop();
+            }
+            else
+            {
+                var created = work();
+                started = created;
+                task.Follow(created);
+            }
+        }, true);
+        return task;
+    }
+
+    public void Cancel()
+    {
+        if (ExchangeState(1) != 0)
+        {
+            return;
+        }
+        Enter();
+        var child = firstChild;
+        while (child != null)
+        {
+            child.Cancel();
+            child = child.nextSibling;
+        }
+        var member = firstMember;
+        while (member != null)
+        {
+            member.WakeIfCanceled();
+            member = member.nextMember;
+        }
+        Exit();
+    }
+
+    // Works even if the group's tasks calculate without ever pausing.
+    internal void CancelAfter(Task timer)
+    {
+        var task = Task.CreateIn(this);
+        task.Start(() =>
+        {
+            if (!timer.isFinished)
+            {
+                task.WaitFor(timer);
+                return;
+            }
+            if (!IsCanceled)
+            {
+                isLate = true;
+                Cancel();
+            }
+            task.Complete(());
+        });
+    }
+
+    internal bool Contains(TaskGroup group)
+    {
+        TaskGroup? next = group;
+        while (next != null)
+        {
+            if (next == this)
+            {
+                return true;
+            }
+            next = next.parent;
+        }
+        return false;
+    }
+
+    internal void Add(Work work)
+    {
+        Enter();
+        if (isClosed)
+        {
+            Runtime.PanicClosedGroup();
+        }
+        work.nextMember = firstMember;
+        if (firstMember is Work first)
+        {
+            first.previousMember = work;
+        }
+        firstMember = work;
+        Exit();
+    }
+
+    internal void Remove(Work work)
+    {
+        Enter();
+        if (work.previousMember is Work previous)
+        {
+            previous.nextMember = work.nextMember;
+        }
+        else
+        {
+            firstMember = work.nextMember;
+        }
+        if (work.nextMember is Work next)
+        {
+            next.previousMember = work.previousMember;
+        }
+        work.previousMember = null;
+        work.nextMember = null;
+        var isLast = firstMember is null;
+        Exit();
+        if (isLast && this == Scheduler.instance.root)
+        {
+            Runtime.WakeMain();
+        }
+    }
+
+    // Closes the group if all of its tasks have ended, and otherwise returns one that has not.
+    internal Work? TryClose()
+    {
+        Enter();
+        var member = firstMember;
+        isClosed = member is null;
+        Exit();
+        if (member is null && parent is TaskGroup owner)
+        {
+            owner.RemoveChild(this);
+        }
+        return member;
+    }
+
+    void RemoveChild(TaskGroup child)
+    {
+        Enter();
+        if (child.previousSibling is TaskGroup previous)
+        {
+            previous.nextSibling = child.nextSibling;
+        }
+        else
+        {
+            firstChild = child.nextSibling;
+        }
+        if (child.nextSibling is TaskGroup next)
+        {
+            next.previousSibling = child.previousSibling;
+        }
+        Exit();
+    }
+}

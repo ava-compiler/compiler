@@ -384,7 +384,7 @@ internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList
     /// Whether every object of this class or interface is sendable: because it is deeply immutable, which
     /// <see cref="Sendability.CheckDeclaration"/> verifies, or because its author vouches for it.
     /// </summary>
-    public bool HasSendableObjects => syntax.IsReadonly || syntax.IsSynchronized;
+    public bool HasSendableObjects => syntax.IsReadonly || syntax.PromisesSendable;
 
     /// <summary>Whether any class in the program derives from this one.</summary>
     public bool HasDerived { get; set; }
@@ -620,8 +620,8 @@ internal sealed class UnionType(TypeDefinition definition, IReadOnlyList<AvaType
 
     public TypeDefinition Definition => definition;
     public IReadOnlyList<AvaType> Arguments => arguments;
-    public bool IsOption => definition.Name == "Option" && Prelude.Declares(definition);
-    public bool IsResult => definition.Name == "Result" && Prelude.Declares(definition);
+    public bool IsOption => definition.Syntax.Language == LanguageTypes.Option;
+    public bool IsResult => definition.Syntax.Language == LanguageTypes.Result;
 
     public override IReadOnlyList<FieldDeclaration> Declarations => declarations ??=
     [
@@ -782,7 +782,7 @@ internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType re
         function.Parameters.SequenceEqual(parameters);
 
     public override int GetHashCode() => parameters.Aggregate(HashCode.Combine(9, returnType), HashCode.Combine);
-    public override string ToString() => isSendable ? $"{Prelude.SendableType}<{Plain}>" : $"({string.Join(", ", parameters)}) -> {returnType}";
+    public override string ToString() => isSendable ? $"{BuiltIn.SendableType}<{Plain}>" : $"({string.Join(", ", parameters)}) -> {returnType}";
 }
 
 /// <summary>The type of a lambda before its context decides which function type it has.</summary>

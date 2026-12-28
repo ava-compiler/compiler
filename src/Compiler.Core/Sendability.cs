@@ -14,6 +14,12 @@ internal static class Sendability
         var kind = syntax.Kind.ToString().ToLowerInvariant();
         if (!syntax.IsReadonly)
         {
+            if (definition.BaseClass is { Definition.Syntax.PromisesSendable: true } promising && !syntax.PromisesSendable)
+            {
+                throw new CompilationException(
+                    $"'{definition.Description}' must be an 'unsafe class' that implements '{BuiltIn.SendableInterface}' too, because threads can share objects of its base class '{promising}'.",
+                    syntax.Position);
+            }
             var inherited = definition.Interfaces.Append<IDeclaredType?>(definition.BaseClass)
                 .FirstOrDefault(type => type?.Definition.Syntax.IsReadonly == true);
             if (inherited is not null)
@@ -80,7 +86,7 @@ internal static class Sendability
             case ArrayType or SliceType:
                 return $"{possessive} elements can change";
             case FunctionType:
-                return $"{subject} could have captured something that can change, unlike '{Prelude.SendableType}<{type}>'";
+                return $"{subject} could have captured something that can change, unlike '{BuiltIn.SendableType}<{type}>'";
             case TypeParameterType:
                 return $"{subject} could stand for any type without 'where {type} : ISendable'";
             default:

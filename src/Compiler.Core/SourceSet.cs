@@ -1,43 +1,62 @@
 namespace Ava.Compiler;
 
-public sealed record SourceText(string Name, string Text);
+/// <param name="Name">The path to show in messages and debug information.</param>
+public sealed record SourceText(string Name, string Text)
+{
+    /// <summary>The library package that the file belongs to, or empty for the program itself.</summary>
+    public string Package { get; init; } = "";
+}
 
 /// <summary>
-/// The files of a program. Positions count through all of them, so that each one belongs to exactly one file.
+/// The files of a program and its libraries. Positions count through all of them, so that each one belongs to exactly one file.
 /// </summary>
 public sealed class SourceSet
 {
     private readonly int[] starts;
-    private readonly int[][] lineStarts;
+    private readonly int[]?[] lineStarts;
 
-    public SourceSet(IReadOnlyList<SourceText> files)
+    /// <param name="library">Null for the packages that come with the compiler.</param>
+    public SourceSet(IReadOnlyList<SourceText> files, Library? library = null)
     {
         Files = files;
-        starts = new int[files.Count];
-        lineStarts = new int[files.Count][];
-        var start = 0;
+        Library = library ?? Library.Installed;
+        AllFiles = [.. files, .. Library.Files];
+        starts = [.. FindStarts(files, 0), .. FindStarts(Library.Files, Library.Start)];
+        lineStarts = new int[AllFiles.Count][];
+    }
+
+    /// <summary>The files of the program itself.</summary>
+    public IReadOnlyList<SourceText> Files { get; }
+
+    public Library Library { get; }
+
+    /// <summary>The files of the program, and then those of the libraries.</summary>
+    public IReadOnlyList<SourceText> AllFiles { get; }
+
+    internal static int[] FindStarts(IReadOnlyList<SourceText> files, int start)
+    {
+        var starts = new int[files.Count];
         foreach (var (index, file) in files.Index())
         {
             starts[index] = start;
-            lineStarts[index] = [0, .. file.Text.Index().Where(item => item.Item == '\n').Select(item => item.Index + 1)];
 
             // The position at the end of a file is its own too.
             start += file.Text.Length + 1;
         }
+        return starts;
     }
-
-    public IReadOnlyList<SourceText> Files { get; }
 
     /// <summary>The position of the file's first character.</summary>
     public int StartOf(int file) => starts[file];
 
-    /// <summary>Finds a position's file, and its line and column, which count from 1.</summary>
+    /// <summary>Finds a position's file among all of them, and its line and column, which count from 1.</summary>
     public (int File, int Line, int Column) Locate(int position)
     {
         var file = FindLast(starts, position);
-        var offset = Math.Clamp(position - starts[file], 0, Files[file].Text.Length);
-        var line = FindLast(lineStarts[file], offset);
-        return (file, line + 1, offset - lineStarts[file][line] + 1);
+        var offset = Math.Clamp(position - starts[file], 0, AllFiles[file].Text.Length);
+        var lines = lineStarts[file] ??= [0, .. AllFiles[file].Text.Index().Where(item => item.Item == '\n').Select(item => item.Index + 1)];
+        var line = FindLast(lines, offset);
+        return (file, line + 1, offset - lines[line] + 1);
     }
 
     /// <summary>The index of the last start that is not after the position.</summary>

@@ -1,0 +1,188 @@
+namespace Ava;
+
+[Language("Task")]
+public unsafe sealed class Task<T> : Work, ISendable
+{
+    Option<T> result;
+
+    Task(TaskGroup group) : base(group) { }
+
+    internal static Task<T> Create() => new Task<T>(Scheduler.CurrentGroup());
+    internal static Task<T> CreateIn(TaskGroup group) => new Task<T>(group);
+
+    internal void Complete(T value)
+    {
+        result = Some(value);
+        Finish();
+    }
+
+    internal T Result() => result switch { Some(var value) => value, None => panic() };
+    internal bool WasCanceled() => isCanceled;
+
+    // Ends as another task does. Called again and again until that has ended.
+    internal void Follow(Task<T> task)
+    {
+        if (!task.isFinished)
+        {
+            WaitFor(task);
+        }
+        else if (task.isCanceled)
+        {
+            Stop();
+        }
+        else
+        {
+            Complete(task.Result());
+        }
+    }
+
+    public Task<Option<T>> Outcome()
+    {
+        var outcome = Task<Option<T>>.Create();
+        outcome.Start(() =>
+        {
+            if (isFinished)
+            {
+                if (isCanceled)
+                {
+                    outcome.Complete(None);
+                }
+                else
+                {
+                    outcome.Complete(result);
+                }
+            }
+            else if (outcome.MustWaitFor(this))
+            {
+                outcome.WaitFor(this);
+            }
+            else
+            {
+                outcome.Stop();
+            }
+        });
+        return outcome;
+    }
+
+    public static Task Delay(int milliseconds)
+    {
+        if (milliseconds < 0)
+        {
+            panic();
+        }
+        if (milliseconds == 0)
+        {
+            return Yield();
+        }
+        var task = Task.Create();
+        var timer = new Timer(task, Runtime.Clock() + (long)milliseconds * 1000000L);
+        task.Start(() =>
+        {
+            if (timer.isDue)
+            {
+                task.Complete(());
+            }
+            else if (task.group.IsCanceled)
+            {
+                Scheduler.instance.RemoveTimer(timer);
+                task.Stop();
+            }
+            else
+            {
+                task.WaitForSignal();
+                Scheduler.instance.AddTimer(timer);
+            }
+        });
+        return task;
+    }
+
+    // Only lets other tasks run.
+    static Task Yield()
+    {
+        var task = Task.Create();
+        task.Schedule(() =>
+        {
+            if (task.group.IsCanceled)
+            {
+                task.Stop();
+            }
+            else
+            {
+                task.Complete(());
+            }
+        }, false);
+        return task;
+    }
+
+    public static Task UntilReadable(int descriptor) => WaitForDescriptor(descriptor, 1);
+    public static Task UntilWritable(int descriptor) => WaitForDescriptor(descriptor, 2);
+
+    static Task WaitForDescriptor(int descriptor, int wanted)
+    {
+        var task = Task.Create();
+        var watch = new Watch(task, descriptor, wanted);
+        var descriptors = Scheduler.instance.descriptors;
+        task.Start(() =>
+        {
+            if (watch.isReady)
+            {
+                task.Complete(());
+            }
+            else if (task.group.IsCanceled)
+            {
+                descriptors.Remove(watch);
+                task.Stop();
+            }
+            else if (watch.isAdded || descriptors.Add(watch))
+            {
+                task.WaitForSignal();
+            }
+            else
+            {
+                task.Complete(());
+            }
+        });
+        return task;
+    }
+
+    public static Task CheckCanceled() => Scheduler.finishedTask;
+
+    public static Task<Option<R>> Timeout<R>(int milliseconds, () -> Task<R> work)
+    {
+        var outer = Scheduler.CurrentGroup();
+        var group = TaskGroup.Create(outer);
+        var outcome = Task<Option<R>>.Create();
+        Runtime.SetTaskGroup(group);
+        var timer = Task.Delay(milliseconds);
+        group.CancelAfter(timer);
+        var task = work();
+        Runtime.SetTaskGroup(outer);
+        outcome.Start(() =>
+        {
+            if (!task.isFinished)
+            {
+                outcome.WaitFor(task);
+                return;
+            }
+            group.Cancel();
+            if (group.TryClose() is Work member)
+            {
+                outcome.WaitFor(member);
+                return;
+            }
+            if (!task.isCanceled)
+            {
+                outcome.Complete(Some(task.Result()));
+            }
+            else if (group.isLate && !outer.IsCanceled)
+            {
+                outcome.Complete(None);
+            }
+            else
+            {
+                outcome.Stop();
+            }
+        });
+        return outcome;
+    }
+}

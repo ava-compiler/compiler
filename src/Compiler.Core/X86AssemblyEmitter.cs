@@ -53,7 +53,7 @@ internal sealed class X86AssemblyEmitter
         var output = new StringBuilder();
         output.AppendLine(".intel_syntax noprefix");
         output.AppendLine(".text");
-        foreach (var (index, file) in sources.Files.Index())
+        foreach (var (index, file) in sources.AllFiles.Index())
             output.AppendLine($".file {index + 1} \"{SourceSet.Escape(file.Name)}\"");
         output.AppendLine();
         output.AppendLine(".globl main");

@@ -175,12 +175,12 @@ internal sealed class TypeResolver
             case "Slice":
                 RequireCount(1);
                 return new SliceType(arguments[0]);
-            case Prelude.SendableType:
+            case BuiltIn.SendableType:
                 RequireCount(1);
                 return arguments[0] is FunctionType function
                     ? new FunctionType(function.Parameters, function.ReturnType, isSendable: true)
-                    : throw new CompilationException($"'{Prelude.SendableType}' is only for function types, not '{arguments[0]}'.", syntax.Position);
-            case Prelude.EquatableInterface or Prelude.SendableInterface:
+                    : throw new CompilationException($"'{BuiltIn.SendableType}' is only for function types, not '{arguments[0]}'.", syntax.Position);
+            case BuiltIn.EquatableInterface or BuiltIn.SendableInterface:
                 throw new CompilationException(
                     $"'{syntax.Name}' can only be used in a 'where' clause. The compiler finds out by itself which types meet it.", syntax.Position);
         }

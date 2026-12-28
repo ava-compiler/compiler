@@ -1,0 +1,47 @@
+namespace Ava;
+
+// The tasks that one thread has made ready. Other threads take some when they have nothing else to do.
+internal unsafe sealed class Queue : Shared, ISendable
+{
+    Work? first;
+    Work? last;
+    internal int turns;
+
+    internal bool IsEmpty => first is null;
+
+    internal void Add(Work work)
+    {
+        Enter();
+        if (last is Work previous)
+        {
+            previous.nextReady = work;
+        }
+        else
+        {
+            first = work;
+        }
+        last = work;
+        ExitInOrder();
+    }
+
+    internal Work? Take()
+    {
+        if (first is null)
+        {
+            return null;
+        }
+        Enter();
+        var work = first;
+        if (work != null)
+        {
+            first = work.nextReady;
+            if (first is null)
+            {
+                last = null;
+            }
+            work.nextReady = null;
+        }
+        Exit();
+        return work;
+    }
+}

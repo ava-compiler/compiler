@@ -76,7 +76,7 @@ public static class Program
             catch (CompilationException exception)
             {
                 var (file, line, column) = sources.Locate(exception.Offset);
-                Console.Error.WriteLine($"{files[file].Name}:{line}:{column}: error: {exception.Message}");
+                Console.Error.WriteLine($"{sources.AllFiles[file].Name}:{line}:{column}: error: {exception.Message}");
                 return 1;
             }
 

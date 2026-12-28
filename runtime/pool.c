@@ -1,4 +1,4 @@
-/* What the scheduler in Prelude.cs needs from the system: threads, time, descriptors, and atomic operations. */
+/* What the scheduler in library/tasks needs from the system: threads, time, descriptors, and atomic operations. */
 #define _GNU_SOURCE
 #include "internal.h"
 
@@ -96,7 +96,7 @@ void ava_wake_sleeper(struct ava_object *object) {
 /* ---- The pool ----
  *
  * A thread needs a place to run tasks. There are as many places as tasks that may run at the same time, and
- * each has a queue of tasks in Prelude.cs. A thread gives its place up while it has nothing to do or is in
+ * each has a queue of tasks in library/tasks. A thread gives its place up while it has nothing to do or is in
  * a blocking call, so that another one can go on with the queue.
  *
  * A thread that returns from a blocking call goes on even if there is no place for it, because it may hold a

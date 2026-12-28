@@ -1,7 +1,7 @@
 namespace Ava.Compiler;
 
-/// <param name="isLibrary">Whether the code comes with the compiler, which allows 'synchronized' classes.</param>
-internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
+/// <param name="package">The library package that the file belongs to, or empty for the program itself.</param>
+internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
 {
     private int position;
 
@@ -9,8 +9,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     private Token Next => tokens[Math.Min(position + 1, tokens.Count - 1)];
     private Token Second => tokens[Math.Min(position + 2, tokens.Count - 1)];
 
-    public static SourceFile Parse(IReadOnlyList<Token> tokens, bool isLibrary = false) =>
-        new Parser(tokens, isLibrary).ParseSourceFile();
+    public static SourceFile Parse(IReadOnlyList<Token> tokens, string package = "") =>
+        new Parser(tokens, package).ParseSourceFile();
 
     private SourceFile ParseSourceFile()
     {
@@ -47,9 +47,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         {
             if (IsNamespace || Current.Kind == TokenKind.Using)
                 throw new CompilationException($"'{Current.Text}' must come before the file's types.", Current.Position);
-            types.Add(ParseTypeDeclaration() with { Namespace = name?.Text ?? "" });
+            types.Add(ParseTypeDeclaration() with { Namespace = name?.Text ?? "", Package = package });
         }
-        return new SourceFile(name?.Text ?? "", name?.Position ?? 0, usings, types, tokens.Any(token => token.Text is TaskRules.TaskClass or "TaskGroup" or "Channel"));
+        return new SourceFile(name?.Text ?? "", name?.Position ?? 0, usings, types, tokens.Any(token => token.Text is "Task" or "TaskGroup" or "Channel" or "async")) { Package = package };
     }
 
     private bool IsNamespace => Current is { Kind: TokenKind.Identifier, Text: "namespace" };
@@ -72,31 +72,33 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
     {
         var attributes = ParseAttributes();
 
-        // Every top-level type is visible throughout the package, which is the whole program for now (D81).
-        if (!Match(TokenKind.Public))
+        // Types are internal by default, which makes them visible throughout their package (D81).
+        var isPublic = Match(TokenKind.Public);
+        if (!isPublic)
             Match(TokenKind.Internal);
+        return ParseTypeDeclaration(attributes) with { IsPublic = isPublic };
+    }
+
+    private TypeDeclarationSyntax ParseTypeDeclaration(IReadOnlyList<AttributeSyntax> attributes)
+    {
         var isAbstract = false;
         var isSealed = false;
         var isReadonly = false;
-        var synchronizedPosition = Current is { Kind: TokenKind.Identifier, Text: "synchronized" } ? tokens[position++].Position : (int?)null;
-        while (Current.Kind is TokenKind.Abstract or TokenKind.Sealed or TokenKind.Readonly)
+        var isUnsafe = false;
+        while (Current.Kind is TokenKind.Abstract or TokenKind.Sealed or TokenKind.Readonly or TokenKind.Unsafe)
         {
             isReadonly |= Current.Kind == TokenKind.Readonly;
             isAbstract |= Current.Kind == TokenKind.Abstract;
             isSealed |= Current.Kind == TokenKind.Sealed;
+            isUnsafe |= Current.Kind == TokenKind.Unsafe;
             position++;
         }
         if ((isAbstract || isSealed) && Current.Kind != TokenKind.Class)
             throw new CompilationException("Only a class can be 'abstract' or 'sealed'.", Current.Position);
         if (isAbstract && isSealed)
             throw new CompilationException("A class cannot be both 'abstract' and 'sealed'.", Current.Position);
-        if (synchronizedPosition is not null && !isLibrary)
-            throw new CompilationException("Only the standard library can declare a 'synchronized' class.", synchronizedPosition.Value);
-        if (synchronizedPosition is not null && (!(isSealed || isAbstract) || isReadonly))
-        {
-            throw new CompilationException(
-                "A 'synchronized' type must be a sealed class, so that no other class can add unprotected fields.", synchronizedPosition.Value);
-        }
+        if (isUnsafe && Current.Kind is not (TokenKind.Class or TokenKind.Struct))
+            throw new CompilationException("Only a class or a struct can be 'unsafe'.", Current.Position);
         if (isReadonly && Current.Kind == TokenKind.Enum)
             throw new CompilationException("An enum cannot be 'readonly'. Its values never change.", Current.Position);
         if (Match(TokenKind.Enum))
@@ -109,8 +111,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             if (isReadonly)
                 throw new CompilationException("A union cannot be 'readonly'. Its values never change.", Current.Position);
             position++;
-            AttributeValues.Check(attributes, "union");
-            return ParseUnion();
+            var unionValues = AttributeValues.Check(attributes, "union");
+            return ParseUnion() with { Language = unionValues.FindText("Language") };
         }
         var kind = Current.Kind switch
         {
@@ -126,10 +128,23 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         var primaryParameters = kind != DeclarationKind.Interface && Match(TokenKind.LeftParen) ? ParseParameters() : null;
         var bases = new List<TypeSyntax>();
         IReadOnlyList<ExpressionSyntax>? baseArguments = null;
+        var promisesSendable = false;
         if (Match(TokenKind.Colon))
         {
             do
             {
+                if (Current is { Kind: TokenKind.Identifier, Text: BuiltIn.SendableInterface } promise)
+                {
+                    if (kind != DeclarationKind.Class || !isUnsafe || isReadonly)
+                    {
+                        throw new CompilationException(isReadonly
+                            ? $"A readonly type is sendable without '{BuiltIn.SendableInterface}'."
+                            : $"Only an 'unsafe class' can implement '{BuiltIn.SendableInterface}', by which its author promises that threads can share its objects.", promise.Position);
+                    }
+                    position++;
+                    promisesSendable = true;
+                    continue;
+                }
                 bases.Add(ParseType(kind == DeclarationKind.Class ? "Expected a base class or an interface." : "Expected an interface."));
                 if (bases.Count == 1 && kind == DeclarationKind.Class && Match(TokenKind.LeftParen))
                     baseArguments = ParseArguments();
@@ -165,10 +180,12 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             isAbstract,
             isSealed,
             isReadonly,
-            synchronizedPosition is not null,
+            isUnsafe,
+            promisesSendable,
             name.Position)
         {
             Pack = values.FindNumber("Pack"),
+            Language = values.FindText("Language"),
         };
     }
 
@@ -214,7 +231,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             throw new CompilationException("A union needs at least one case.", name.Position);
         return new TypeDeclarationSyntax(
             name.Text, DeclarationKind.Union, typeParameters, null, [], null, [], [], [], [], IsAbstract: false, IsSealed: false, IsReadonly: false,
-            IsSynchronized: false, name.Position)
+            IsUnsafe: false, PromisesSendable: false, name.Position)
         {
             Cases = cases,
         };
@@ -267,7 +284,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             throw new CompilationException("An enum needs at least one member.", name.Position);
         return new TypeDeclarationSyntax(
             name.Text, DeclarationKind.Enum, [], null, [], null, [], [], [], [], IsAbstract: false, IsSealed: false, IsReadonly: false,
-            IsSynchronized: false, name.Position)
+            IsUnsafe: false, PromisesSendable: false, name.Position)
         {
             Enum = new EnumSyntax(underlying, members),
         };
@@ -306,11 +323,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             var isSendable = false;
             do
             {
-                if (Current is { Kind: TokenKind.Identifier, Text: Prelude.EquatableInterface or Prelude.SendableInterface } requirement)
+                if (Current is { Kind: TokenKind.Identifier, Text: BuiltIn.EquatableInterface or BuiltIn.SendableInterface } requirement)
                 {
                     position++;
-                    isEquatable |= requirement.Text == Prelude.EquatableInterface;
-                    isSendable |= requirement.Text == Prelude.SendableInterface;
+                    isEquatable |= requirement.Text == BuiltIn.EquatableInterface;
+                    isSendable |= requirement.Text == BuiltIn.SendableInterface;
                     continue;
                 }
                 constraints.Add(ParseType("Expected an interface."));
@@ -418,7 +435,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             }
             var values = AttributeValues.Check(attributes, "function");
             var import = values.FindText("Import");
-            CheckForeign(import is not null, isExtern, isStatic, values.Has("Blocking"), name.Position);
+            CheckForeign(import is not null, isExtern, isStatic, values.Has("Blocking") || values.Has("Direct"), name.Position);
             IReadOnlyList<StatementSyntax> body = [];
             if (modifiers.HasFlag(MethodModifiers.Async) && (isExtern || modifiers.HasFlag(MethodModifiers.Abstract)))
                 throw new CompilationException("This cannot be 'async', because it has no body. It can still return a task.", modifiersPosition);
@@ -433,6 +450,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             {
                 Import = import,
                 IsBlocking = values.Has("Blocking"),
+                IsDirect = values.Has("Direct"),
             });
             return;
         }
@@ -465,12 +483,12 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         });
     }
 
-    private static void CheckForeign(bool isImport, bool isExtern, bool isStatic, bool isBlocking, int position)
+    private static void CheckForeign(bool isImport, bool isExtern, bool isStatic, bool hasOptions, int position)
     {
         var problem = isExtern && !isImport ? "An 'extern' function needs [Import(\"name\")], which names the C function."
             : isImport && !isExtern ? "A function with [Import] must be 'static extern' and have no body."
             : isExtern && !isStatic ? "An 'extern' function must be 'static'."
-            : isBlocking && !isImport ? "[Blocking] is only for functions with [Import]."
+            : hasOptions && !isImport ? "[Blocking] and [Direct] are only for functions with [Import]."
             : null;
         if (problem is not null)
             throw new CompilationException(problem, position);
@@ -523,7 +541,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         while (!Match(TokenKind.RightBrace))
         {
             var start = Current;
-            var accessorAccess = Current.Kind is TokenKind.Private or TokenKind.Protected ? ParseAccess() : access;
+            var accessorAccess = Current.Kind is TokenKind.Private or TokenKind.Protected or TokenKind.Internal ? ParseAccess() : access;
             if (accessorAccess > access || (isInterface && accessorAccess != access))
                 throw new CompilationException("An accessor cannot be more accessible than its property.", start.Position);
             if (Current is not { Kind: TokenKind.Identifier, Text: "get" or "set" })
@@ -594,8 +612,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
 
     private Access ParseAccess()
     {
-        if (Match(TokenKind.Public) || Match(TokenKind.Internal))
+        if (Match(TokenKind.Public))
             return Access.Public;
+        if (Match(TokenKind.Internal))
+            return Access.Internal;
         if (Match(TokenKind.Protected))
             return Access.Protected;
         Match(TokenKind.Private);

@@ -1,0 +1,31 @@
+namespace Ava;
+
+// The runtime knows where these two fields are.
+internal unsafe abstract class Shared : ISendable
+{
+    internal int lockWord;
+    internal int state;
+
+    // Only for a few instructions at a time. It must not be held while calling a program's code.
+    internal void Enter()
+    {
+        var attempt = 0;
+        while (Atomic.Exchange(lockWord, 1) != 0)
+        {
+            Runtime.Spin(attempt);
+            attempt = attempt % 1024 + 1;
+        }
+    }
+
+    // Threads see each other's stores in order, so everything stored before this is visible to the next owner.
+    internal void Exit() => lockWord = 0;
+
+    // Also makes sure that this thread's later loads happen after its earlier stores.
+    internal void ExitInOrder()
+    {
+        Atomic.Exchange(lockWord, 0);
+    }
+
+    internal int ExchangeState(int value) => Atomic.Exchange(state, value);
+    internal bool ChangeState(int expected, int value) => Atomic.CompareExchange(state, expected, value);
+}

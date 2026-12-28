@@ -1,0 +1,8 @@
+namespace Ava;
+
+[Language("Option")]
+public union Option<T>
+{
+    Some(T value),
+    None,
+}

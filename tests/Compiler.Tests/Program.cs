@@ -777,6 +777,7 @@ internal static partial class Program
         .. NamespaceTests.All,
         .. UnionTests.All,
         .. ExtensionTests.All,
+        .. LibraryTests.All,
         .. AsyncTests.All,
         .. ThreadTests.All,
     ];
@@ -1402,7 +1403,7 @@ internal static partial class Program
         Assert.True(stressed == expected, $"Under GC stress: {stressed}; normally: {expected}.");
     }
 
-    private static int BuildNative(string executablePath, params string[] inputs) =>
+    internal static int BuildNative(string executablePath, params string[] inputs) =>
         Run("cc", ["-pthread", .. inputs, CliProgram.RuntimePath, "-o", executablePath]).ExitCode;
 
     internal static (int ExitCode, string Error) Run(

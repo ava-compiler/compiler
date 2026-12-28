@@ -26,6 +26,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Function types and lambdas](#function-types-and-lambdas)
 - [Cleanup with using](#cleanup-with-using)
 - [Unsafe code](#unsafe-code)
+- [Library packages](#library-packages)
 - [Calling C](#calling-c)
 - [Struct layout](#struct-layout)
 - [Sendable and readonly types](#sendable-and-readonly-types)
@@ -264,7 +265,7 @@ Every function belongs to a type. Static functions are called by name within the
 
 Function and method names cannot be overloaded. Constructors can.
 
-Members are private unless marked `public`, `internal`, or `protected`. A program is a single file for now, so `internal` means the same as `public`.
+Members are private unless marked `public`, `internal`, or `protected`. `internal` members can be used by all code of the same package: by the whole program, or by the whole [library package](#library-packages). Types are `internal` unless they are marked `public`.
 
 ## Classes
 
@@ -937,7 +938,7 @@ class Program
 }
 ```
 
-Unsafe code is what is in an `unsafe { ... }` block, or in a function, constructor, or property marked `unsafe`. Lambdas in unsafe code are unsafe code too. Everything in this section needs unsafe code, and so does calling something marked `unsafe`. Fields, parameters, and return types can have pointer types anywhere, but safe code cannot use their values. An `unsafe` method cannot implement an interface or override a method that is not `unsafe`.
+Unsafe code is what is in an `unsafe { ... }` block, in a function, constructor, or property marked `unsafe`, or anywhere in an `unsafe` class or struct. The members of an unsafe class can be used by safe code, unless they are marked `unsafe` themselves. Lambdas in unsafe code are unsafe code too. Everything in this section needs unsafe code, and so does calling something marked `unsafe`. Fields, parameters, and return types can have pointer types anywhere, but safe code cannot use their values. An `unsafe` method cannot implement an interface or override a method that is not `unsafe`.
 
 ### Pointers
 
@@ -992,6 +993,51 @@ unsafe
 ```
 
 `Allocate` returns zeroed memory, aligned to 16 bytes. `Reset` frees all of it for reuse, and `Dispose` returns it to the system. It implements `IDisposable`, so `using` can do that. An arena that is never disposed keeps its memory until the program ends. `Dispose` can be called more than once, and also by safe code.
+### Atomic operations
+
+Unsafe code can change an `int` or `long` field of an object in one step that no other thread can interrupt:
+
+- `Atomic.Exchange(field, value)` stores the value and returns the one before it.
+- `Atomic.CompareExchange(field, expected, value)` stores the value only if the field has the expected one, and returns whether it did.
+
+The field can be written as `count`, `this.count`, or `other.count`. Safe code uses [atomic numbers](#atomic-numbers).
+
+### Unsafe classes that threads share
+
+An `unsafe class` can implement `ISendable`, by which its author promises that threads can use its objects at the same time. The compiler does not check that:
+
+```csharp
+unsafe class Counter : ISendable
+{
+    int count;
+
+    public int Next()
+    {
+        while (true)
+        {
+            var current = count;
+            if (Atomic.CompareExchange(count, current, current + 1))
+            {
+                return current + 1;
+            }
+        }
+    }
+}
+
+class Program
+{
+    static readonly Counter Requests = new Counter();
+
+    static int Main()
+    {
+        Requests.Next();
+        return Requests.Next() * 21;
+    }
+}
+```
+
+Classes that derive from such a class must make the same promise. Tasks that an unsafe class starts can share anything, but callers of its functions are still told if what they pass is not sendable.
+
 ## Calling C
 
 ```csharp
@@ -1084,7 +1130,7 @@ class Program
 - `[Offset(n)]` sets how many bytes from the start of the struct a field is. Either all fields have it or none. The offset must suit the alignment of the field's type, which `[Pack(n)]` can lower.
 - Fields may share bytes, like those of a C union. Such fields can only be used in an `unsafe` block, and a struct with any has no `==`. A variable of such a struct must be assigned as a whole, for example with `new Number()`, before its shared fields.
 
-`[Import]`, `[Blocking]`, `[Pack]`, and `[Offset]` are the only attributes. Programs cannot declare their own.
+`[Import]`, `[Blocking]`, `[Pack]`, `[Offset]`, and two for [library packages](#library-packages), `[Language]` and `[Direct]`, are the only attributes. Programs cannot declare their own.
 
 ## Sendable and readonly types
 
@@ -1522,9 +1568,35 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 
 Running out of stack, for example through endless recursion, also ends the program, but as a segmentation fault without a message.
 
+## Library packages
+
+The library is written in Ava. Its packages are folders in `library`, next to the compiler, and are compiled together with every program that uses them:
+
+| Package | Contents |
+|---|---|
+| `core` | `Option`, `Result`, `IError`, `IDisposable`, and `Ava.Memory` |
+| `tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
+
+Each package has its files in `src`. They need a `namespace`. Programs can use the package's `public` types and members, but not its `internal` ones.
+
+Some syntax needs a type from the library. An attribute tells the compiler which one that is, whatever its name is:
+
+| Attribute | Type | Needed for |
+|---|---|---|
+| `[Language("Option")]` | A union of `Some(T value)` and `None` | `value?` |
+| `[Language("Result")]` | A union of `Ok(T value)` and `Err(E error)` | `value?` and `Main` |
+| `[Language("Error")]` | An interface with `string Message();` | Errors that `Main` returns |
+| `[Language("Disposable")]` | An interface with `void Dispose();` | `using` |
+| `[Language("Task")]` | A sealed class with one type parameter | `async` and `await` |
+| `[Language("Scheduler")]` | A class | Running tasks |
+
+A program can have only one type for each of these, and the compiler checks that it has what is needed. The best examples of what `Task` and `Scheduler` must have are those in `library/tasks`.
+
+C functions whose names start with `ava_` belong to Ava's runtime. Unlike others, they can take and return objects. `[Direct]` calls one without preparing for a garbage collection, so it is only for those that return at once and never call back.
+
 ## Not available yet
 
-- Input and output without calling C, and a standard library
+- Input and output without calling C, and more of a standard library
 - String operations other than `==`, `!=`, and `GetHashCode()`
 - `char`, floating-point numbers, and constants
 - `for`, `foreach`, `do`, and the `switch` statement

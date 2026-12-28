@@ -1,0 +1,7 @@
+namespace Ava;
+
+[Language("Disposable")]
+public interface IDisposable
+{
+    void Dispose();
+}

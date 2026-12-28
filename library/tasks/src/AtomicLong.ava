@@ -1,0 +1,30 @@
+namespace Ava.Threading;
+
+public unsafe sealed class AtomicLong : ISendable
+{
+    long value;
+
+    public AtomicLong(long value) => this.value = value;
+
+    public long Load() => value;
+    public void Store(long value)
+    {
+        Atomic.Exchange(this.value, value);
+    }
+
+    // Returns the new value.
+    public long Add(long amount)
+    {
+        while (true)
+        {
+            var current = value;
+            var sum = current + amount;
+            if (Atomic.CompareExchange(value, current, sum))
+            {
+                return sum;
+            }
+        }
+    }
+
+    public bool CompareExchange(long expected, long value) => Atomic.CompareExchange(this.value, expected, value);
+}

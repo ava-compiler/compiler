@@ -117,6 +117,9 @@ internal sealed record HirNewObject(
 internal sealed record HirObjectField(HirExpression Target, Field Field) : HirExpression(Field.Type);
 
 /// <summary>Reads or designates a field within a struct or tuple value.</summary>
+/// <summary>How far a field is from the start of its object, for functions of the runtime.</summary>
+internal sealed record HirFieldOffset(AvaType Container, Field Field) : HirExpression(AvaType.Int);
+
 internal sealed record HirFieldAccess(HirExpression Target, Field Field) : HirExpression(Field.Type);
 
 /// <summary>Reads or designates an element of an array or slice. The index is an int or a long.</summary>

@@ -1,0 +1,55 @@
+namespace Ava;
+
+// The parts of the C runtime that tasks and locks are built on.
+internal unsafe sealed class Runtime
+{
+    Runtime() { }
+
+    [Import("ava_clock"), Direct]
+    internal static extern long Clock();
+
+    [Import("ava_spin"), Direct]
+    internal static extern void Spin(int attempt);
+
+    [Import("ava_thread_id"), Direct]
+    internal static extern long ThreadId();
+
+    [Import("ava_wake_sleeper"), Direct]
+    internal static extern void WakeSleeper(Shared waiter);
+
+    [Import("ava_task_group"), Direct]
+    internal static extern TaskGroup? FindTaskGroup();
+
+    [Import("ava_set_task_group"), Direct]
+    internal static extern void SetTaskGroup(TaskGroup? group);
+
+    [Import("ava_pool_initialize"), Direct]
+    internal static extern int Initialize();
+
+    [Import("ava_pool_index"), Direct]
+    internal static extern int ThreadIndex();
+
+    [Import("ava_pool_has_place"), Direct]
+    internal static extern bool HasPlace();
+
+    [Import("ava_pool_wake_main"), Direct]
+    internal static extern void WakeMain();
+
+    [Import("ava_pool_unblock"), Direct]
+    internal static extern void EndBlocking();
+
+    [Import("ava_pool_watch"), Direct]
+    internal static extern bool Watch(int descriptor, int wanted);
+
+    [Import("ava_pool_next_event"), Direct]
+    internal static extern long NextEvent(bool isFirst);
+
+    [Import("ava_panic_closed_group"), Direct]
+    internal static extern void PanicClosedGroup();
+
+    [Import("ava_panic_spin_async"), Direct]
+    internal static extern void PanicSpinAsync();
+
+    [Import("ava_panic_lock_held"), Direct]
+    internal static extern void PanicLockHeld();
+}

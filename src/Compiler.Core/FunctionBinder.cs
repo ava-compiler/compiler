@@ -84,7 +84,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private bool isConstructor;
 
     // Whether the code being bound is in an 'unsafe' block.
-    private bool isUnsafe;
+    private bool isUnsafe = owner.Definition.Syntax.IsUnsafe;
     private int nextVariableId;
 
     // Whether the code being bound is in an async function or lambda, and in a 'fixed' block.
@@ -127,7 +127,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private void RequireUnsafe(string user, int position)
     {
         if (!isUnsafe)
-            throw new CompilationException($"{user} can only be used in unsafe code, which is an 'unsafe' block or function.", position);
+            throw new CompilationException($"{user} can only be used in unsafe code, which is an 'unsafe' block, function, class, or struct.", position);
     }
 
     private void RequireSafeType(AvaType type, int position)
@@ -212,6 +212,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
         // As in C#, a derived class may use protected members only of its own kind of objects.
         Access.Protected => Derives(owner.Type, declaring!) && (receiver is null || Derives(receiver, owner.Definition)),
+        Access.Internal => declaring!.Syntax.Package == owner.Definition.Syntax.Package,
         _ => true,
     };
 
@@ -234,7 +235,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         isAsync = function.IsAsync;
         returnType = isAsync ? TaskRules.ResultOf(function.ReturnType) : function.ReturnType;
-        isUnsafe = function.IsUnsafe;
+        isUnsafe = function.IsUnsafe || owner.Definition.Syntax.IsUnsafe;
         var flow = new FlowState();
         if (!function.Syntax.IsStatic)
         {
@@ -250,7 +251,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         return isAsync ? CreateAsync(result, function.ReturnType, parameters) : result;
     }
 
-    private bool IsLibrary => Prelude.Declares(owner.Definition);
+    /// <summary>
+    /// The author of an unsafe class answers for the tasks that it starts, but callers are told what it might share.
+    /// </summary>
+    private bool AnswersForTasks => owner.Definition.Syntax.IsUnsafe;
 
     /// <summary>
     /// Splits an async function in two. The function itself creates the task, starts its body, and returns the
@@ -272,8 +276,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             ReturnType = taskType,
             Body =
             [
-                new HirLocalDeclaration(task, symbols.CallLibrary(taskType, "$Create"), position),
-                new HirExpressionStatement(symbols.CallLibrary(taskType, "$Start", new HirVariable(task), body), position),
+                new HirLocalDeclaration(task, symbols.CallLibrary(taskType, "Create"), position),
+                new HirExpressionStatement(symbols.CallLibrary(taskType, "Start", new HirVariable(task), body), position),
                 new HirReturn(new HirVariable(task), position),
             ],
         };
@@ -301,17 +305,17 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// </summary>
     private void RequireSendableCall(HirExpression call, int position)
     {
-        if (!TaskRules.IsTask(call.Type) || IsLibrary)
+        if (!TaskRules.IsTask(call.Type) || AnswersForTasks)
             return;
         IReadOnlyList<HirExpression> arguments;
         IReadOnlyList<AvaType> parameterTypes;
         switch (call)
         {
             case HirCall { Method.Symbol: FunctionSymbol function } direct
-                when function.IsAsync || (Prelude.Declares(function.Owner) && TaskRules.IsTask(function.ReturnType)):
+                when function.IsAsync || (function.Owner.Syntax.IsUnsafe && TaskRules.IsTask(function.ReturnType)):
                 (arguments, parameterTypes) = (direct.Arguments, direct.ParameterTypes);
                 break;
-            case HirDispatchedCall dispatched when dispatched.Method == Prelude.Invoke || TaskRules.IsTask(dispatched.Method.ReturnType):
+            case HirDispatchedCall dispatched when dispatched.Method == BuiltIn.Invoke || TaskRules.IsTask(dispatched.Method.ReturnType):
                 (arguments, parameterTypes) = (dispatched.Arguments, dispatched.ParameterTypes);
                 break;
             default:
@@ -430,7 +434,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (constructor.Syntax is { CallsBase: false, ChainedArguments: { } chainedArguments })
         {
             scopes.Add(parameterScope);
-            isUnsafe = constructor.IsUnsafe;
+            isUnsafe = constructor.IsUnsafe || owner.Definition.Syntax.IsUnsafe;
             ChainedConstructor = BindChainedCall(owner.Type, constructor, chainedArguments, flow, body);
         }
         else
@@ -439,7 +443,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             scopes.Add(constructor.Syntax is null ? parameterScope : new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
             BindInitializers(constructor.Position, flow, body);
             scopes[0] = parameterScope;
-            isUnsafe = constructor.IsUnsafe;
+            isUnsafe = constructor.IsUnsafe || owner.Definition.Syntax.IsUnsafe;
             if (flow.CanContinue)
                 BindBaseCall(constructor, flow, body);
         }
@@ -701,7 +705,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             case ExpressionStatement expressionStatement:
             {
                 var expression = BindExpression(expressionStatement.Expression, flow);
-                if (TaskRules.IsTask(expression.Type) && !IsLibrary)
+                if (TaskRules.IsTask(expression.Type) && !AnswersForTasks)
                 {
                     throw new CompilationException(
                         "Nothing uses this task. Write 'await' before the call, or '_ =' if only its group should wait for it.", expressionStatement.Position);
@@ -842,7 +846,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             var name = new NameExpression(declaration.Name, declaration.Initializer!.Position);
             var resource = BindExpression(name, flow);
             RequireNonNull(resource, name);
-            var disposable = symbols.Types.Names.FindInLibrary(Prelude.DisposableInterface).Instantiate([]);
+            var disposable = symbols.Types.Names.FindMarked(LanguageTypes.Disposable, syntax.Position).Instantiate([]);
             if (!resource.Type.FindInterfaces().Contains(disposable))
                 throw new CompilationException($"'using' needs a type that implements '{disposable}', which '{resource.Type}' does not.", name.Position);
             resourceVariables.Add(Resolve(declaration.Name)!.Id);
@@ -1255,10 +1259,6 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             }
             case CallExpression call:
             {
-                if (call.Name == "ava_task_group" && Prelude.Declares(owner.Definition))
-                    return new HirRuntimeCall(call.Name, [], new NullableType(symbols.Types.Names.FindInLibrary("TaskGroup").Instantiate([])));
-                if (Prelude.RuntimeFunctions.TryGetValue(call.Name, out var runtimeResult) && Prelude.Declares(owner.Definition))
-                    return new HirRuntimeCall(call.Name, call.Arguments.Select(argument => BindValue(argument, flow)).ToArray(), runtimeResult);
                 if (Resolve(call.Name) is not null || (call.TypeArguments.Count == 0 && HasField(call.Name)))
                 {
                     var name = new NameExpression(call.Name, call.Position);
@@ -1646,7 +1646,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             argumentSyntax.Select(argument => BindArgument(argument, flow)).ToArray(), function.Parameters, argumentSyntax);
         var plain = function.Plain;
         return new HirDispatchedCall(
-            plain, Prelude.Invoke, [ConvertTo(target, plain, position), .. arguments], [plain, .. function.Parameters], function.ReturnType);
+            plain, BuiltIn.Invoke, [ConvertTo(target, plain, position), .. arguments], [plain, .. function.Parameters], function.ReturnType);
     }
 
     /// <summary>Binds the body of a lambda for certain parameter types.</summary>
@@ -1716,7 +1716,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 returns!.Add(new HirUnit());
             var result = FindCommonType(returns!) ?? throw new CompilationException(
                 "Cannot tell what this lambda returns. Give the call its type arguments.", syntax.Position);
-            return (null, syntax.IsAsync && result != AvaType.Never ? symbols.Types.Names.FindInLibrary(TaskRules.TaskClass).Instantiate([result]) : result);
+            return (null, syntax.IsAsync && result != AvaType.Never ? symbols.Types.Names.FindMarked(LanguageTypes.Task, syntax.Position).Instantiate([result]) : result);
         }
         if (canFinish && wantedReturn != AvaType.Unit)
             throw new CompilationException($"This lambda must return '{wantedReturn}' on every path.", syntax.Position);
@@ -1932,6 +1932,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             return BindCall(function, functionOwner, null, call.TypeArguments, call.Arguments, call.Position, flow);
         }
 
+        if (call.Target is NameExpression { Name: BuiltIn.Atomic } && !IsValue(BuiltIn.Atomic))
+            return BindAtomic(call, flow);
         if (call.Target is BaseExpression)
             return BindBaseMethodCall(call, flow);
         var target = BindExpression(call.Target, flow);
@@ -1972,6 +1974,33 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 $"Function '{call.Name}' is static; call it as '{target.Type}.{call.Name}'.", call.Position);
         }
         return BindCall(method, methodOwner, target, call.TypeArguments, call.Arguments, call.Position, flow);
+    }
+
+    /// <summary>Binds an operation on a field that no other thread can interrupt (D198).</summary>
+    private HirRuntimeCall BindAtomic(MethodCallExpression call, FlowState flow)
+    {
+        RequireUnsafe($"'{BuiltIn.Atomic}'", call.Position);
+        var (count, usage) = call.Name switch
+        {
+            "Exchange" => (2, "Exchange(field, value)"),
+            "CompareExchange" => (3, "CompareExchange(field, expected, value)"),
+            _ => throw new CompilationException($"'{BuiltIn.Atomic}' has only the functions 'Exchange' and 'CompareExchange', not '{call.Name}'.", call.Position),
+        };
+        if (call.Arguments.Count != count || call.TypeArguments.Count != 0)
+            throw new CompilationException($"This must be '{BuiltIn.Atomic}.{usage}'.", call.Position);
+        if (BindExpression(call.Arguments[0], flow) is not HirObjectField { Field.Declaration.IsReadonly: false } access ||
+            access.Type != AvaType.Int && access.Type != AvaType.Long)
+        {
+            throw new CompilationException(
+                $"The first argument of '{BuiltIn.Atomic}.{call.Name}' must be a field of an object that has type 'int' or 'long' and is not readonly.", call.Arguments[0].Position);
+        }
+        var syntax = call.Arguments.Skip(1).ToArray();
+        var values = ConvertArguments(
+            syntax.Select(value => BindValue(value, flow)).ToArray(), Enumerable.Repeat(access.Type, count - 1).ToArray(), syntax);
+        return new HirRuntimeCall(
+            (count == 2 ? "ava_atomic_exchange" : "ava_atomic_compare_exchange") + (access.Type == AvaType.Long ? "_long" : ""),
+            [access.Target, new HirFieldOffset(access.Target.Type, access.Field), .. values],
+            count == 2 ? access.Type : AvaType.Bool);
     }
 
     /// <summary>Calls the version of a method that the base class has, whatever overrides it.</summary>
@@ -2138,7 +2167,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         var usable = symbols.FindExtensions(name)
             .Where(function => CanAccess(function.Owner, function.Syntax.Access, null))
-            .Select(function => (Function: function, Distance: symbols.Types.Names.FindDistance(function.Owner.Syntax.Namespace, position), Extended: FindExtendedType(function, type)))
+            .Select(function => (Function: function, Distance: symbols.Types.Names.FindDistance(function.Owner, position), Extended: FindExtendedType(function, type)))
             .Where(candidate => candidate.Distance is not null && candidate.Extended is not null)
             .ToArray();
         if (usable.Any(candidate => candidate.Function.ParameterTypes.Count == count))
@@ -2283,6 +2312,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             arguments = [self, .. arguments];
             parameterTypes = [self.Type, .. parameterTypes];
         }
+        if (function.Syntax.IsDirect)
+            return new HirRuntimeCall(function.Syntax.Import!, arguments, type);
         return CreateCall(method, functionOwner, arguments, parameterTypes, type, isBaseCall);
     }
 
@@ -2482,12 +2513,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var substitution = ((IDeclaredType)type).Substitution();
         var accessible = members.Constructors
             .Where(constructor => members == owner || constructor.Access == Access.Public ||
+                (constructor.Access == Access.Internal && CanAccess(constructor.Owner, constructor.Access, null)) ||
                 (isChained && constructor.Access == Access.Protected))
             .Select(constructor => (Symbol: constructor, ParameterTypes: substitution.Apply(constructor.ParameterTypes)))
             .ToArray();
         if (accessible.Length == 0)
         {
-            var access = members.Constructors.Any(constructor => constructor.Access == Access.Protected) ? "protected or private" : "private";
+            var access = members.Constructors.Any(constructor => constructor.Access == Access.Protected) ? "protected or private"
+                : members.Constructors.Any(constructor => constructor.Access == Access.Internal) ? "internal or private" : "private";
             throw new CompilationException($"Every constructor of '{type}' is {access}.", position);
         }
         if (accessible.Length == 1 && accessible[0].ParameterTypes.Length == arguments.Count)

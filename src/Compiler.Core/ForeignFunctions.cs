@@ -10,6 +10,10 @@ internal static class ForeignFunctions
     /// <summary>What an address in unmanaged memory is to Ava code.</summary>
     public static readonly AvaType AddressType = AvaType.ULong;
 
+    /// <summary>Whether this is a function of the runtime. Those know how to deal with objects and with blocked threads.</summary>
+    public static bool IsRuntime(FunctionSymbol function) =>
+        function.Syntax.Import?.StartsWith(BuiltIn.RuntimePrefix, StringComparison.Ordinal) == true;
+
     /// <summary>The type of the functions that C can be given for a parameter, or null if it takes something else.</summary>
     public static FunctionType? CallbackType(AvaType parameterType) =>
         (parameterType is NullableType nullable ? nullable.Element : parameterType) as FunctionType;
@@ -17,11 +21,16 @@ internal static class ForeignFunctions
     /// <summary>Requires a signature that C code can have too.</summary>
     public static void Check(FunctionSymbol function)
     {
-        // The library passes objects to the runtime, which knows how to deal with them.
-        if (Prelude.Declares(function.Owner))
-            return;
         if (function.AllParameters.Count != 0)
             throw new CompilationException("An 'extern' function and the type that contains it cannot be generic.", function.Position);
+        if (function.Syntax.IsDirect &&
+            (!IsRuntime(function) || function.Syntax.IsBlocking || function.ParameterTypes.Any(type => IsString(type) || CallbackType(type) is not null)))
+        {
+            throw new CompilationException(
+                $"[Direct] is only for functions of the runtime, whose names start with '{BuiltIn.RuntimePrefix}', that take no functions or strings and do not block.", function.Position);
+        }
+        if (IsRuntime(function))
+            return;
         foreach (var (type, syntax) in function.ParameterTypes.Zip(function.Syntax.Parameters))
         {
             if (IsString(type))

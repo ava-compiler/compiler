@@ -1,0 +1,15 @@
+namespace Ava.Memory;
+
+public sealed class Memory
+{
+    Memory() { }
+
+    [Import("ava_memory_allocate"), Direct]
+    static extern void* AllocateBytes(long size);
+
+    [Import("ava_memory_free"), Direct]
+    static extern void FreeBytes(void* memory);
+
+    public static unsafe void* Allocate(long size) => AllocateBytes(size);
+    public static unsafe void Free(void* memory) => FreeBytes(memory);
+}

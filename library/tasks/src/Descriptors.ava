@@ -1,0 +1,162 @@
+namespace Ava;
+
+// What tasks wait for at each file descriptor. In numbers that say what for, 1 is reading, 2 is writing, and 3 both.
+internal unsafe sealed class Descriptors : Shared, ISendable
+{
+    Watch?[] watches = new Watch?[16];
+    int count;
+
+    // Returns false if there is no need to wait.
+    internal bool Add(Watch watch)
+    {
+        Enter();
+        var descriptor = watch.descriptor;
+        if (!Runtime.Watch(descriptor, Combine(FindWanted(descriptor), watch.wanted)))
+        {
+            Exit();
+            return false;
+        }
+        if (descriptor >= watches.Length)
+        {
+            var larger = new Watch?[descriptor + watches.Length];
+            var index = 0;
+            while (index < watches.Length)
+            {
+                larger[index] = watches[index];
+                index = index + 1;
+            }
+            watches = larger;
+        }
+        watch.isAdded = true;
+        watch.next = watches[descriptor];
+        watches[descriptor] = watch;
+        count = count + 1;
+        if (count == 1)
+        {
+            Scheduler.SetWatching(true);
+        }
+        Exit();
+        return true;
+    }
+
+    internal void Remove(Watch watch)
+    {
+        Enter();
+        if (watch.isAdded && !watch.isReady)
+        {
+            var rest = watches[watch.descriptor];
+            watches[watch.descriptor] = null;
+            while (rest is Watch next)
+            {
+                rest = next.next;
+                if (next != watch)
+                {
+                    next.next = watches[watch.descriptor];
+                    watches[watch.descriptor] = next;
+                }
+            }
+            CountRemoved();
+        }
+        Exit();
+    }
+
+    internal void HandleEvents()
+    {
+        if (count != 0)
+        {
+            var event = Runtime.NextEvent(true);
+            while (event >= 0L)
+            {
+                Handle((int)(event / 4L), (int)(event % 4L));
+                event = Runtime.NextEvent(false);
+            }
+        }
+    }
+
+    void Handle(int descriptor, int ready)
+    {
+        Enter();
+        if (descriptor < watches.Length)
+        {
+            WakeReady(descriptor, ready);
+            var wanted = FindWanted(descriptor);
+            if (wanted != 0 && !Runtime.Watch(descriptor, wanted))
+            {
+                WakeReady(descriptor, 3);
+            }
+        }
+        Exit();
+    }
+
+    void WakeReady(int descriptor, int ready)
+    {
+        var rest = watches[descriptor];
+        watches[descriptor] = null;
+        while (rest is Watch next)
+        {
+            rest = next.next;
+            if (ready == 3 || next.wanted == ready)
+            {
+                next.isReady = true;
+                CountRemoved();
+                next.work.Signal(false);
+            }
+            else
+            {
+                next.next = watches[descriptor];
+                watches[descriptor] = next;
+            }
+        }
+    }
+
+    void CountRemoved()
+    {
+        count = count - 1;
+        if (count == 0)
+        {
+            Scheduler.SetWatching(false);
+        }
+    }
+
+    int FindWanted(int descriptor)
+    {
+        var wanted = 0;
+        if (descriptor >= 0 && descriptor < watches.Length)
+        {
+            var next = watches[descriptor];
+            while (next is Watch watch)
+            {
+                wanted = Combine(wanted, watch.wanted);
+                next = watch.next;
+            }
+        }
+        return wanted;
+    }
+
+    static int Combine(int left, int right)
+    {
+        if (left == 0 || left == right)
+        {
+            return right;
+        }
+        return 3;
+    }
+}
+
+// Something that waits until a file descriptor can be read or written.
+internal unsafe sealed class Watch : ISendable
+{
+    internal readonly Work work;
+    internal readonly int descriptor;
+    internal readonly int wanted;
+    internal Watch? next;
+    internal bool isAdded;
+    internal bool isReady;
+
+    public Watch(Work work, int descriptor, int wanted)
+    {
+        this.work = work;
+        this.descriptor = descriptor;
+        this.wanted = wanted;
+    }
+}

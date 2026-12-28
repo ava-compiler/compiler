@@ -1,0 +1,18 @@
+namespace Ava;
+
+internal unsafe sealed class Sleep : ISendable
+{
+    Sleep() { }
+
+    // Returns once the state is not 0, or earlier for no reason.
+    [Import("ava_sleep_until_changed")]
+    static extern void Wait(Shared waiter, int offset);
+
+    internal static void While0(Shared waiter)
+    {
+        unsafe
+        {
+            Wait(waiter, 20);
+        }
+    }
+}

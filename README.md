@@ -72,7 +72,7 @@ benchmarks/run.sh
 ## Current slice
 
 - Programs of several files, with namespaces and `using`.
-- Any number of top-level classes and structs, in any order. Members are private unless marked `public` or `internal`.
+- Any number of top-level classes and structs, in any order. Members are private unless marked `public` or `internal`. The library in `library/` is written in Ava as ordinary packages.
 - Classes and structs with fields, field initializers, instance methods, and static functions, called across types as `Type.F()`. A struct's methods receive a copy of it and cannot change it.
 - Constructors: overloads, primary constructors, and `: this(...)` chaining, on classes and structs.
 - `readonly` fields, assignable only during construction.

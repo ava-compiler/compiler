@@ -165,11 +165,13 @@ internal static class SendabilityTests
         Rejects("static function captures", "class A { static readonly Sendable<() -> int> F = Make(new int[1]); static Sendable<() -> int> Make(int[] a) => () => a[0]; }", "", "it captures 'a'"),
 
         // Synchronized classes.
-        ("synchronized class of the library", SynchronizedClass),
-        Rejects("synchronized class of a program", "synchronized sealed class C { int x; }", "", "Only the standard library can declare a 'synchronized' class."),
-        ("synchronized class must be sealed", () => RejectsLibrary("synchronized class C { }", "must be a sealed class")),
-        ("synchronized struct", () => RejectsLibrary("synchronized struct S { }", "must be a sealed class")),
-        ("synchronized readonly class", () => RejectsLibrary("synchronized readonly sealed class C { }", "must be a sealed class")),
+        Accepts("unsafe class that promises it", "unsafe sealed class Counter : ISendable { int count; int[] items = new int[1]; public int Add() => Atomic.Exchange(count, 41); public int Count => count + items.Length; } readonly class Holder(Counter c) { public readonly Counter C = c; }", "static readonly Counter Total = new Counter(); static int Main() { var c = new Counter(); Sendable<() -> void> f = () => { Total.Add(); }; f(); Share(new Holder(c)); return Total.Count; }"),
+        Accepts("promise of a derived class", "interface I { int F(); } unsafe abstract class A : ISendable { protected int x = 42; } unsafe class B : A, I, ISendable { public int F() => x; }", "static int Main() { A a = new B(); Share(a); return new B().F(); }"),
+        Rejects("promise of a safe class", "class C : ISendable { }", "", "Only an 'unsafe class' can implement 'ISendable'"),
+        Rejects("promise of a struct", "unsafe struct S : ISendable { }", "", "Only an 'unsafe class' can implement 'ISendable'"),
+        Rejects("promise of a readonly class", "unsafe readonly class C : ISendable { }", "", "A readonly type is sendable without 'ISendable'"),
+        Rejects("derived class without the promise", "unsafe class A : ISendable { } class B : A { int x; }", "", "'B' must be an 'unsafe class' that implements 'ISendable' too"),
+        Rejects("unsafe class without the promise", "unsafe class A { int x; }", "static void F() { Share(new A()); }", "field 'x' can change"),
     ];
 
     private static (string, Action) Accepts(string name, string types, string members) =>
@@ -177,21 +179,4 @@ internal static class SendabilityTests
 
     private static (string, Action) Rejects(string name, string types, string members, string message) =>
         ($"not sendable: {name}", () => AssertProgramError(types, Share + Main + members, message));
-
-    /// <summary>The library has no such class yet, so this compiles one as if it were part of it.</summary>
-    private static void SynchronizedClass() => Binder.Bind([Parser.Parse(Lexer.Tokenize($$"""
-        synchronized sealed class Counter { int count; int[] items = new int[1]; public void Add() { count = count + 1; } }
-        readonly class Holder(Counter c) { public readonly Counter C = c; }
-        class Program {
-            static readonly Counter Total = new Counter();
-            {{Share}}
-            static int Main() { var c = new Counter(); Sendable<() -> void> f = () => { c.Add(); Total.Add(); }; Share(new Holder(c)); return 0; }
-        }
-        """), isLibrary: true)]);
-
-    private static void RejectsLibrary(string types, string message)
-    {
-        var exception = Assert.Throws<CompilationException>(() => Parser.Parse(Lexer.Tokenize(types), isLibrary: true));
-        Assert.Contains(message, exception.Message);
-    }
 }

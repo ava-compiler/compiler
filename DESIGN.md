@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.40 — high-level design, project identity, and cross-cutting semantics settled (210 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.41 — high-level design, project identity, and cross-cutting semantics settled (218 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -160,7 +160,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D134 | Readonly interfaces | A **`readonly interface`** can be implemented only by readonly types, and its values are sendable. `IError` is not one. | 2026-12-27 |
 | D135 | Generic readonly types | A field of type `T` in a readonly type needs **`where T : sendable`**. | 2026-12-27 |
 | D136 | Readonly constructors | The constructor of a readonly class uses `this` **only for its own fields and automatic properties**. | 2026-12-27 |
-| D137 | Trusted synchronized types | **`synchronized sealed class`**, which only the built-in library can declare. Readonly types may contain them. | 2026-12-27 |
+| D137 | Trusted synchronized types | **`synchronized sealed class`**, which only the built-in library can declare. Readonly types may contain them. Replaced by D198. | 2026-12-27 |
 | D138 | C functions | **`[Import("name")] static extern`** declares one, and calling it needs unsafe code. Libraries are named on the command line: `ava build X.ava helper.o -L dir -l m`. Unused imports need no library. | 2026-12-27 |
 | D139 | Strings to C | `string` parameters are passed as a **zero-terminated copy** that is freed after the call. A string that contains a zero character panics. C cannot return strings. | 2026-12-27 |
 | D140 | Callbacks from C | An `extern` parameter can have a function type, and the argument is the **name of a static function** that is not generic. This is an exception to D124. | 2026-12-27 |
@@ -202,7 +202,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D176 | Nursery size | The default grows with the number of threads, **8 MiB for each, up to 64 MiB**. `AVA_GC_NURSERY` (D101) sets a fixed size. | 2026-12-27 |
 | D177 | `Lock<T>` | **`Lock<T>` replaces `Mutex<T>`** (D154), for ordinary and async code: `With`, and `await WithAsync`, whose function may use `await`. The kind is chosen at creation: **`LockKind.Standard`** (the default), **`Spin`** (very short work, without `await`), or **`Fair`** (first come, first served). There is no reader/writer lock for now. | 2026-12-27 |
 | D178 | No `sendable` and `equatable` keywords | The two words **leave the language**, amending D70 and D133. The compiler **still checks** both, so safe code stays free of data races (D68). See D180 for what replaces them. | 2026-12-27 |
-| D179 | Types in the standard library | `Option`, `Result`, and similar types **move from the compiler into the core standard library** (D65), and programs can **replace the library's types with their own**. The rules of type checking stay the same for all code. `Option` and `Result` are ordinary unions in the library since step 11; replacing library types is not built yet. | 2026-12-27 |
+| D179 | Types in the standard library | `Option`, `Result`, and similar types **move from the compiler into the core standard library** (D65), and programs can **replace the library's types with their own**. The rules of type checking stay the same for all code. `Option` and `Result` are ordinary unions in the library since step 11; replacing them needs project files, which are not built yet. | 2026-12-27 |
 | D180 | Spelling of the capabilities | **`where T : IEquatable`** and **`where T : ISendable`**, library interfaces that the compiler fills in, and **`Sendable<() -> T>`** for functions (D178). | 2026-12-27 |
 | D181 | Waiting for descriptors | **`Task.UntilReadable(descriptor)`** and **`Task.UntilWritable(descriptor)`**, which safe code can call. | 2026-12-27 |
 | D182 | Broken descriptors | Waiting for a descriptor that is invalid or has failed **just ends**. The next call that uses it reports the error. | 2026-12-27 |
@@ -213,15 +213,15 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D187 | How long `WithAsync` lasts | It keeps the lock until **every task that its function started has ended**. | 2026-12-28 |
 | D188 | Taking a lock twice | Using a lock again inside its own `With` or `WithAsync` **panics**, also from a task started inside. | 2026-12-28 |
 | D189 | Library namespaces | The root is **`Ava`**. `Ava` itself needs no `using`: `Option`, `Result`, `IError`, `IDisposable`, `IEquatable`, `ISendable`, `Sendable`, `Task`, and `TaskGroup`. Others do: `Ava.Threading` (locks, channels, atomics), `Ava.Memory`, `Ava.IO`, `Ava.Net`, and `Ava.Testing`. A program's own type **wins over** one that is imported automatically. `Ava.IO`, `Ava.Net`, and `Ava.Testing` are not built yet, and the three requirements are not in a namespace yet. | 2026-12-28 |
-| D190 | Library packages | The library consists of **ordinary packages that come installed with the toolchain and can be pinned, updated, or replaced**, amending D65, which tied their version to the toolchain. The compiler finds the types that syntax needs through **markers** in the package. Built in stay primitive types, arrays, slices, pointers, function types, the text of strings, the garbage collector, startup, the capability rules (D178), and the lowering of `async`. Not built yet. | 2026-12-28 |
+| D190 | Library packages | The library consists of **ordinary packages that come installed with the toolchain and can be pinned, updated, or replaced**, amending D65, which tied their version to the toolchain. The compiler finds the types that syntax needs through **markers** in the package. Built in stay primitive types, arrays, slices, pointers, function types, the text of strings, the garbage collector, startup, the capability rules (D178), and the lowering of `async`. The library consists of the packages `core` and `tasks` since step 11; pinning, updating, and replacing them is not built yet. | 2026-12-28 |
 | D191 | Namespaces | **`namespace Game.Physics;`** once at the top of a file, for the whole file (D20). Folders do not matter to the compiler. `using Short = Long.Name;` gives a short name. There is no form with braces. | 2026-12-28 |
 | D192 | Unions | **`union Option<T> { Some(T value), None }`** declares a type whose values are each one of the cases. `switch` checks that all are covered. A case can be written without the type's name if only one visible union has a case with that name. `Option` and `Result` become ordinary unions (D179). | 2026-12-28 |
 | D193 | Extension methods | Added now, amending D27. A static method whose first parameter has **`this`** before it, as in `static int CountWords(this string text)`, can be called as `text.CountWords()`. The form with `extension` blocks from newer versions of C# is not used. See D194 for properties. | 2026-12-28 |
 | D194 | Extension properties | They look like an extension method that has **the property's name, with `get` and `set` in place of its body**: `static bool IsBlank(this string text) { get => ...; }`, used as `text.IsBlank`. | 2026-12-28 |
 | D195 | Indexers | Amending D38, types can declare **`public T this[int index] { get => ...; set => ...; }`**. As an extension it is **`static T this<T>[this List<T> list, int index] => ...`**. In extension properties and indexers, every type parameter must appear in the extended type. | 2026-12-28 |
 | D196 | Extension rules | Any class can contain extensions, which are visible through a `using` for its namespace. **A type's own member wins**, and two that fit equally well are an error. They cannot use private members. `set` is only for classes and interfaces. | 2026-12-28 |
-| D197 | Markers | **`[Language("Option")]`** tells the compiler which type to use for syntax that needs one (D190): `Option`, `Result`, `Error`, `Disposable`, `Task`, and `Scheduler`. Any package can use it, and a program has exactly one type for each marker that it needs. Not built yet. | 2026-12-28 |
-| D198 | Shared types in programs | An **`unsafe` class can implement `ISendable`**, by which its author promises that threads can share its objects. This replaces `synchronized` (D137). Atomic operations on fields become available to `unsafe` code. Not built yet. | 2026-12-28 |
+| D197 | Markers | **`[Language("Option")]`** tells the compiler which type to use for syntax that needs one (D190): `Option`, `Result`, `Error`, `Disposable`, `Task`, and `Scheduler`. Any package can use it, and a program has exactly one type for each marker that it needs. | 2026-12-28 |
+| D198 | Shared types in programs | An **`unsafe` class can implement `ISendable`**, by which its author promises that threads can share its objects. This replaces `synchronized` (D137). Atomic operations on fields become available to `unsafe` code. | 2026-12-28 |
 | D199 | Project file | **`ava.jsonc`** has `name`, `version`, `kind`, `ava` (compiler versions), `link`, `dependencies`, and **`replace`**, which only the program being built can use and which applies to all its packages. `ava/core`, `ava/tasks`, and `ava/std` are available without being listed. Single files still build without a project. Not built yet. | 2026-12-28 |
 | D200 | Compiling packages | They are distributed **as source and compiled together with the whole program**. Not built yet. | 2026-12-28 |
 | D201 | Order of step 11 | Files and namespaces; unions, indexers, and extensions; the library moved out of the compiler; projects, commands, and tests; packages from Git; **the missing basics** (`for`, `foreach`, `+=`, `char`, strings, floating point, bitwise operators); then the new library. Not built yet. | 2026-12-28 |
@@ -234,6 +234,14 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D208 | Zero value of a union | It is the **first case without values**, such as `None`. A union in which every case has values has none. | 2026-12-28 |
 | D209 | Choosing an extension | The **nearest namespace** comes first (D205), then the most specific type. Members that cannot be used, such as private ones, do not get in the way. `this string? text` allows null. | 2026-12-28 |
 | D210 | One indexer per type | A type can have one indexer, because there is no overloading. **An extension indexer for a type that already has a public one is an error.** Arrays and slices only have one for a single value. | 2026-12-28 |
+| D211 | Internal | **`internal` members and types can be used only inside their package** (D81). Types are internal unless they are marked `public`. | 2026-12-28 |
+| D212 | Unsafe classes | All code in an **`unsafe class`** or struct is unsafe, but safe code can use it. Its author answers for the tasks that it starts. | 2026-12-28 |
+| D213 | Promise of derived classes | A class that derives from one that implements `ISendable` (D198) **must make the same promise**. | 2026-12-28 |
+| D214 | Atomic operations on fields | **`Atomic.Exchange(field, value)`** and **`Atomic.CompareExchange(field, expected, value)`** in unsafe code, for `int` and `long` fields of objects. | 2026-12-28 |
+| D215 | Namespaces of packages | The files of a library package **must have a `namespace`**. | 2026-12-28 |
+| D216 | Direct runtime calls | **`[Direct]`** calls a short function of Ava's own runtime (`ava_…`) without preparing for a garbage collection. | 2026-12-28 |
+| D217 | Built-in requirements | `IEquatable`, `ISendable`, and `Sendable` **stay in the compiler**, because it decides which types meet them. This amends D189 and D190. | 2026-12-28 |
+| D218 | Editor support | After part 7 of step 11 (D201): **several errors at once and warnings**, whose severity can be chosen, then a **language server and a VS Code extension**. Not built yet. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -457,7 +465,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D210 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D218 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -470,7 +478,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D210 | See Section 3 | Accepted 2026-12-27 |
+| D1–D218 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

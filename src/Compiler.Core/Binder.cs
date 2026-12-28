@@ -6,8 +6,11 @@ internal static class Binder
 {
     public static HirProgram Bind(IReadOnlyList<SourceFile> files)
     {
-        var usesTasks = files.Any(file => file.UsesTasks);
         var symbols = new ProgramSymbols(files);
+
+        // The package of the scheduler mentions tasks whether or not anything uses them.
+        var schedulerPackage = symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Scheduler)?.Syntax.Package;
+        var usesTasks = files.Any(file => file.UsesTasks && (file.Package != schedulerPackage || file.Package.Length == 0));
         var functions = new Dictionary<CallableSymbol, HirFunction>();
         var main = FindMain(symbols);
         var chains = new Dictionary<ConstructorSymbol, ConstructorSymbol>();
@@ -25,7 +28,9 @@ internal static class Binder
             foreach (var function in type.Functions.Values.Where(function => function.IsForeign))
                 functions.Add(function, ForeignFunctions.CreateWrapper(
                     function,
-                    usesTasks && !Prelude.Declares(type.Definition) ? symbols.CallLibrary(symbols.Types.Names.FindInLibrary("$Scheduler").Instantiate([]), "$BeginBlocking") : null));
+                    usesTasks && function.Syntax.IsBlocking && !ForeignFunctions.IsRuntime(function)
+                        ? symbols.CallLibrary(symbols.Types.Names.FindMarked(LanguageTypes.Scheduler, function.Position).Instantiate([]), "BeginBlocking")
+                        : null));
             foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract && !function.IsForeign))
                 functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
             foreach (var initializer in type.StaticInitializers)
@@ -76,7 +81,7 @@ internal static class Binder
     private static FunctionSymbol FindMain(ProgramSymbols symbols)
     {
         var candidates = symbols.Members
-            .Where(type => type.Definition.Syntax.Kind == DeclarationKind.Class)
+            .Where(type => type.Definition.Syntax is { Kind: DeclarationKind.Class, Package: "" })
             .Select(type => type.Functions.GetValueOrDefault("Main"))
             .OfType<FunctionSymbol>()
             .Where(function => function.Syntax.IsStatic)
@@ -108,28 +113,31 @@ internal static class Binder
     {
         var position = main.Position;
         var body = new List<HirStatement>();
-        var scheduler = symbols.Types.Names.FindInLibrary("$Scheduler").Instantiate([]);
-        var instance = new HirStaticField(scheduler, 0, scheduler);
-        var run = new HirExpressionStatement(symbols.CallLibrary(scheduler, "$Run", instance), position);
 
         var call = new HirCall(new MethodReference(main, []), [], [], main.ReturnType);
         var returned = new VariableSymbol(0, "returned", main.ReturnType);
         body.Add(new HirLocalDeclaration(returned, call, position));
         if (usesTasks)
-            body.Add(run);
+        {
+            var definition = symbols.Types.Names.FindMarked(LanguageTypes.Scheduler, position);
+            var scheduler = definition.Instantiate([]);
+            var instance = new HirStaticField(
+                scheduler, definition.StaticFields.FindIndex(field => field.Name == LanguageTypes.SchedulerInstance), scheduler);
+            body.Add(new HirExpressionStatement(symbols.CallLibrary(scheduler, "Run", instance), position));
+        }
         HirExpression result = new HirVariable(returned);
         if (TaskRules.IsTask(main.ReturnType))
         {
             body.Add(new HirIf(
-                symbols.CallLibrary(main.ReturnType, "$WasCanceled", result),
+                symbols.CallLibrary(main.ReturnType, "WasCanceled", result),
                 [Execute("ava_print_canceled"), Exit(1)],
                 [],
                 position));
-            result = symbols.CallLibrary(main.ReturnType, "$Result", result);
+            result = symbols.CallLibrary(main.ReturnType, "Result", result);
         }
         if (result.Type is UnionType resultType)
         {
-            var errorInterface = new InterfaceType(symbols.Types.Names.FindInLibrary(Prelude.ErrorInterface), []);
+            var errorInterface = new InterfaceType(symbols.Types.Names.FindMarked(LanguageTypes.Error, position), []);
             var errorType = resultType.Arguments[1];
             if (!errorType.FindInterfaces().Contains(errorInterface))
             {

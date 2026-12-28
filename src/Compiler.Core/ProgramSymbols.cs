@@ -189,6 +189,8 @@ internal sealed class ProgramSymbols
                     .ToArray()));
         }
         Types.FinishDeclarations();
+        foreach (var type in members.Values.Where(type => type.Definition.Syntax.Language is not null))
+            LanguageTypes.Check(type);
         foreach (var indexer in FindExtensions(PropertyNames.Getter(PropertyNames.Indexer)).Concat(FindExtensions(PropertyNames.Setter(PropertyNames.Indexer))))
             CheckExtensionIndexer(indexer);
         foreach (var type in members.Values.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
@@ -231,7 +233,7 @@ internal sealed class ProgramSymbols
         return inaccessible;
     }
 
-    /// <summary>Calls a function of the library, which has an object unless it is static.</summary>
+    /// <summary>Calls a function that a marked type has for the compiler, with an object unless it is static.</summary>
     public HirCall CallLibrary(AvaType type, string name, params HirExpression[] arguments)
     {
         var (function, owner) = FindFunction(type, name)!.Value;
@@ -259,7 +261,7 @@ internal sealed class ProgramSymbols
         var functions = new Dictionary<string, FunctionSymbol>(StringComparer.Ordinal);
         foreach (var function in definition.Syntax.Functions)
         {
-            if (Prelude.ReservedFunctionNames.Contains(function.Name))
+            if (BuiltIn.ReservedFunctionNames.Contains(function.Name))
                 throw new CompilationException($"{function.Name} is built in and cannot be declared.", function.Position);
             if (definition.Syntax.Properties.Any(property => property.Name == function.Name))
                 throw new CompilationException($"'{function.Name}' is already declared as a property.", function.Position);

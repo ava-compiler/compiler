@@ -1,0 +1,219 @@
+namespace Ava;
+
+// What tasks have in common. One that has paused or waits for a thread is in its group's list until it ends.
+//
+// A thread owns a task while it runs its body. The state is 1 while the task is paused, when no thread owns it.
+// Whoever changes that to 0 becomes the owner and must see to it that the body runs again. The state is 2 if
+// something happened that the task's owner may not have seen, so the task must not pause.
+internal unsafe abstract class Work : Shared, ISendable
+{
+    internal readonly TaskGroup group;
+    internal Work? previousMember;
+    internal Work? nextMember;
+    internal Work? nextReady;
+    internal bool isFinished;
+    internal bool isCanceled;
+    bool isMember;
+    bool isPausing;
+    (() -> void)? body;
+    Work? awaited;
+    Waiter? firstWaiter;
+    Waiter? lastWaiter;
+
+    protected Work(TaskGroup group) => this.group = group;
+
+    // The body runs now, and again whenever something that it waits for has happened.
+    internal void Start(() -> void body)
+    {
+        this.body = body;
+        Continue();
+    }
+
+    // The body runs when a thread is free.
+    internal void Schedule(() -> void body, bool isUrgent)
+    {
+        this.body = body;
+        isMember = true;
+        group.Add(this);
+        Scheduler.instance.AddReady(this, isUrgent);
+    }
+
+    internal void Continue()
+    {
+        if (body is () -> void run)
+        {
+            var previous = Runtime.FindTaskGroup();
+            Runtime.SetTaskGroup(group);
+            isPausing = false;
+            run();
+            while (isPausing && !TryPause())
+            {
+                isPausing = false;
+                run();
+            }
+            Runtime.SetTaskGroup(previous);
+        }
+    }
+
+    // Called once the body has returned, because another thread may run it from here on. Returns false if
+    // there is no need to wait, so that this thread still owns the task.
+    bool TryPause()
+    {
+        var first = awaited;
+        if (!isMember)
+        {
+            isMember = true;
+            group.Add(this);
+        }
+        if (!ChangeState(0, 1))
+        {
+            state = 0;
+            return false;
+        }
+        // Either this sees that the group was canceled, or the thread that cancels it sees the state.
+        if (group.IsCanceled && !MustWait(first))
+        {
+            return !ChangeState(1, 0);
+        }
+        if (first != null && !first.AddWaiter(this))
+        {
+            return !ChangeState(1, 0);
+        }
+        return true;
+    }
+
+    // Called by 'await'. Returns whether the function has to stop here for now.
+    internal bool Pause(Work awaited)
+    {
+        if (awaited.isFinished || !MustWaitFor(awaited))
+        {
+            return false;
+        }
+        WaitFor(awaited);
+        return true;
+    }
+
+    // A canceled task waits only for what is canceled too, which ends soon. It must do that, because
+    // a call that is awaited at once may use objects that the caller uses in its cleanup.
+    internal bool MustWaitFor(Work awaited) => !group.IsCanceled || group.Contains(awaited.group);
+
+    bool MustWait(Work? awaited)
+    {
+        if (awaited != null)
+        {
+            return MustWaitFor(awaited);
+        }
+        return false;
+    }
+
+    // These take effect when the body returns. The body may run again although nothing has happened, except
+    // that an 'await' needs to run only once before what it waits for has ended or the group is canceled.
+    internal void WaitFor(Work awaited)
+    {
+        this.awaited = awaited;
+        isPausing = true;
+    }
+
+    internal void WaitForSignal()
+    {
+        awaited = null;
+        isPausing = true;
+    }
+
+    // Called by 'await' when the function goes on. Returns whether it has to end instead.
+    internal bool IsStopped(Work awaited) => !awaited.isFinished || awaited.isCanceled || group.IsCanceled;
+
+    internal void Stop()
+    {
+        isCanceled = true;
+        Finish();
+    }
+
+    internal void Finish()
+    {
+        body = null;
+        awaited = null;
+        if (!isMember)
+        {
+            // It never paused, so the code that started it has not returned, and nothing can wait for it.
+            isFinished = true;
+            return;
+        }
+        group.Remove(this);
+        Enter();
+        isFinished = true;
+        var next = firstWaiter;
+        firstWaiter = null;
+        lastWaiter = null;
+        Exit();
+        while (next != null)
+        {
+            // This thread is about to look for something to do.
+            next.work.Wake(false);
+            next = next.next;
+        }
+    }
+
+    internal void Wake(bool isUrgent)
+    {
+        if (ChangeState(1, 0))
+        {
+            Scheduler.instance.AddReady(this, isUrgent);
+        }
+    }
+
+    // Like Wake, but also works while the task is still about to pause. Its body must check what has happened.
+    internal void Signal(bool isUrgent)
+    {
+        while (state != 2)
+        {
+            if (ChangeState(1, 0))
+            {
+                Scheduler.instance.AddReady(this, isUrgent);
+                return;
+            }
+            if (ChangeState(0, 2))
+            {
+                return;
+            }
+        }
+    }
+
+    internal void WakeIfCanceled()
+    {
+        if (state == 1 && !MustWait(awaited))
+        {
+            Wake(true);
+        }
+    }
+
+    // Returns false if this has ended already.
+    bool AddWaiter(Work work)
+    {
+        var waiter = new Waiter(work);
+        Enter();
+        if (isFinished)
+        {
+            Exit();
+            return false;
+        }
+        if (lastWaiter is Waiter last)
+        {
+            last.next = waiter;
+        }
+        else
+        {
+            firstWaiter = waiter;
+        }
+        lastWaiter = waiter;
+        Exit();
+        return true;
+    }
+}
+
+internal unsafe sealed class Waiter : ISendable
+{
+    internal readonly Work work;
+    internal Waiter? next;
+    public Waiter(Work work) => this.work = work;
+}

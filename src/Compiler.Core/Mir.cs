@@ -440,7 +440,7 @@ internal static class MirBuilder
             EmitCleanups(0);
             if (function.AsyncTask is not null && current!.Terminator is null)
             {
-                CallTask(OwnTask, "$Complete", values);
+                CallTask(OwnTask, "Complete", values);
                 values = [];
             }
             SetTerminator(current!, new MirReturn(values));
@@ -466,7 +466,7 @@ internal static class MirBuilder
             if (current!.Terminator is MirUnreachable)
                 return expression.ResultType.Leaves.Select(_ => NextRegister()).ToArray();
 
-            var hasToPause = CallTask(OwnTask, "$Pause", awaited)[0];
+            var hasToPause = CallTask(OwnTask, "Pause", awaited)[0];
             var origin = current;
             var pause = CreateBlock();
             var next = CreateBlock();
@@ -479,17 +479,17 @@ internal static class MirBuilder
             SealBlock(next);
             current = next;
 
-            var isStopped = CallTask(OwnTask, "$IsStopped", awaited)[0];
+            var isStopped = CallTask(OwnTask, "IsStopped", awaited)[0];
             var stop = CreateBlock();
             BranchUnless(isStopped, false, stop);
             SealBlock(stop);
             next = current;
             current = stop;
             EmitCleanups(0);
-            CallTask(OwnTask, "$Stop");
+            CallTask(OwnTask, "Stop");
             SetTerminator(current, new MirReturn([]));
             current = next;
-            return CallTask((type, awaited), "$Result");
+            return CallTask((type, awaited), "Result");
         }
 
         /// <summary>Runs the cleanups after the first ones, innermost first, before control leaves them.</summary>
@@ -685,6 +685,8 @@ internal static class MirBuilder
                         call.Symbol,
                         call.Arguments.Select(argument => new MirArgument(argument.Type, BuildExpression(argument, argument.Type))).ToArray(),
                         call.ReturnType)).Destinations;
+                case HirFieldOffset offset:
+                    return [EmitConstant((ulong)(ObjectType.FieldsOffset + offset.Field.Offset), ScalarType.Int)];
                 case HirForeignCall call:
                     return Emit(new MirCall(
                         call.ReturnType.Leaves.Select(_ => NextRegister()).ToArray(),
@@ -1102,12 +1104,13 @@ internal static class MirBuilder
         {
             var source = (UnionType)propagate.Operand.Type;
             var values = BuildExpression(propagate.Operand, source);
-            var success = SelectField(source.PayloadOf(source.FindCase(source.IsOption ? "Some" : "Ok"))!, values).Values;
+            var successCase = source.FindCase(source.IsOption ? "Some" : "Ok");
+            var success = SelectField(source.PayloadOf(successCase)!, values).Values;
             if (current!.Terminator is MirUnreachable)
                 return success;
 
             var failure = CreateBlock();
-            BranchUnless(values[0], source.IsOption, failure);
+            BranchUnless(values[0], successCase.Tag != 0, failure);
             SealBlock(failure);
             var next = current;
             current = failure;
@@ -1387,7 +1390,7 @@ internal static class MirBuilder
             current = body;
             if (creation.CallsFill)
             {
-                var call = new HirDispatchedCall(creation.Fill.Type, Prelude.Invoke, [], [], element);
+                var call = new HirDispatchedCall(creation.Fill.Type, BuiltIn.Invoke, [], [], element);
                 var index = Convert(phi.Destination, ScalarType.Long, ScalarType.Int);
                 values = EmitDispatchedCall(call, [new MirArgument(creation.Fill.Type, values), new MirArgument(AvaType.Int, [index])]);
             }
