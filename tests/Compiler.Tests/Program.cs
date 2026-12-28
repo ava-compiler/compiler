@@ -793,6 +793,7 @@ internal static partial class Program
         .. SystemTests.All,
         .. BenchmarkTests.All,
         .. OptimizerTests.All,
+        .. CopyPropagationTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.

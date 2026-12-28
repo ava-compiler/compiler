@@ -18,6 +18,7 @@ internal static class Optimizer
 
     private static readonly Pass[] Passes =
     [
+        CopyPropagation.Run,
     ];
 
     public static IReadOnlyList<MirBasicBlock> Optimize(IReadOnlyList<MirBasicBlock> blocks, Context context)
