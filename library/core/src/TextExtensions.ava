@@ -1,0 +1,266 @@
+namespace Ava;
+
+using Ava.Text;
+
+// Functions for every string. Places in strings count bytes, as everywhere.
+public unsafe sealed class TextExtensions
+{
+    TextExtensions() { }
+
+    public static bool Contains(this string text, string wanted) => Find(text, wanted, 0) >= 0;
+
+    public static bool StartsWith(this string text, string start) => IsAt(text, start, 0);
+
+    public static bool EndsWith(this string text, string end) => IsAt(text, end, text.Length - end.Length);
+
+    // Where the wanted text begins for the first time.
+    public static Option<int> IndexOf(this string text, string wanted)
+    {
+        var index = Find(text, wanted, 0);
+        if (index < 0)
+        {
+            return None;
+        }
+        return Some(index);
+    }
+
+    // The parts between the separators, of which there is always at least one. Some can be empty.
+    public static string[] Split(this string text, char separator)
+    {
+        var mark = separator.ToString();
+        var count = 1;
+        for (var at = Find(text, mark, 0); at >= 0; at = Find(text, mark, at + mark.Length))
+        {
+            count++;
+        }
+        var parts = new string[count]("");
+        var start = 0;
+        for (var i = 0; i < count - 1; i++)
+        {
+            var end = Find(text, mark, start);
+            parts[i] = text[start..end];
+            start = end + mark.Length;
+        }
+        parts[count - 1] = text[start..];
+        return parts;
+    }
+
+    // Without the spaces, line ends, and the like at both ends.
+    public static string Trim(this string text)
+    {
+        var start = 0;
+        while (start < text.Length)
+        {
+            var (first, next) = TextOperations.Next(text, start);
+            if (!IsSpace(first))
+            {
+                break;
+            }
+            start = next;
+        }
+        var end = text.Length;
+        while (end > start)
+        {
+            var last = end - 1;
+            while (TextOperations.IsInside(text, last))
+            {
+                last--;
+            }
+            var (character, _) = TextOperations.Next(text, last);
+            if (!IsSpace(character))
+            {
+                break;
+            }
+            end = last;
+        }
+        return text[start..end];
+    }
+
+    public static string Replace(this string text, string old, string replacement)
+    {
+        if (old.Length == 0)
+        {
+            Panic.With("Ava panic: the text to replace is empty");
+        }
+        var at = Find(text, old, 0);
+        if (at < 0)
+        {
+            return text;
+        }
+        var result = new TextBuilder();
+        var start = 0;
+        while (at >= 0)
+        {
+            result.AppendPart(text, start, at);
+            result.Append(replacement);
+            start = at + old.Length;
+            at = Find(text, old, start);
+        }
+        result.AppendPart(text, start, text.Length);
+        return result.ToString();
+    }
+
+    // Changes only the letters from a to z.
+    public static string ToUpper(this string text) => ChangeCase(text, 'a', -32);
+
+    // Changes only the letters from A to Z.
+    public static string ToLower(this string text) => ChangeCase(text, 'A', 32);
+
+    // Reads digits that can have a sign before them. None for everything else, and if the number is too large.
+    public static Option<int> ParseInt(this string text) => text.ParseLong() switch
+    {
+        Some(var value) when value >= -2147483648 && value <= 2147483647 => Some((int)value),
+        _ => None,
+    };
+
+    public static Option<long> ParseLong(this string text)
+    {
+        var start = SkipSign(text, 0);
+        if (start == text.Length)
+        {
+            return None;
+        }
+        // Negative numbers reach one further, so this counts down.
+        var limit = -9223372036854775807L;
+        var isNegative = text[0] == '-';
+        if (isNegative)
+        {
+            limit = -9223372036854775808L;
+        }
+        var value = 0L;
+        for (var i = start; i < text.Length; i++)
+        {
+            var digit = text[i] - '0';
+            if (digit < 0 || digit > 9 || value < (limit + digit) / 10)
+            {
+                return None;
+            }
+            value = value * 10 - digit;
+        }
+        if (isNegative)
+        {
+            return Some(value);
+        }
+        return Some(-value);
+    }
+
+    // Reads numbers such as 12, -0.5, and 1.5E+20, and what ToString() gives. None if the number is too large.
+    public static Option<double> ParseDouble(this string text)
+    {
+        var start = SkipSign(text, 0);
+        var name = text[start..];
+        if (text == "NaN")
+        {
+            return Some(0.0 / 0.0);
+        }
+        if (name == "Infinity")
+        {
+            if (text[0] == '-')
+            {
+                return Some(-1 / 0.0);
+            }
+            return Some(1 / 0.0);
+        }
+
+        var end = SkipDigits(text, start);
+        var hasDigits = end > start;
+        if (hasDigits && end < text.Length && text[end] == '.')
+        {
+            var point = end;
+            end = SkipDigits(text, point + 1);
+            hasDigits = end > point + 1;
+        }
+        if (hasDigits && end < text.Length && (text[end] == 'e' || text[end] == 'E'))
+        {
+            var exponent = SkipSign(text, end + 1);
+            end = SkipDigits(text, exponent);
+            hasDigits = end > exponent;
+        }
+        if (!hasDigits || end != text.Length)
+        {
+            return None;
+        }
+        var value = FloatText.Read(text);
+        if (value - value != 0)
+        {
+            return None;
+        }
+        return Some(value);
+    }
+
+    // The text in UTF-8.
+    public static byte[] ToBytes(this string text)
+    {
+        var bytes = new byte[text.Length];
+        TextOperations.Copy(text, 0, bytes, 0, text.Length);
+        return bytes;
+    }
+
+    static int Find(string text, string wanted, int start)
+    {
+        for (var i = start; i <= text.Length - wanted.Length; i++)
+        {
+            if (IsAt(text, wanted, i))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    static bool IsAt(string text, string wanted, int start)
+    {
+        if (start < 0 || wanted.Length > text.Length - start)
+        {
+            return false;
+        }
+        for (var i = 0; i < wanted.Length; i++)
+        {
+            if (text[start + i] != wanted[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The characters with the Unicode property White_Space.
+    static bool IsSpace(char character) => character switch
+    {
+        ' ' => true,
+        >= '\u{2000}' => character <= '\u{200A}' || character == '\u{2028}' || character == '\u{2029}' || character == '\u{202F}' || character == '\u{205F}' || character == '\u{3000}',
+        _ => (character >= '\t' && character <= '\r') || character == '\u{85}' || character == '\u{A0}' || character == '\u{1680}',
+    };
+
+    static string ChangeCase(string text, char first, int change)
+    {
+        var bytes = text.ToBytes();
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] >= first && bytes[i] < first + 26)
+            {
+                bytes[i] = (byte)(bytes[i] + change);
+            }
+        }
+        return TextOperations.Freeze(bytes);
+    }
+
+    static int SkipSign(string text, int start)
+    {
+        if (start < text.Length && (text[start] == '-' || text[start] == '+'))
+        {
+            return start + 1;
+        }
+        return start;
+    }
+
+    static int SkipDigits(string text, int start)
+    {
+        var end = start;
+        while (end < text.Length && text[end] >= '0' && text[end] <= '9')
+        {
+            end++;
+        }
+        return end;
+    }
+}

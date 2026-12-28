@@ -319,6 +319,7 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `Ava`, which needs no `using` | `Option`, `Result`, `IError`, `IDisposable`, `Task`, `TaskGroup` |
 | `Ava.Threading` | `Lock`, `LockKind`, `Channel`, `AtomicInt`, `AtomicLong` |
 | `Ava.Memory` | `Memory`, `Arena` |
+| `Ava.Text` | `TextBuilder`, `Encoding` |
 | `Ava.Collections` | `List`, `Dictionary`, `HashSet`, `Queue`, `Stack` |
 | `Ava.Testing` | `Assert` |
 
@@ -577,6 +578,58 @@ class Program
 | `foreach (var c in s)` | Each `char` |
 
 If one side of `+` is a string, the other can be a number, a `bool`, a `char`, or a value of any type with a method `string ToString()`, but nothing that may be null. Numbers, `bool`, `char`, and strings have `ToString()` too. For floating-point numbers it gives the shortest text that stands for the same number, with an exponent if they are very large or small: `0.1`, `100`, `1E+16`, `NaN`, `Infinity`.
+
+The library has more functions for strings:
+
+```csharp
+class Program
+{
+    static int Main()
+    {
+        var sum = 0;
+        foreach (var part in "10, 20, x, 12".Split(','))
+        {
+            sum += part.Trim().ParseInt() switch { Some(var number) => number, None => 0 };
+        }
+        return sum;
+    }
+}
+```
+
+| Function | Result |
+|---|---|
+| `Contains(s)`, `StartsWith(s)`, `EndsWith(s)` | A `bool` |
+| `IndexOf(s)` | An `Option<int>` with the place where `s` begins for the first time |
+| `Split(c)` | A `string[]` with the parts between the characters `c`, some of which can be empty |
+| `Trim()` | The text without spaces, line ends, and the like at both ends |
+| `Replace(old, new)` | The text with every `old` replaced. It panics if `old` is empty |
+| `ToUpper()`, `ToLower()` | The text with other letters. Only `a` to `z` and `A` to `Z` change |
+| `ParseInt()`, `ParseLong()` | An `Option`, which is `None` if the text is anything but digits after an optional sign, or if the number is too large |
+| `ParseDouble()` | The same for numbers such as `-0.5` and `1.5E+20`, and for `NaN` and `Infinity` |
+| `ToBytes()` | A `byte[]` with the text in UTF-8 |
+
+`Ava.Text` has two more types. `Encoding.FromUtf8(bytes)` makes a string of bytes, or `None` if they are not valid UTF-8. A `TextBuilder` joins many pieces faster than `+`, which copies the whole text each time:
+
+```csharp
+using Ava.Text;
+
+class Program
+{
+    static int Main()
+    {
+        var builder = new TextBuilder();
+        for (var i = 0; i < 26; i++)
+        {
+            builder.Append(i + ";");
+        }
+        if (builder.ToString().EndsWith("24;25;"))
+        {
+            return builder.Length - 26;
+        }
+        return 0;
+    }
+}
+```
 
 ## Functions
 
@@ -1961,7 +2014,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 
 | Package | Contents |
 |---|---|
-| `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, and what strings need |
+| `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, `Ava.Text`, and functions for strings |
 | `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
 | `ava/std` | [`Ava.Collections`](#collections) and `Ava.Testing` |
 
@@ -1986,7 +2039,7 @@ C functions whose names start with `ava_` belong to Ava's runtime. Unlike others
 ## Not available yet
 
 - Input and output without calling C, and more of a standard library
-- Searching, splitting, and formatting strings, and reading numbers from them
+- Formatting numbers, as with a fixed number of digits
 - Functions such as square roots, and names for values such as infinity
 - Constants
 - `do` and the `switch` statement

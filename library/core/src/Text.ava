@@ -8,10 +8,13 @@ internal unsafe sealed class TextOperations
 
     // The array becomes the string, so nothing else may use it afterwards.
     [Import("ava_string_from_bytes"), Direct]
-    static extern string Freeze(byte[] bytes);
+    internal static extern string Freeze(byte[] bytes);
 
     [Import("ava_string_copy"), Direct]
-    static extern void Copy(string source, int start, byte[] target, int at, int count);
+    internal static extern void Copy(string source, int start, byte[] target, int at, int count);
+
+    [Import("ava_string_copy"), Direct]
+    internal static extern void CopyBytes(byte[] source, int start, byte[] target, int at, int count);
 
     static string Concat(string left, string right)
     {
@@ -50,10 +53,10 @@ internal unsafe sealed class TextOperations
         return Freeze(bytes);
     }
 
-    static bool IsInside(string text, int index) => index < text.Length && (text[index] & 0xC0) == 0x80;
+    internal static bool IsInside(string text, int index) => index < text.Length && (text[index] & 0xC0) == 0x80;
 
     // The character at an index, and the index of the one after it.
-    static (char, int) Next(string text, int index)
+    internal static (char, int) Next(string text, int index)
     {
         int first = text[index];
         if (first < 0x80)
@@ -108,10 +111,7 @@ internal unsafe sealed class TextOperations
     internal static string Start(byte[] bytes, int count)
     {
         var result = new byte[count];
-        for (var index = 0; index < count; index++)
-        {
-            result[index] = bytes[index];
-        }
+        CopyBytes(bytes, 0, result, 0, count);
         return Freeze(result);
     }
 

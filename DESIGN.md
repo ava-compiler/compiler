@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (248 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (252 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -272,6 +272,10 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D246 | Errors of the operating system | **Separate types, `FileError` and `NetworkError`**, each with a kind that `switch` can test and a message that names the file or address. Not built yet. | 2026-12-28 |
 | D247 | What the compiler does | **Only what turns source code into programs**: lexing, parsing, semantic analysis, types and generics, intermediate representations, optimization, assembly, object files, diagnostics, and debugging information. **Types such as `Task<T>`, `Channel<T>`, and `Dictionary<K, V>` are implemented only in the library.** The compiler knows the language's constructs and calls what the library marks for them (D197). It does not look for library types by name. | 2026-12-28 |
 | D248 | The runtime | It **stays, but only for what the library cannot do**: the garbage collector, threads, startup, and basic panics. Messages, arenas, and the text of floating-point numbers are in the library since step 11. After all steps are finished, we look again at moving **hashing, the thread pool, waiting for files, and perhaps the collector** out of C. | 2026-12-28 |
+| D249 | Collections | **`List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Queue<T>`, and `Stack<T>`** in `Ava.Collections`. Changing one during `foreach` panics. Tasks share them only through a `Lock<T>`. `Sort` takes a function that says what is less, and keeps equal elements in order. | 2026-12-28 |
+| D250 | Text functions | **`Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `Split`, `Trim`, `Replace`, `ToUpper`, and `ToLower`** for every string, without a `using`. The last two change **only ASCII letters** for now. `ParseInt`, `ParseLong`, and `ParseDouble` return an `Option`. `Ava.Text` has `TextBuilder`, and `Encoding.FromUtf8`, which returns an `Option`; `text.ToBytes()` is the reverse. | 2026-12-28 |
+| D251 | Files and the console | **`File`** with `ReadText`, `ReadBytes`, `WriteText`, `WriteBytes`, `Exists`, `Delete`, and `Open`, also in the forms of D245. Text that is not UTF-8 is an error. **`Console`** with `Write`, `WriteLine`, `WriteError`, and `ReadLine`. Not built yet. | 2026-12-28 |
+| D252 | Network | **`TcpListener`, `TcpStream`, and `UdpSocket`**, all `IDisposable`. Names are looked up with the system's own function, in a `[Blocking]` call. Not built yet. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -496,7 +500,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D248 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D252 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -509,7 +513,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D248 | See Section 3 | Accepted 2026-12-27 |
+| D1–D252 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

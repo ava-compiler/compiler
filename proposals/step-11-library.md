@@ -1,6 +1,6 @@
 # Proposal: the new library (step 11, part 7)
 
-The four questions were answered on 2026-12-28 and are recorded in `DESIGN.md` as D243–D246. The smaller choices are not approved yet. "Already decided" refers to `DESIGN.md`.
+The four questions were answered on 2026-12-28 and are recorded in `DESIGN.md` as D243–D246. The smaller choices were approved on the same day, as D249–D252. "Already decided" refers to `DESIGN.md`.
 
 ## At a glance
 

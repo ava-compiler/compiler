@@ -12,8 +12,14 @@ internal unsafe sealed class FloatText
     [Import("strtod")]
     static extern double ReadDouble(byte* text, byte** end);
 
+    [Import("strtod")]
+    static extern double ReadText(string text, byte** end);
+
     [Import("strtof")]
     static extern float ReadFloat(byte* text, byte** end);
+
+    // The text must be a number.
+    internal static double Read(string text) => ReadText(text, null);
 
     internal static string From(double value, bool isFloat)
     {

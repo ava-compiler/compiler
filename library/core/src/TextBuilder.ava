@@ -1,0 +1,35 @@
+namespace Ava.Text;
+
+// Joins many pieces of text, without copying everything for each one as '+' does.
+public unsafe sealed class TextBuilder
+{
+    byte[] bytes = new byte[16];
+    int length;
+
+    // In bytes, like that of strings.
+    public int Length => length;
+
+    public void Append(string text) => AppendPart(text, 0, text.Length);
+
+    internal void AppendPart(string text, int start, int end)
+    {
+        var needed = length + (end - start);
+        if (needed > bytes.Length)
+        {
+            var size = needed;
+            if (bytes.Length <= 1073741823 && bytes.Length * 2 > needed)
+            {
+                size = bytes.Length * 2;
+            }
+            var larger = new byte[size];
+            TextOperations.CopyBytes(bytes, 0, larger, 0, length);
+            bytes = larger;
+        }
+        TextOperations.Copy(text, start, bytes, length, end - start);
+        length = needed;
+    }
+
+    public void Clear() => length = 0;
+
+    public string ToString() => TextOperations.Start(bytes, length);
+}

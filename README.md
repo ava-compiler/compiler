@@ -152,6 +152,7 @@ benchmarks/run.sh
 - `switch` expressions with `when` guards. They must cover every value, and unreachable cases are errors.
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
 - Immutable UTF-8 strings with equality, hashing, `Length` and indexes in bytes, slices, `+`, and `foreach` over their characters. Numbers, `bool`, and `char` have `ToString()`.
+- Searching, splitting, and replacing text, reading numbers from it, `TextBuilder`, and conversion to and from UTF-8 bytes.
 - `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. Tasks run on a pool of threads and can share `Lock<T>`, `Channel<T>`, `AtomicInt`, and `AtomicLong`.
 - `TaskGroup.Open`, `Run`, `RunAsync`, and `Cancel`, with `Task.Delay`, `Task.Timeout`, `Task.CheckCanceled`, and `Outcome`. A group waits for all its tasks, and a canceled task stops at its next `await` and runs its `using` cleanup.
 - Calls to C functions with `[Import("name")] static extern`, only in `unsafe` blocks, and functions passed to C. `[Blocking]` lets other threads collect garbage and run tasks during a call.
@@ -163,4 +164,4 @@ benchmarks/run.sh
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, searching and formatting strings, and DWARF variable and type information are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.
+`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, formatting strings, and DWARF variable and type information are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

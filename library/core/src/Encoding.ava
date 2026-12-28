@@ -1,0 +1,60 @@
+namespace Ava.Text;
+
+public unsafe sealed class Encoding
+{
+    Encoding() { }
+
+    // None if the bytes are not valid UTF-8.
+    public static Option<string> FromUtf8(byte[] bytes)
+    {
+        // Another task cannot change the copy between the check and its use.
+        var text = new byte[bytes.Length];
+        TextOperations.CopyBytes(bytes, 0, text, 0, bytes.Length);
+        var i = 0;
+        while (i < text.Length)
+        {
+            var size = CharacterSize(text, i);
+            if (size == 0)
+            {
+                return None;
+            }
+            i += size;
+        }
+        return Some(TextOperations.Freeze(text));
+    }
+
+    // How many bytes the character at the index has, or 0 if it is not valid.
+    static int CharacterSize(byte[] text, int index)
+    {
+        int first = text[index];
+        if (first < 0x80)
+        {
+            return 1;
+        }
+        // The second byte's limits rule out characters that would fit in fewer bytes, surrogates, and those that are too large.
+        var (size, least, most) = first switch
+        {
+            < 0xC2 => (0, 0, 0),
+            < 0xE0 => (2, 0x80, 0xBF),
+            0xE0 => (3, 0xA0, 0xBF),
+            0xED => (3, 0x80, 0x9F),
+            < 0xF0 => (3, 0x80, 0xBF),
+            0xF0 => (4, 0x90, 0xBF),
+            < 0xF4 => (4, 0x80, 0xBF),
+            0xF4 => (4, 0x80, 0x8F),
+            _ => (0, 0, 0),
+        };
+        if (size == 0 || size > text.Length - index || text[index + 1] < least || text[index + 1] > most)
+        {
+            return 0;
+        }
+        for (var i = 2; i < size; i++)
+        {
+            if ((text[index + i] & 0xC0) != 0x80)
+            {
+                return 0;
+            }
+        }
+        return size;
+    }
+}
