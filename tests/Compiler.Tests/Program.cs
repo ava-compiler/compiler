@@ -795,6 +795,7 @@ internal static partial class Program
         .. OptimizerTests.All,
         .. CopyPropagationTests.All,
         .. DeadCodeTests.All,
+        .. ConstantFoldingTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -870,7 +871,7 @@ internal static partial class Program
 
     private static void AssemblyPipeline()
     {
-        var assembly = AvaCompiler.CompileToAssembly(Wrap("return 40 + 2;"));
+        var assembly = AvaCompiler.CompileToAssembly(WrapClass("static int Get() { return 40; } static int Main() { return Get() + 2; }"));
         Assert.Contains(".intel_syntax noprefix", assembly);
         Assert.Contains("Ava_Program_Main", assembly);
         Assert.Contains("call ava_panic_overflow", assembly);
@@ -882,15 +883,17 @@ internal static partial class Program
         const string source = """
             class Program {
                 static int Main() {
-                    var x = 40;
+                    var step = 1;
+                    var x = Get();
                     if (x == 0) {
                         x = 1;
                     }
                     while (x < 42) {
-                        x = x + 1;
+                        x = x + step;
                     }
                     return x;
                 }
+                static int Get() { return 40; }
             }
             """;
         var directory = Path.Combine(Path.GetTempPath(), $"ava-tests-{Guid.NewGuid():N}");
@@ -919,9 +922,9 @@ internal static partial class Program
                 .Where(line => line.StartsWith($"{sourcePath}:", StringComparison.Ordinal))
                 .Select(line => int.Parse(line[(sourcePath.Length + 1)..].Split(' ')[0]))
                 .ToArray();
-            // Line 3 only names a constant, so it has no code. The last 8 is the out-of-line overflow panic.
-            // The 7 before it is the loop's out-of-line safepoint call. The second 4 is the empty else path, which must not map to the then body on line 5.
-            Assert.Equal("2,4,5,4,7,8,10,7,8", string.Join(',', lines));
+            // Line 3 only names a constant, so it has no code. The last 9 is the out-of-line overflow panic.
+            // The 2 and 8 before it are the out-of-line safepoint calls of the function and the loop. The second 5 is the empty else path, which must not map to the then body on line 6.
+            Assert.Equal("2,4,5,6,5,8,9,11,2,8,9", string.Join(',', lines));
         }
         finally
         {
