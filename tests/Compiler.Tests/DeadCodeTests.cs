@@ -219,7 +219,7 @@ internal static class DeadCodeTests
                     }
                     return x;
                 }
-                static int Main() => F(1);
+                static int Main() => 1;
             }
             """);
         var function = assembly[assembly.IndexOf("\nAva_Program_F:", StringComparison.Ordinal)..];

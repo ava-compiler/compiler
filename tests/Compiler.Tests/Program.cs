@@ -796,6 +796,9 @@ internal static partial class Program
         .. CopyPropagationTests.All,
         .. DeadCodeTests.All,
         .. ConstantFoldingTests.All,
+        .. InlinerTests.All,
+        .. DevirtualizationTests.All,
+        .. DebugInfoTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -871,7 +874,7 @@ internal static partial class Program
 
     private static void AssemblyPipeline()
     {
-        var assembly = AvaCompiler.CompileToAssembly(WrapClass("static int Get() { return 40; } static int Main() { return Get() + 2; }"));
+        var assembly = AvaCompiler.CompileToAssembly(WrapClass("static int Get(int n) { if (n == 0) { return 40; } return Get(n - 1); } static int Main() { return Get(1) + 2; }"));
         Assert.Contains(".intel_syntax noprefix", assembly);
         Assert.Contains("Ava_Program_Main", assembly);
         Assert.Contains("call ava_panic_overflow", assembly);
@@ -884,7 +887,7 @@ internal static partial class Program
             class Program {
                 static int Main() {
                     var step = 1;
-                    var x = Get();
+                    var x = Get(1);
                     if (x == 0) {
                         x = 1;
                     }
@@ -893,7 +896,7 @@ internal static partial class Program
                     }
                     return x;
                 }
-                static int Get() { return 40; }
+                static int Get(int n) { if (n == 0) { return 40; } return Get(n - 1); }
             }
             """;
         var directory = Path.Combine(Path.GetTempPath(), $"ava-tests-{Guid.NewGuid():N}");
@@ -938,7 +941,7 @@ internal static partial class Program
         Assert.Equal(expectedExitCode, exitCode, error);
     }
 
-    private static void AssertPanic(string body, string expectedMessage, bool includeClass = true)
+    internal static void AssertPanic(string body, string expectedMessage, bool includeClass = true)
     {
         var source = includeClass ? Wrap(body) : WrapClass(body);
         var (exitCode, error) = BuildAndRun(source);
@@ -975,7 +978,8 @@ internal static partial class Program
         var assembly = AvaCompiler.CompileToAssembly("""
             class A { } class B { }
             class Program {
-                static T Same<T>(T x) { return x; }
+                // Code that calls itself is not put in place of its calls.
+                static T Same<T>(T x) { return Same(x); }
                 static int Main() { Same(new A()); Same(new B()); Same("s"); Same(1); Same(2); Same(3L); return 0; }
             }
             """);
@@ -1399,7 +1403,7 @@ internal static partial class Program
 
             var result = Run(executablePath, [], environment);
             if (stress)
-                AssertSurvivesStress(executablePath, result);
+                AssertSurvivesStress(executablePath, environment ?? [], result);
             foreach (var registers in ScarceRegisters)
             {
                 var assemblyPath = Path.Combine(directory, "scarce.s");
@@ -1408,7 +1412,7 @@ internal static partial class Program
                 var scarce = Run(executablePath, [], environment);
                 Assert.True(scarce == result, $"With {registers.Length} registers: {scarce}; with all: {result}.");
                 if (stress)
-                    AssertSurvivesStress(executablePath, result);
+                    AssertSurvivesStress(executablePath, environment ?? [], result);
             }
             return result;
         }
@@ -1419,9 +1423,9 @@ internal static partial class Program
     }
 
     /// <summary>Collecting at every safepoint must not change what a program does.</summary>
-    private static void AssertSurvivesStress(string executablePath, (int ExitCode, string Error) expected)
+    private static void AssertSurvivesStress(string executablePath, (string Name, string Value)[] environment, (int ExitCode, string Error) expected)
     {
-        var stressed = Run(executablePath, [], [("AVA_GC_STRESS", "1"), ("AVA_GC_NURSERY", "1")]);
+        var stressed = Run(executablePath, [], [.. environment, ("AVA_GC_STRESS", "1"), ("AVA_GC_NURSERY", "1")]);
         Assert.True(stressed == expected, $"Under GC stress: {stressed}; normally: {expected}.");
     }
 
@@ -1452,7 +1456,7 @@ internal static partial class Program
 
     private static string Wrap(string body) => $"class Program {{ static int Main() {{ {body} }} }}";
 
-    private static string WrapClass(string members) => $"class Program {{ {members} }}";
+    internal static string WrapClass(string members) => $"class Program {{ {members} }}";
 }
 
 internal static class Assert

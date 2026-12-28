@@ -75,7 +75,9 @@ internal static class TestRunner
             .ToArray();
         if (addresses.Length == 0)
             return error;
-        var (_, output, _) = await Toolchain.Capture("addr2line", ["-e", program, .. addresses]);
+
+        // Calls that were replaced by the code of the function have no return address, but -i knows them.
+        var (_, output, _) = await Toolchain.Capture("addr2line", ["-i", "-e", program, .. addresses]);
         var library = Path.Combine(AppContext.BaseDirectory, "library");
         var places = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(place => place.IndexOf(" (discriminator ", StringComparison.Ordinal) is var end and >= 0 ? place[..end] : place)

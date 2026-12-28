@@ -159,7 +159,7 @@ internal static class NamespaceTests
             var second = Path.Combine(directory, "second.ava");
             var program = Path.Combine(directory, "program");
             File.WriteAllText(first, MainOf("A.F(42)"));
-            File.WriteAllText(second, "class A\n{\n    public static int F(int x)\n    {\n        return x + x - x;\n    }\n}\n");
+            File.WriteAllText(second, "class A\n{\n    public static int F(int x)\n    {\n        if (x < 0) { return F(x + 1); } return x;\n    }\n}\n");
             Assert.Equal(0, CliProgram.Main(["build", first, second, first, "-o", program]).GetAwaiter().GetResult(), "Native build failed.");
             Assert.Equal(42, Program.Run(program).ExitCode);
             var lines = Execute("objdump", "-d", "-l", "--disassemble=Ava_A_F", program);

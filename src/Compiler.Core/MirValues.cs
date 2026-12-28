@@ -65,6 +65,28 @@ internal static class MirValues
         _ => throw new InvalidOperationException($"Unknown MIR instruction {instruction.GetType().Name}."),
     };
 
+    /// <summary>Gives its results other numbers.</summary>
+    public static MirInstruction ReplaceDefinitions(MirInstruction instruction, Func<int, int> replace) => instruction switch
+    {
+        MirConstant constant => constant with { Destination = replace(constant.Destination) },
+        MirUnary unary => unary with { Destination = replace(unary.Destination) },
+        MirConversion conversion => conversion with { Destination = replace(conversion.Destination) },
+        MirBinary binary => binary with { Destination = replace(binary.Destination) },
+        MirCall call => call with { Destinations = [.. call.Destinations.Select(replace)] },
+        MirSymbolAddress address => address with { Destination = replace(address.Destination) },
+        MirAllocateObject allocation => allocation with { Destination = replace(allocation.Destination) },
+        MirAllocateArray allocation => allocation with { Destination = replace(allocation.Destination) },
+        MirScale scale => scale with { Destination = replace(scale.Destination) },
+        MirLoad load => load with { Destination = replace(load.Destination) },
+        MirOverlay overlay => overlay with { Loads = [.. overlay.Loads.Select(load => (load.Leaf, replace(load.Destination)))] },
+        MirStore or MirBoundsCheck or MirSafepoint or MirPanic => instruction,
+        _ => throw new InvalidOperationException($"Unknown MIR instruction {instruction.GetType().Name}."),
+    };
+
+    /// <summary>Whether this calls Ava code, which can lead to the function that it is in.</summary>
+    public static bool MayRecurse(MirInstruction instruction) =>
+        instruction is MirCall { IsRuntimeCall: false, Foreign: ForeignCall.None };
+
     public static MirTerminator ReplaceUses(MirTerminator terminator, Func<int, int> replace) => terminator switch
     {
         MirBranch branch => branch with { Condition = replace(branch.Condition) },

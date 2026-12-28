@@ -19,14 +19,12 @@ internal sealed class X86AssemblyEmitter
     private readonly StringBuilder output;
     private readonly MachineFunction function;
     private readonly RegisterAllocation allocation;
-    private readonly SourceSet sources;
-    private readonly InlinedLocations locations;
+    private readonly DebugInfo debugInfo;
     private readonly string symbol;
     private readonly GcMetadata metadata;
     private readonly IReadOnlyDictionary<MachineInstruction, IReadOnlyList<int>> safepointReferences;
     private readonly Dictionary<(PanicKind Kind, int SourceOffset), string> panicLabels = new();
     private readonly List<SlowPath> slowPaths = new();
-    private (int File, int Line, int Column)? lastLocation;
 
     /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
     private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int SourceOffset);
@@ -35,17 +33,15 @@ internal sealed class X86AssemblyEmitter
         StringBuilder output,
         MachineFunction function,
         RegisterAllocation allocation,
-        SourceSet sources,
-        InlinedLocations locations,
+        DebugInfo debugInfo,
         GcMetadata metadata)
     {
-        this.locations = locations;
+        this.debugInfo = debugInfo;
         this.metadata = metadata;
         safepointReferences = Liveness.FindSafepointReferences(function);
         this.output = output;
         this.function = function;
         this.allocation = allocation;
-        this.sources = sources;
         symbol = function.Symbol;
     }
 
@@ -56,10 +52,9 @@ internal sealed class X86AssemblyEmitter
     {
         var metadata = new GcMetadata();
         var output = new StringBuilder();
+        var debugInfo = new DebugInfo(output, sources, program.Locations);
         output.AppendLine(".intel_syntax noprefix");
-        output.AppendLine(".text");
-        foreach (var (index, file) in sources.AllFiles.Index())
-            output.AppendLine($".file {index + 1} \"{SourceSet.Escape(file.Name)}\"");
+        debugInfo.StartCode();
         output.AppendLine();
         output.AppendLine(".globl main");
         output.AppendLine(".type main, @function");
@@ -88,7 +83,7 @@ internal sealed class X86AssemblyEmitter
         {
             var function = InstructionSelector.Select(mirFunction);
             var allocation = RegisterAllocator.Allocate(function, registers);
-            new X86AssemblyEmitter(output, function, allocation, sources, program.Locations, metadata).EmitFunction();
+            new X86AssemblyEmitter(output, function, allocation, debugInfo, metadata).EmitFunction();
         }
 
         foreach (var thunk in program.Thunks)
@@ -103,6 +98,7 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine();
         program.Tables.Emit(output, program.ObjectTypes);
         metadata.Emit(output, program.ObjectTypes);
+        debugInfo.Emit();
         output.AppendLine();
         output.AppendLine(".section .note.GNU-stack,\"\",@progbits");
         return output.ToString();
@@ -117,7 +113,8 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine(".p2align 6");
         output.AppendLine($".type {symbol}, @function");
         output.AppendLine($"{symbol}:");
-        EmitLocation(function.SourceOffset);
+        debugInfo.StartFunction(symbol);
+        debugInfo.SetLocation(function.SourceOffset);
         EmitPrologue();
 
         for (var index = 0; index < function.Blocks.Count; index++)
@@ -127,17 +124,17 @@ internal sealed class X86AssemblyEmitter
             output.AppendLine($"{BlockLabel(block.Id)}:");
             foreach (var (instruction, sourceOffset) in block.Instructions)
             {
-                EmitLocation(sourceOffset);
+                debugInfo.SetLocation(sourceOffset);
                 EmitInstruction(instruction, sourceOffset);
             }
-            EmitLocation(block.TerminatorOffset);
+            debugInfo.SetLocation(block.TerminatorOffset);
             EmitTerminator(block.Terminator!, next);
         }
 
         foreach (var path in slowPaths)
         {
             output.AppendLine($"{path.Label}:");
-            EmitLocation(path.SourceOffset);
+            debugInfo.SetLocation(path.SourceOffset);
             foreach (var line in path.Code)
                 Line(line);
             RecordSafepoint(path.Safepoint);
@@ -148,9 +145,10 @@ internal sealed class X86AssemblyEmitter
         foreach (var ((kind, sourceOffset), label) in panicLabels)
         {
             output.AppendLine($"{label}:");
-            EmitLocation(sourceOffset);
+            debugInfo.SetLocation(sourceOffset);
             Line($"call {PanicSymbol(kind)}");
         }
+        debugInfo.EndFunction();
         output.AppendLine($".size {symbol}, .-{symbol}");
     }
 
@@ -708,15 +706,6 @@ internal sealed class X86AssemblyEmitter
     /// <summary>Distance from rbp down to the slot.</summary>
     private int SpillSlotDepth(SpillSlot slot) => (allocation.SavedRegisters.Count + slot.Index + 1) * 8;
 
-    private void EmitLocation(int sourceOffset)
-    {
-        var location = sources.Locate(locations.OffsetOf(sourceOffset));
-        if (location == lastLocation)
-            return;
-        Line($".loc {location.File + 1} {location.Line} {location.Column}");
-        lastLocation = location;
-    }
-
     private string PanicLabel(PanicKind kind, int sourceOffset)
     {
         if (!panicLabels.TryGetValue((kind, sourceOffset), out var label))
@@ -727,7 +716,11 @@ internal sealed class X86AssemblyEmitter
         return label;
     }
 
-    private void Line(string text) => output.Append("    ").AppendLine(text);
+    private void Line(string text)
+    {
+        debugInfo.BeforeInstruction();
+        output.Append("    ").AppendLine(text);
+    }
 
     private string BlockLabel(int blockId) => $".L{symbol}_B{blockId}";
 

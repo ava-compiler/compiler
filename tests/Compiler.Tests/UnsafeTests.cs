@@ -138,7 +138,7 @@ internal static partial class Program
             """, types: "class Holder { public int* P; public unsafe Holder(int* p) { P = p; } } ")),
         ("stack maps omit raw pointers", () =>
         {
-            const string body = "static void G() {{ }} static unsafe {0} F({0} p) {{ G(); G(); return p; }} static int Main() {{ return 0; }}";
+            const string body = "static void G() {{ G(); }} static unsafe {0} F({0} p) {{ G(); G(); return p; }} static int Main() {{ return 0; }}";
             static string Maps(string type) => AvaCompiler.CompileToAssembly(WrapClass(string.Format(null, body, type))).Split("ava_stack_maps:")[1].Split("ava_type_count")[0];
             Assert.Equal(Maps("long"), Maps("int*"));
             Assert.True(Maps("string") != Maps("int*"), "Expected a map that lists a reference.");
@@ -179,7 +179,7 @@ internal static partial class Program
         ("arena negative allocation", () => AssertPanicUnsafe("new Arena().Allocate(-5); return 0;", "invalid allocation size")),
         ("arena clears what was used before", () => AssertProgram("", "static unsafe int Main() { var a = new Arena(); for (var r = 0; r < 5; r++) { for (var i = 1; i < 60; i++) { var n = i * i * 37 % 9000 + r * 1000; var p = (byte*)a.Allocate(n); if ((long)p % 16L != 0L) { return 1; } for (var j = 0; j < n; j++) { if (p[j] != 0) { return 2; } p[j] = 255; } } a.Reset(); } a.Dispose(); a.Dispose(); return 42; }", 42)),
         ("arena with a size that is too large", () => AssertProgramPanic("", "static unsafe int Main() { new Arena().Allocate(9223372036854775807L); return 0; }", "out of memory")),
-        ("used library code is there", () => Assert.Contains("Arena_Allocate:", AvaCompiler.CompileToAssembly("using Ava.Memory; " + Wrap("unsafe { new Arena().Allocate(1); } return 0;")))),
+        ("used library code is there", () => Assert.Contains("Arena_Allocate:", AvaCompiler.CompileToAssembly("using Ava.Memory; " + Wrap("unsafe { new Arena().Allocate(1); new Arena().Allocate(2); } return 0;")))),
         ("unused library code is left out", () => Assert.Contains("Arena_Allocate:", AvaCompiler.CompileToAssembly(Wrap("return 0;")), negate: true)),
 
         // What safe code cannot do.

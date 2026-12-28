@@ -112,7 +112,7 @@ internal static class LibraryTests
             Assert.True(!HasScheduler("class Channel { public int Task = 42; } class Program { static int Main() => new Channel().Task; }"), "other names");
             Assert.True(!HasScheduler("class Program { [Import(\"getpid\"), Blocking] static extern int F(); static int Main() { unsafe { return F(); } } }"), "blocking call");
 
-            static bool HasScheduler(string program) => AvaCompiler.CompileToAssembly(program).Contains("Scheduler_Run:", StringComparison.Ordinal);
+            static bool HasScheduler(string program) => AvaCompiler.CompileToAssembly(program).Contains("Scheduler_RunNext:", StringComparison.Ordinal);
         }),
         ("library: the compiler does not name its types", () =>
         {

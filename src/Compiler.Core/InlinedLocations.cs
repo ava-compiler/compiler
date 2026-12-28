@@ -7,18 +7,18 @@ namespace Ava.Compiler;
 internal sealed class InlinedLocations
 {
     private readonly List<(int Offset, int Call, string Function)> entries = [];
-    private readonly Dictionary<(int, int), int> numbers = [];
+    private readonly Dictionary<(int, int, string), int> numbers = [];
 
     /// <param name="offset">Where the code is in the function that was called.</param>
     /// <param name="call">Where the call was, which can itself be a number from here.</param>
     /// <param name="function">The symbol of the function that was called.</param>
     public int Add(int offset, int call, string function)
     {
-        if (!numbers.TryGetValue((offset, call), out var number))
+        if (!numbers.TryGetValue((offset, call, function), out var number))
         {
             entries.Add((offset, call, function));
             number = -entries.Count;
-            numbers.Add((offset, call), number);
+            numbers.Add((offset, call, function), number);
         }
         return number;
     }

@@ -502,7 +502,7 @@ internal static partial class Program
             Assert.Equal(0, CliProgram.Main(["build", sourcePath, objectPath, "-o", executablePath]).GetAwaiter().GetResult(), "Native build failed.");
             var environment = new[] { ("AVA_GC_NURSERY", "1") };
             var result = Run(executablePath, [], environment);
-            AssertSurvivesStress(executablePath, result);
+            AssertSurvivesStress(executablePath, [], result);
             foreach (var registers in ScarceRegisters)
             {
                 var assemblyPath = Path.Combine(directory, "scarce.s");
@@ -510,7 +510,7 @@ internal static partial class Program
                 Assert.Equal(0, BuildNative(executablePath, assemblyPath, objectPath), "Scarce-register build failed.");
                 var scarce = Run(executablePath, [], environment);
                 Assert.True(scarce == result, $"With {registers.Length} registers: {scarce}; with all: {result}.");
-                AssertSurvivesStress(executablePath, result);
+                AssertSurvivesStress(executablePath, [], result);
             }
             return result;
         }

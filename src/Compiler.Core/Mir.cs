@@ -43,6 +43,12 @@ internal sealed record MirFunction(
     /// <summary>Whether C code calls the function, which may leave garbage above parameters smaller than an int.</summary>
     public bool IsCallback { get; init; }
 
+    /// <summary>
+    /// Whether to keep all calls of the function. Without them, the results of a benchmark could turn out to be useless,
+    /// and a debugger would not find Main and the tests.
+    /// </summary>
+    public bool IsKept { get; init; }
+
     /// <summary>The blocks where an async function pauses.</summary>
     public IReadOnlySet<int> Pauses { get; init; } = new HashSet<int>();
 
@@ -305,7 +311,7 @@ internal static class MirBuilder
 
             // Loops stop for collections at their headers. Recursion can also run for a long time.
             var isCallback = function.Symbol is CallbackSymbol;
-            if (!isCallback && blocks.SelectMany(block => block.Instructions).Any(MayRecurse))
+            if (!isCallback && blocks.SelectMany(block => block.Instructions).Any(located => MirValues.MayRecurse(located.Instruction)))
                 blocks[0].Instructions.Insert(0, new LocatedMirInstruction(new MirSafepoint(), function.Position));
 
             IReadOnlyList<MirBasicBlock> reachable = blocks
@@ -336,7 +342,7 @@ internal static class MirBuilder
                 dictionary,
                 function.ReturnType,
                 reachable,
-                function.Position) { IsCallback = isCallback, Pauses = pauses.ToHashSet() };
+                function.Position) { IsCallback = isCallback, Pauses = pauses.ToHashSet(), IsKept = function.Symbol is FunctionSymbol { Syntax: { IsBenchmark: true } or { IsTest: true } or { IsStatic: true, Name: "Main" } } };
             return new FunctionCode(Optimizer.Optimize(code), dictionarySlots, entities, methods, staticReads, lowering);
         }
 
@@ -370,9 +376,6 @@ internal static class MirBuilder
             }
             return created;
         }
-
-        private static bool MayRecurse(LocatedMirInstruction located) =>
-            located.Instruction is MirCall { IsRuntimeCall: false, Foreign: ForeignCall.None };
 
         private void BuildStatements(IEnumerable<HirStatement> statements)
         {

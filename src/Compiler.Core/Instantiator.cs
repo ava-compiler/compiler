@@ -138,15 +138,21 @@ internal sealed class Instantiator
         }
         var locations = new InlinedLocations();
         var lowerings = shapes.Values.Where(shape => shape.Lowering is not null).ToDictionary(shape => shape.Function.Symbol, shape => shape.Lowering!);
-        var functions = ProgramOptimizer.Optimize([.. shapes.Values.Select(shape => shape.Function)], tables.Describe(dispatch, objectTypes), locations);
+        var initializers = OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray();
+        var entryPointSymbol = SymbolOf(new MethodReference(entryPoint, []));
+        var functions = ProgramOptimizer.Optimize(
+            [.. shapes.Values.Select(shape => shape.Function)],
+            tables.Describe(dispatch, objectTypes),
+            initializers.Select(initializer => initializer.Symbol).Append(entryPointSymbol),
+            locations);
         return new MirProgram(
             functions.Select(function => lowerings.TryGetValue(function.Symbol, out var lower) ? lower(function) : function).ToArray(),
             thunks,
-            OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray(),
+            initializers,
             objectTypes,
             tables,
             locations,
-            SymbolOf(new MethodReference(entryPoint, [])),
+            entryPointSymbol,
             entryPoint.ReturnType != AvaType.Unit);
 
         // Callers through an interface do not know the dictionary, so a thunk supplies it.
