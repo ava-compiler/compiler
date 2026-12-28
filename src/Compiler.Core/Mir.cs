@@ -466,7 +466,8 @@ internal static class MirBuilder
 
         /// <summary>
         /// Pauses unless the task has already ended. <see cref="AsyncLowering"/> later makes the function return
-        /// there. After that, the function may turn out to be canceled, which leaves it like 'return' does.
+        /// there. After that, the function may turn out to be canceled, which leaves it like 'return' does. If
+        /// the result can hold something to dispose of, the function gets it all the same, or nobody would.
         /// </summary>
         private IReadOnlyList<int> BuildAwait(HirAwait expression)
         {
@@ -488,7 +489,10 @@ internal static class MirBuilder
             SealBlock(next);
             current = next;
 
-            var isStopped = CallTask(OwnTask, "IsStopped", awaited)[0];
+            var disposable = program.Symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Disposable)?.Instantiate([]);
+            var holdsResource = EmitBinary(
+                MirBinaryOperator.NotEqual, BuildEntity(new ResourceEntity(expression.ResultType, disposable)), EmitConstant(0, ScalarType.Long), ScalarType.Long);
+            var isStopped = CallTask(OwnTask, "IsStopped", awaited, [holdsResource])[0];
             var stop = CreateBlock();
             BranchUnless(isStopped, false, stop);
             SealBlock(stop);
@@ -1025,9 +1029,12 @@ internal static class MirBuilder
                 var address = new MirAddress(dictionary!.Value, null, 1, slot * 8);
                 return Emit(new MirLoad(NextRegister(), address, ScalarType.Long)).Destination;
             }
-            return entity is TypeIndexEntity type
-                ? EmitConstant((ulong)program.ObjectTypes.IndexOf(type.Type), ScalarType.Long)
-                : EmitSymbolAddress(program.Tables.LabelOf(entity), ScalarType.Long);
+            return entity switch
+            {
+                TypeIndexEntity type => EmitConstant((ulong)program.ObjectTypes.IndexOf(type.Type), ScalarType.Long),
+                ResourceEntity resource => EmitConstant((ulong)resource.Value, ScalarType.Long),
+                _ => EmitSymbolAddress(program.Tables.LabelOf(entity), ScalarType.Long),
+            };
         }
 
         private static bool DependsOnSharing(RuntimeEntity entity)

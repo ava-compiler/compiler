@@ -64,6 +64,31 @@ internal static class AsyncTests
         Runs("cancel at the next await", "return await TaskGroup.Open(async group => { var t = group.RunAsync(async () => { group.Cancel(); await Task.CheckCanceled(); return 1 % 0; }); return await t.Outcome() switch { None => 42, _ => 0 }; });"),
         Runs("finished task stays finished", "return await TaskGroup.Open(async group => { var t = group.RunAsync(async () => { await Task.Delay(0); group.Cancel(); return 42; }); return await t.Outcome() switch { Some(var x) => x, _ => 0 }; });"),
         Runs("canceled task cancels its waiter", "var r = await Task.Timeout(100000, async () => await TaskGroup.Open(async group => { var t = group.RunAsync(() => Later(1)); group.Cancel(); return await t; })).Outcome(); if (r is None) { return 42; } return 0;"),
+
+        // A result with something to clean up reaches a canceled task, which then stops at the next await.
+        Delivers("result", "using var r = await Open(log);"),
+        Delivers("Result with a question mark", "using var r = (await TryOpen(log))?;", "Result<int, E>", "Ok(1)"),
+        Delivers("tuple", "var (r, n) = await Pair(log); using var s = r;"),
+        Delivers("struct", "var h = await Hold(log); using var r = h.R;"),
+        Delivers("null", "var m = await Maybe(log); if (m is Res r) { using var s = r; await Task.CheckCanceled(); }"),
+        Delivers("array", "var a = await Many(log); using var r = a[0];"),
+        Delivers("interface that extends IDisposable", "using var r = await AsOther(log);"),
+        Delivers("derived class", "using var r = await Derived(log);"),
+        Delivers("generic function", "using var r = await Pass(() => Open(log));"),
+        Delivers("generic function with a Result", "using var r = (await PassAll(() => TryOpen(log)))?;", "Result<int, E>", "Ok(1)"),
+        Delivers("value type in a generic function", "var h = await Pass(() => Hold(log)); using var r = h.R;"),
+        Delivers("generic class", "using var r = await new Source<Res>(() => Open(log)).Get();"),
+        Delivers("Timeout", "using var r = await Task.Timeout(100000, () => Open(log)) switch { Some(var x) => x, None => panic() };"),
+        Delivers("Outcome", "var t = OpenShared(log); using var r = await t.Outcome() switch { Some(var x) => x, None => panic() };"),
+        Delivers("group", "using var r = await TaskGroup.Open(async g => await Open(log));"),
+        Delivers("RunAsync", "using var r = await TaskGroup.Open(async g => await g.RunAsync(() => OpenShared(log)));"),
+        Delivers("lock", "var l = new Lock<Data>(() => new Data()); using var r = await l.WithAsync(async d => await OpenShared(log));"),
+        Stops("ordinary results", "while (true) { await Now(); }"),
+        Stops("CheckCanceled", "await Task.CheckCanceled(); var x = 1 % 0;"),
+        Stops("ordinary result of a generic function", "while (true) { await Pass(() => Now()); }"),
+        Stops("ordinary object of a generic function", "while (true) { await Pass(() => Text()); }"),
+        Stops("function that returns a resource", "while (true) { await Factory(log); }"),
+        Runs("result with a type that contains itself", "var t = await Tree(); return t.Items.Length + 42;", "static async Task<Node> Tree() { await Task.Delay(0); return new Node(new Node[0](i => panic())); }", "struct Node { public Node[] Items; public Node(Node[] items) { Items = items; } }"),
         Runs("cleanup on return and break", "var log = new int[1]; var i = 0; while (true) { using var a = new Log(log, 1); await Task.Delay(0); i = i + 1; if (i == 2) { break; } } await F(log); return log[0] - 70;", "static async Task F(int[] log) { using var a = new Log(log, 2); await Task.Delay(0); return; }"),
         Runs("timers end in order", "var log = new int[1]; await TaskGroup.Open(async group => { var c = Task.Delay(30); var a = Task.Delay(10); var b = Task.Delay(20); await a; log[0] = 1; await b; log[0] = log[0] * 4; await c; log[0] = log[0] * 10 + 2; }); return log[0];"),
         Runs("many timers", "var all = new Task<int>?[200]; var i = 0; while (i < 200) { all[i] = After(i * 7919 % 50); i = i + 1; } var sum = 0; while (i > 0) { i = i - 1; if (all[i] is Task<int> t) { sum = sum + await t; } } return sum - 4900 + 42;", "static async Task<int> After(int ms) { await Task.Delay(ms); return ms; }"),
@@ -130,6 +155,45 @@ internal static class AsyncTests
 
     private static (string, Action) Runs(string name, string body, string members = "", string types = "") =>
         ($"async: {name}", () => AssertProgram(Types + types, $"{Helpers}{members} static async Task<int> Main() {{ {body} }}", 42));
+
+    private const string Resources = """
+        readonly class E : IError { public string Message() => "e"; }
+        interface IOther : IDisposable { }
+        unsafe class Count : ISendable { public int Open; public int Closed; public int After; public TaskGroup? Group; }
+        unsafe class Res : IOther, ISendable { Count c; public Res(Count c) { this.c = c; c.Open += 1; if (c.Group is TaskGroup g) { g.Cancel(); } } public void Dispose() { c.Closed += 1; } }
+        unsafe class Sub : Res, ISendable { public Sub(Count c) : base(c) { } }
+        struct Held { public int N; public Res R; public Held(Res r) { N = 1; R = r; } }
+        class Source<T>(() -> Task<T> f) { () -> Task<T> f = f; public async Task<T> Get() { var x = await f(); return x; } }
+
+        """;
+
+    private const string Openers = """
+        static async Task<Res> Open(Count c) { await Task.Delay(0); return new Res(c); }
+        static async Task<Res> OpenShared(Count c) { await Task.Delay(0); return new Res(c); }
+        static async Task<Result<Res, E>> TryOpen(Count c) { await Task.Delay(0); return Ok(new Res(c)); }
+        static async Task<(Res, int)> Pair(Count c) { await Task.Delay(0); return (new Res(c), 1); }
+        static async Task<Held> Hold(Count c) { await Task.Delay(0); return new Held(new Res(c)); }
+        static async Task<Res?> Maybe(Count c) { await Task.Delay(0); return new Res(c); }
+        static async Task<Res[]> Many(Count c) { await Task.Delay(0); return new Res[] { new Res(c) }; }
+        static async Task<IOther> AsOther(Count c) { await Task.Delay(0); return new Res(c); }
+        static async Task<Sub> Derived(Count c) { await Task.Delay(0); return new Sub(c); }
+        static async Task<() -> Res> Factory(Count c) => () => new Res(c);
+        static async Task<int> Now() => 1;
+        static async Task<string> Text() => "a";
+        static async Task<T> Pass<T>(() -> Task<T> f) { var x = await f(); return x; }
+        static async Task<Result<T, X>> PassAll<T, X>(() -> Task<Result<T, X>> f) { var x = (await f())?; return Ok(x); }
+
+        """;
+
+    /// <summary>The group is canceled when the resource is created, so before the await that waits for it goes on.</summary>
+    private static (string, Action) Delivers(string name, string body, string result = "int", string value = "1") => ($"async: canceled task gets its result: {name}", () => AssertProgram(
+        Types + Resources, $"{Helpers}{Openers} static async Task<{result}> Run(Count log) {{ {body} await Task.CheckCanceled(); log.After += 1; return {value}; }} " +
+        "static async Task<int> Main() { var log = new Count(); var isCanceled = await TaskGroup.Open(async group => { log.Group = group; var t = group.RunAsync(() => Run(log)); return await t.Outcome() is None; }); " +
+        "if (isCanceled && log.Open == 1 && log.Closed == 1 && log.After == 0) { return 42; } return 1 + log.Open * 2 + log.Closed * 4 + log.After * 8; }", 42));
+
+    private static (string, Action) Stops(string name, string body) => ($"async: canceled task stops: {name}", () => AssertProgram(
+        Types + Resources, $"{Helpers}{Openers} static async Task<int> Run(Count log) {{ {body} return 1; }} " +
+        "static async Task<int> Main() { var log = new Count(); return await TaskGroup.Open(async group => { var t = group.RunAsync(async () => { group.Cancel(); return await Run(log); }); return await t.Outcome() switch { None => 42, Some(_) => 1 }; }); }", 42));
 
     private static (string, Action) Rejects(string name, string body, string message, string members = "", string types = "") =>
         ($"async rejects: {name}", () => AssertProgramError(Types + types, $"{Helpers}{members} static async Task<int> Main() {{ {body} }}", message));

@@ -1765,6 +1765,7 @@ class Program
 
 `group.Cancel()` cancels the tasks of a group and of the groups inside it. A canceled task stops at its next `await`, or at the one where it is paused. It leaves the function there as `return` does, so [`using`](#cleanup-with-using) cleans up. A task that finishes before it reaches an `await` keeps its result.
 
+- If the awaited task has finished with a result that can hold something `IDisposable`, such as an open file, the `await` still gives it to the canceled task. Otherwise nobody could clean it up. That includes a `Result`, tuple, struct, array, or generic type with such a type in it. The task stops at its next other `await`.
 - Awaiting a canceled task cancels the task that awaits it. `task.Outcome()` gives `None` instead.
 - If the function given to `TaskGroup.Open` is canceled, so is the rest of its group.
 - `Task.Timeout` waits until the canceled function has cleaned up. It gives `None`, or `Some(result)` if the function still finished.

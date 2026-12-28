@@ -12,7 +12,7 @@ internal abstract record RuntimeEntity
     public abstract RuntimeEntity Rewrite(Func<AvaType, AvaType?> replace);
 }
 
-/// <summary>The number in the header of objects of the type. Every other entity is an address.</summary>
+/// <summary>The number in the header of objects of the type. This and <see cref="ResourceEntity"/> are numbers, and the others are addresses.</summary>
 internal sealed record TypeIndexEntity(AvaType Type) : RuntimeEntity
 {
     public override RuntimeEntity Rewrite(Func<AvaType, AvaType?> replace) => new TypeIndexEntity(Type.Rewrite(replace));
@@ -40,6 +40,36 @@ internal sealed record TypeTestEntity(AvaType Type) : RuntimeEntity
     {
         var wanted = Type is NullableType nullable ? nullable.Element : Type;
         return objectType.SelfAndBases().Contains(wanted) || objectType.FindInterfaces().Contains(wanted);
+    }
+}
+
+/// <summary>
+/// 1 if a value of the type can hold something that must be disposed of, and 0 if not. Losing such a value
+/// would leak it.
+/// </summary>
+/// <param name="Disposable">The interface that types with cleanup implement, or null if no package has one.</param>
+internal sealed record ResourceEntity(AvaType Type, AvaType? Disposable) : RuntimeEntity
+{
+    public override RuntimeEntity Rewrite(Func<AvaType, AvaType?> replace) => new ResourceEntity(Type.Rewrite(replace), Disposable);
+
+    public int Value => Disposable is not null && HoldsResource(Type, []) ? 1 : 0;
+
+    private bool HoldsResource(AvaType type, HashSet<AvaType> visited)
+    {
+        // A struct can have a list of itself, even with ever larger type arguments.
+        if (!visited.Add(type) || type.CountParts() > AvaType.MaximumParts)
+            return false;
+        if (type.FindInterfaces().Contains(Disposable))
+            return true;
+        IEnumerable<AvaType> parts = type switch
+        {
+            NullableType nullable => [nullable.Element],
+            ArrayType array => [array.Element],
+            SliceType slice => [slice.Element],
+            AggregateType aggregate => aggregate.Declarations.Select(field => field.Type),
+            _ => [],
+        };
+        return parts.Concat(type is IDeclaredType declared ? declared.Arguments : []).Any(part => HoldsResource(part, visited));
     }
 }
 
@@ -101,7 +131,12 @@ internal sealed class RuntimeTables
         {
             dictionaryLines.Add($"{LabelOf(new DictionaryEntity(method))}:");
             foreach (var slot in slots)
-                dictionaryLines.Add($"    .quad {(slot is TypeIndexEntity type ? Number(objectTypes.IndexOf(type.Type)) : LabelOf(slot))}");
+                dictionaryLines.Add($"    .quad {slot switch
+                {
+                    TypeIndexEntity type => Number(objectTypes.IndexOf(type.Type)),
+                    ResourceEntity resource => Number(resource.Value),
+                    _ => LabelOf(slot),
+                }}");
         }
 
         output.AppendLine(".section .data.rel.ro, \"aw\"");

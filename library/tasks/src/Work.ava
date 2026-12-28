@@ -127,8 +127,9 @@ internal unsafe abstract class Work : Shared, ISendable
         isPausing = true;
     }
 
-    // Called by 'await' when the function goes on. Returns whether it has to end instead.
-    internal bool IsStopped(Work awaited) => !awaited.isFinished || awaited.isCanceled || group.IsCanceled;
+    // Called by 'await' when the function goes on. Returns whether it has to end instead. A result that must be
+    // disposed of still reaches a canceled function, whose cleanup then sees to that.
+    internal bool IsStopped(Work awaited, bool holdsResource) => !awaited.isFinished || awaited.isCanceled || (group.IsCanceled && !holdsResource);
 
     internal void Stop()
     {
