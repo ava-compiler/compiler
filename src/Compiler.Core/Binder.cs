@@ -8,10 +8,7 @@ internal static class Binder
     public static HirProgram Bind(IReadOnlyList<SourceFile> files, CompilationMode mode)
     {
         var symbols = new ProgramSymbols(files);
-
-        // The package of the scheduler mentions tasks whether or not anything uses them.
-        var schedulerPackage = symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Scheduler)?.Syntax.Package;
-        var usesTasks = files.Any(file => file.UsesTasks && (file.Package != schedulerPackage || file.Package.IsProgram));
+        var hooks = symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Scheduler) is { } scheduler ? SchedulerHooks.Create(symbols, scheduler) : null;
         var functions = new Dictionary<CallableSymbol, HirFunction>();
         var main = mode == CompilationMode.Program ? FindMain(symbols) : null;
         var tests = FindTests(symbols).ToArray();
@@ -28,15 +25,16 @@ internal static class Binder
                     chains.Add(constructor, binder.ChainedConstructor);
             }
             foreach (var function in type.Functions.Values.Where(function => function.IsForeign))
-                functions.Add(function, ForeignFunctions.CreateWrapper(
-                    function,
-                    usesTasks && function.Syntax.IsBlocking && !ForeignFunctions.IsRuntime(function)
-                        ? symbols.CallLibrary(symbols.Types.Names.FindMarked(LanguageTypes.Scheduler, function.Position).Instantiate([]), "BeginBlocking")
-                        : null));
+                functions.Add(function, ForeignFunctions.CreateWrapper(function, hooks));
             foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract && !function.IsForeign))
                 functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
             foreach (var initializer in type.StaticInitializers)
                 functions.Add(initializer, Bind(symbols, type, initializer, binder => binder.BindStaticInitializer(initializer)).Function);
+        }
+        if (hooks is not null)
+        {
+            foreach (var hook in new[] { hooks.Run, hooks.BeginBlocking, hooks.EndBlocking })
+                functions.Add(hook.Symbol, hook);
         }
         CheckChains(chains);
         CheckBaseCalls(binders);
@@ -45,19 +43,19 @@ internal static class Binder
         {
             entryPoint = null;
         }
-        else if (main is not null && main.ReturnType is not UnionType && !usesTasks)
+        else if (main is not null && main.ReturnType is not UnionType && !TaskRules.IsTask(main.ReturnType) && hooks is null)
         {
             entryPoint = main;
         }
         else
         {
             var wrapper = main is null
-                ? new HirFunction(new EntryPointSymbol(tests[0]), AvaType.Int, [], RunTests(symbols, tests, usesTasks), tests[0].Position)
-                : new HirFunction(new EntryPointSymbol(main), AvaType.Int, [], Run(symbols, main, usesTasks, 0), main.Position);
+                ? new HirFunction(new EntryPointSymbol(tests[0]), AvaType.Int, [], RunTests(symbols, tests, hooks), tests[0].Position)
+                : new HirFunction(new EntryPointSymbol(main), AvaType.Int, [], Run(symbols, main, hooks, 0), main.Position);
             functions.Add(wrapper.Symbol, wrapper);
             entryPoint = wrapper.Symbol;
         }
-        return new HirProgram(symbols, functions, entryPoint) { Tests = tests.Select(test => $"{test.Owner.FullName}.{test.Name}").ToArray() };
+        return new HirProgram(symbols, functions, entryPoint) { Tests = tests.Select(test => $"{test.Owner.FullName}.{test.Name}").ToArray(), Scheduler = hooks?.Instance };
     }
 
     /// <summary>
@@ -136,7 +134,7 @@ internal static class Binder
     }
 
     /// <summary>Runs only the test whose number the runtime was given, so that each has a process of its own.</summary>
-    private static List<HirStatement> RunTests(ProgramSymbols symbols, IReadOnlyList<FunctionSymbol> tests, bool usesTasks)
+    private static List<HirStatement> RunTests(ProgramSymbols symbols, IReadOnlyList<FunctionSymbol> tests, SchedulerHooks? hooks)
     {
         var position = tests[0].Position;
         var chosen = new VariableSymbol(0, "chosen", AvaType.Int);
@@ -145,7 +143,7 @@ internal static class Binder
         {
             var isChosen = new HirBinary(
                 HirBinaryOperator.Equal, new HirVariable(chosen), new HirLiteral((ulong)index, ScalarType.Int), AvaType.Bool);
-            body.Add(new HirIf(isChosen, Run(symbols, test, usesTasks, 1 + index * 2), [], position));
+            body.Add(new HirIf(isChosen, Run(symbols, test, hooks, 1 + index * 2), [], position));
         }
         body.Add(new HirReturn(new HirLiteral(2, ScalarType.Int), position));
         return body;
@@ -156,7 +154,7 @@ internal static class Binder
     /// prints e's message and exits with 1 (D64), and so does a function that was canceled.
     /// </summary>
     /// <param name="variableId">The first of the two numbers for the variables that this needs.</param>
-    private static List<HirStatement> Run(ProgramSymbols symbols, FunctionSymbol main, bool usesTasks, int variableId)
+    private static List<HirStatement> Run(ProgramSymbols symbols, FunctionSymbol main, SchedulerHooks? hooks, int variableId)
     {
         var position = main.Position;
         var body = new List<HirStatement>();
@@ -164,14 +162,10 @@ internal static class Binder
         var call = new HirCall(new MethodReference(main, []), [], [], main.ReturnType);
         var returned = new VariableSymbol(variableId, "returned", main.ReturnType);
         body.Add(new HirLocalDeclaration(returned, call, position));
-        if (usesTasks)
-        {
-            var definition = symbols.Types.Names.FindMarked(LanguageTypes.Scheduler, position);
-            var scheduler = definition.Instantiate([]);
-            var instance = new HirStaticField(
-                scheduler, definition.StaticFields.FindIndex(field => field.Name == LanguageTypes.SchedulerInstance), scheduler);
-            body.Add(new HirExpressionStatement(symbols.CallLibrary(scheduler, "Run", instance), position));
-        }
+        if (hooks is not null)
+            body.Add(new HirExpressionStatement(SchedulerHooks.Call(hooks.Run), position));
+        else if (symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Task) is not null)
+            symbols.Types.Names.FindMarked(LanguageTypes.Scheduler, position); // Reports that nothing could run the tasks.
         HirExpression result = new HirVariable(returned);
         if (TaskRules.IsTask(main.ReturnType))
         {
@@ -180,7 +174,7 @@ internal static class Binder
                 [Execute(main.Syntax.IsTest && variableId != 0 ? "ava_print_test_canceled" : "ava_print_canceled"), Exit(1)],
                 [],
                 position));
-            result = symbols.CallLibrary(main.ReturnType, "Result", result);
+            result = symbols.CallLibrary(main.ReturnType, LanguageTypes.TaskResult, result);
         }
         if (result.Type is UnionType resultType)
         {

@@ -155,6 +155,37 @@ internal sealed class EntryPointSymbol(FunctionSymbol main)
     protected internal override string NamePart => "main_entry";
 }
 
+/// <summary>What the scheduler does around the program's own code. It does nothing if the program cannot start tasks.</summary>
+internal sealed class SchedulerHookSymbol(TypeDefinition scheduler, string name)
+    : CallableSymbol(scheduler, [], AvaType.Unit, [], scheduler.Syntax.Position)
+{
+    protected internal override string NamePart => $"{name}_hook";
+}
+
+/// <param name="Run">Runs every task until it has ended.</param>
+/// <param name="BeginBlocking">Lets another thread go on with the tasks while this one is in a C function.</param>
+internal sealed record SchedulerHooks(StaticEntity Instance, HirFunction Run, HirFunction BeginBlocking, HirFunction EndBlocking)
+{
+    public static SchedulerHooks Create(ProgramSymbols symbols, TypeDefinition definition)
+    {
+        var scheduler = definition.Instantiate([]);
+        var field = definition.StaticFields.FindIndex(field => field.Name == LanguageTypes.SchedulerInstance);
+        return new SchedulerHooks(
+            new StaticEntity(scheduler, field),
+            CreateHook("run", symbols.CallLibrary(scheduler, "Run", new HirStaticField(scheduler, field, scheduler))),
+            CreateHook("begin", symbols.CallLibrary(scheduler, "BeginBlocking")),
+            CreateHook("end", new HirRuntimeCall("ava_pool_unblock", [], AvaType.Unit)));
+
+        HirFunction CreateHook(string name, HirExpression call)
+        {
+            var symbol = new SchedulerHookSymbol(definition, name);
+            return new HirFunction(symbol, AvaType.Unit, [], [new HirExpressionStatement(call, symbol.Position)], symbol.Position);
+        }
+    }
+
+    public static HirCall Call(HirFunction hook) => new(new MethodReference(hook.Symbol, []), [], [], AvaType.Unit);
+}
+
 internal sealed record TypeMembers(
     TypeDefinition Definition,
     IReadOnlyDictionary<string, TypeParameterType> Scope,

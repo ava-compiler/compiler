@@ -13,6 +13,9 @@ internal sealed record HirProgram(
 {
     /// <summary>The names of the tests, whose numbers are their places here.</summary>
     public IReadOnlyList<string> Tests { get; init; } = [];
+
+    /// <summary>The field with the only scheduler. Code that cannot reach it cannot start tasks. Null without a scheduler.</summary>
+    public StaticEntity? Scheduler { get; init; }
 }
 
 internal sealed record HirFunction(

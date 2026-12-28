@@ -11,4 +11,8 @@
     <None Include="../../LANGUAGE.md" Link="LANGUAGE.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../examples/*.ava" LinkBase="examples" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../../src/Compiler.Core/*.cs" LinkBase="compiler" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

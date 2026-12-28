@@ -48,7 +48,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
                 throw new CompilationException($"'{Current.Text}' must come before the file's types.", Current.Position);
             types.Add(ParseTypeDeclaration() with { Namespace = name?.Text ?? "", Package = package });
         }
-        return new SourceFile(name?.Text ?? "", name?.Position ?? 0, usings, types, tokens.Any(token => token.Text is "Task" or "TaskGroup" or "Channel" or "async")) { Package = package };
+        return new SourceFile(name?.Text ?? "", name?.Position ?? 0, usings, types) { Package = package };
     }
 
     private bool IsNamespace => Current is { Kind: TokenKind.Identifier, Text: "namespace" };

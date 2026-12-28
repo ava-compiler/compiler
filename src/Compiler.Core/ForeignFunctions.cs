@@ -62,7 +62,7 @@ internal static class ForeignFunctions
     /// of the call, because C needs a zero after the text and an address that does not change.
     /// </summary>
     /// <param name="beforeBlocking">Lets another thread run tasks in the meantime, or null if there are no tasks.</param>
-    public static HirFunction CreateWrapper(FunctionSymbol function, HirExpression? beforeBlocking)
+    public static HirFunction CreateWrapper(FunctionSymbol function, SchedulerHooks? hooks)
     {
         var position = function.Position;
         var parameters = CreateParameters(WrapperParameterTypes(function));
@@ -82,11 +82,11 @@ internal static class ForeignFunctions
             arguments.Add(ToForeign(argument));
         }
         var call = new HirForeignCall(function.Syntax.Import!, function.Syntax.IsBlocking, arguments, ForeignType(function.ReturnType));
-        var cleanup = copies.Select(copy => new HirRuntimeCall("ava_string_free_copy", [copy], AvaType.Unit));
-        if (function.Syntax.IsBlocking && beforeBlocking is not null)
+        var cleanup = copies.Select<HirExpression, HirExpression>(copy => new HirRuntimeCall("ava_string_free_copy", [copy], AvaType.Unit));
+        if (function.Syntax.IsBlocking && !IsRuntime(function) && hooks is not null)
         {
-            body.Add(new HirExpressionStatement(beforeBlocking, position));
-            cleanup = cleanup.Prepend(new HirRuntimeCall("ava_pool_unblock", [], AvaType.Unit));
+            body.Add(new HirExpressionStatement(SchedulerHooks.Call(hooks.BeginBlocking), position));
+            cleanup = cleanup.Prepend<HirExpression>(SchedulerHooks.Call(hooks.EndBlocking));
         }
         AddCallAndReturn(body, call, function.ReturnType, parameters.Length, cleanup, position);
         return new HirFunction(function, function.ReturnType, parameters, body, position);

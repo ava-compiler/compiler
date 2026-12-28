@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using static Ava.Compiler.Tests.Program;
 
 namespace Ava.Compiler.Tests;
@@ -88,6 +89,45 @@ internal static class LibraryTests
         ("library: types of the program do not get into it", () => Assert.Equal(42, Run(
             "namespace N.M; public class U { public static int G() => T.F(); } public class T { public static int F() => 40; }",
             "namespace N; public class T { public static int F() => 2; } class Program { static int Main() => M.U.G() + T.F(); }"))),
+        ("library: tasks of another name", () =>
+        {
+            var directory = Path.Combine(AppContext.BaseDirectory, "library", "tasks", "src");
+            var package = new Package("ava/tasks") { NeedsNamespaces = true };
+            var files = Directory.GetFiles(directory, "*.ava").Order(StringComparer.Ordinal).Select(path => new SourceText(
+                path, Regex.Replace(File.ReadAllText(path), @"\bTask(Group)?\b", "Job$1").Replace("[Language(\"Job\")]", "[Language(\"Task\")]", StringComparison.Ordinal)) { Package = package }).ToArray();
+            var library = Library.Installed.With(files, "");
+
+            // Nothing in this program but the call says that there are tasks, so Main must still wait for them.
+            const string Program = "class Program { static int Main() { var t = JobGroup.Open(g => g.Run(() => VALUE)); return 42; } }";
+            Assert.True(Run(library, Program.Replace("VALUE", "1 % 0", StringComparison.Ordinal)) != 42, "The task did not run.");
+            Assert.Equal(42, Run(library, Program.Replace("VALUE", "1", StringComparison.Ordinal)));
+        }),
+        ("library: the scheduler is only in programs that can start tasks", () =>
+        {
+            Assert.True(HasScheduler("class Program { static async Task Main() { await Task.Delay(0); } }"), "async Main");
+            Assert.True(!HasScheduler("class Program { static int Main() => 42; }"), "no tasks");
+            Assert.True(!HasScheduler("class Channel { public int Task = 42; } class Program { static int Main() => new Channel().Task; }"), "other names");
+            Assert.True(!HasScheduler("class Program { [Import(\"getpid\"), Blocking] static extern int F(); static int Main() { unsafe { return F(); } } }"), "blocking call");
+
+            static bool HasScheduler(string program) => AvaCompiler.CompileToAssembly(program).Contains("Scheduler_Run:", StringComparison.Ordinal);
+        }),
+        ("library: the compiler does not name its types", () =>
+        {
+            var types = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "library"), "*.ava", SearchOption.AllDirectories)
+                .SelectMany(path => Regex.Matches(File.ReadAllText(path), @"^[a-z ]*\b(?:class|struct|union|interface|enum) (\w+)", RegexOptions.Multiline))
+                .Select(match => match.Groups[1].Value).ToHashSet();
+            Assert.True(types.Contains("Task") && types.Contains("Dictionary") && types.Contains("Option"), "Did not find the library.");
+            var sources = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "compiler"), "*.cs");
+            Assert.True(sources.Length > 20, "Did not find the compiler.");
+
+            // LanguageTypes.cs has the names that [Language] can give to types, whatever the types are called.
+            foreach (var path in sources.Where(path => Path.GetFileName(path) != "LanguageTypes.cs"))
+            {
+                var code = string.Join('\n', File.ReadLines(path).Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+                foreach (Match text in Regex.Matches(code, "\"(\\w+)\""))
+                    Assert.True(!types.Contains(text.Groups[1].Value), $"{Path.GetFileName(path)} knows the library's type {text.Value}.");
+            }
+        }),
         ("library: needs a namespace", () => Fails("public class T { }", "class Program { static int Main() => 1; }", "The files of a package need a 'namespace'")),
         ("library: message about a file in it", () =>
         {
@@ -172,7 +212,9 @@ internal static class LibraryTests
     }
 
     /// <summary>Runs a program that is compiled with only this library, and returns its exit code.</summary>
-    private static int Run(string library, string program)
+    private static int Run(string library, string program) => Run(CreateLibrary(library), program);
+
+    private static int Run(Library library, string program)
     {
         var directory = Path.Combine(Path.GetTempPath(), $"ava-tests-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
@@ -180,7 +222,7 @@ internal static class LibraryTests
         {
             var assemblyPath = Path.Combine(directory, "program.s");
             var executablePath = Path.Combine(directory, "program");
-            File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(new SourceSet([new SourceText("main.ava", program)], CreateLibrary(library))));
+            File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(new SourceSet([new SourceText("main.ava", program)], library)));
             Assert.Equal(0, BuildNative(executablePath, assemblyPath), "Native build failed.");
             return Program.Run(executablePath, [], [("AVA_GC_STRESS", "1")]).ExitCode;
         }

@@ -27,13 +27,11 @@ internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, 
 /// <summary><c>[Name]</c> or <c>[Name(arguments)]</c>.</summary>
 internal sealed record AttributeSyntax(string Name, IReadOnlyList<ExpressionSyntax> Arguments, int Position);
 
-/// <param name="UsesTasks">Whether it mentions a type for tasks, without which there cannot be any.</param>
 internal sealed record SourceFile(
     string Namespace,
     int NamespacePosition,
     IReadOnlyList<UsingSyntax> Usings,
-    IReadOnlyList<TypeDeclarationSyntax> Types,
-    bool UsesTasks)
+    IReadOnlyList<TypeDeclarationSyntax> Types)
 {
     /// <summary>The position of the file's first character.</summary>
     public int Start { get; init; }

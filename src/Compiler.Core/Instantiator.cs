@@ -24,6 +24,10 @@ internal sealed class Instantiator
     private readonly List<StaticEntity> statics = new();
     private readonly HashSet<StaticEntity> knownStatics = new();
 
+    // The calls of the scheduler wait here until it is known whether the rest of the program can start tasks.
+    private readonly List<MethodReference> pendingHooks = new();
+    private bool? canStartTasks;
+
     private sealed record ActualUses(
         IReadOnlyList<MethodReference> Methods,
         IReadOnlyList<DispatchEntity> Dispatches,
@@ -89,7 +93,20 @@ internal sealed class Instantiator
 
             // Taking the newest first reaches the size limit soon if this never ends. Taking the
             // oldest first would go through exponentially many instantiations before that.
-            while (pendingMethods.TryPop(out var next))
+            ProcessPending();
+        }
+        canStartTasks = program.Scheduler is not null && knownStatics.Contains(program.Scheduler);
+        pendingHooks.ForEach(pendingMethods.Push);
+        ProcessPending();
+    }
+
+    private void ProcessPending()
+    {
+        while (pendingMethods.TryPop(out var next))
+        {
+            if (next.Symbol is SchedulerHookSymbol && canStartTasks is null)
+                pendingHooks.Add(next);
+            else
                 Process(next);
         }
     }
@@ -274,6 +291,7 @@ internal sealed class Instantiator
         UnboxingSymbol unboxing => CreateUnboxing(unboxing),
         LambdaSymbol lambda => lambda.Function!,
         CallbackSymbol callback => ForeignFunctions.CreateCallback(callback),
+        SchedulerHookSymbol when canStartTasks == false => program.Functions[symbol] with { Body = [] },
         _ => program.Functions[symbol],
     };
 

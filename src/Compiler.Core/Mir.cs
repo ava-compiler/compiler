@@ -498,7 +498,7 @@ internal static class MirBuilder
             CallTask(OwnTask, "Stop");
             SetTerminator(current, new MirReturn([]));
             current = next;
-            return CallTask((type, awaited), "Result");
+            return CallTask((type, awaited), LanguageTypes.TaskResult);
         }
 
         /// <summary>Runs the cleanups after the first ones, innermost first, before control leaves them.</summary>

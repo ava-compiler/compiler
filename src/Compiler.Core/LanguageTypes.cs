@@ -17,6 +17,9 @@ internal static class LanguageTypes
     /// <summary>The field of the scheduler that holds the only one there is.</summary>
     public const string SchedulerInstance = "instance";
 
+    /// <summary>The function of a task that returns what its function returned.</summary>
+    public const string TaskResult = "Result";
+
     public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler, Text];
 
     public static void Check(TypeMembers type)
@@ -38,7 +41,7 @@ internal static class LanguageTypes
                 break;
             case Task:
                 Require(definition.Syntax is { Kind: DeclarationKind.Class, IsSealed: true } && definition.Parameters.Count == 1, "a sealed class with one type parameter");
-                RequireFunctions("Create", "Start", "Complete", "Pause", "IsStopped", "Stop", "Result", "WasCanceled");
+                RequireFunctions("Create", "Start", "Complete", "Pause", "IsStopped", "Stop", TaskResult, "WasCanceled");
                 break;
             case Scheduler:
                 Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
