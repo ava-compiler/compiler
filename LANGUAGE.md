@@ -2112,7 +2112,7 @@ class Program
 | `TcpListener.Listen(address)` | A `TcpListener`, to which others can connect |
 | `await listener.Accept()` | A `TcpStream` for the next connection |
 | `await TcpStream.Connect(address)` | A `TcpStream`. It tries every address that a name has |
-| `await stream.Read(slice)` | How many bytes it put into the slice, which is at least one unless the slice is empty. 0 means that the other side has finished |
+| `await stream.Read(slice)` | How many bytes it put into the slice, which is at least one. 0 means that the other side has finished |
 | `await stream.Write(slice)` | Nothing. It writes everything |
 | `UdpSocket.Bind(address)` | A `UdpSocket`, for single messages, which can get lost |
 | `await socket.SendTo(slice, address)` | Nothing. The address is an `Address` |
@@ -2124,7 +2124,7 @@ class Program
 - **Closing:** all three types are `IDisposable`. Closing one while other tasks use it is safe, and gives them an error of the kind `Closed`.
 - **Sharing:** tasks can share all three, for example to read in one and write in another. If two write to a stream at the same time, their bytes can mix.
 - **Servers:** call the function for a new connection directly, as with `_ = Echo(...)`, so that its `using` closes the connection in any case. `group.RunAsync` does not call a function any more once the group is canceled.
-- **Time limits:** use `Task.Timeout`. A canceled `Read`, `Write`, or `ReceiveFrom` may already have moved some bytes, so close a stream after that. Looking up a name cannot be interrupted, so a time limit for `Connect` or `Find` can take longer if no name server answers.
+- **Time limits:** use `Task.Timeout`. A canceled `Read`, `Write`, or `ReceiveFrom` may already have moved some bytes, so close a stream after that. Looking up a name goes on after its task is canceled, and the program ends only after that.
 
 ## Panics
 
@@ -2140,7 +2140,8 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - in unsafe code, a negative allocation size or a disposed arena;
 - a negative delay, or using a task group that has ended;
 - a channel without room for a value;
-- using a [file](#files-and-the-console) that is closed, or console output that cannot be written;
+- reading from a [file](#files-and-the-console) or [stream](#network) into an empty slice;
+- using a file that is closed, or console output that cannot be written;
 - a missing element or key of a [collection](#collections), or a change to one during `foreach`;
 - a failed check of [`Ava.Testing`](#tests);
 - using a lock again while having it, or `WithAsync` with a spin lock;

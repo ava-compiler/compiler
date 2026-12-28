@@ -9,6 +9,9 @@ public unsafe sealed class TcpStream : IDisposable, ISendable
 
     public Address RemoteAddress { get; }
 
+    [Import("ava_panic_with"), Direct]
+    static extern void Fail(string message);
+
     internal TcpStream(Socket socket, Address remote)
     {
         this.socket = socket;
@@ -58,6 +61,11 @@ public unsafe sealed class TcpStream : IDisposable, ISendable
     // Waits until there is something, and returns how many bytes that is. 0 means that the other side has finished.
     public async Task<Result<int, NetworkError>> Read(Slice<byte> target)
     {
+        if (target.Length == 0)
+        {
+            // The result would look like the end.
+            Fail("Ava panic: cannot read into an empty slice");
+        }
         using var use = new SocketUse(socket);
         if (socket.IsLongTurn())
         {

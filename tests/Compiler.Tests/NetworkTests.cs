@@ -187,23 +187,55 @@ internal static class NetworkTests
         ("network: connecting without IPv6", () =>
         {
             // 'localhost' often stands for ::1 first, for which there is no socket here.
-            var directory = Directory.CreateTempSubdirectory("ava-network-");
-            try
+            WithForeign("#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <errno.h>\nint socket(int f, int t, int p) { if (f == 10) { errno = EAFNOSUPPORT; return -1; } return ((int (*)(int, int, int))dlsym(RTLD_NEXT, \"socket\"))(f, t, p); }", library =>
             {
-                var source = Path.Combine(directory.FullName, "socket.c");
-                var library = Path.Combine(directory.FullName, "socket.so");
-                File.WriteAllText(source, "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <errno.h>\nint socket(int f, int t, int p) { if (f == 10) { errno = EAFNOSUPPORT; return -1; } return ((int (*)(int, int, int))dlsym(RTLD_NEXT, \"socket\"))(f, t, p); }");
-                Assert.Equal(0, Run("cc", ["-shared", "-fPIC", source, "-o", library, "-ldl"]).ExitCode);
                 var program = "using Ava.Net; class Program { static async Task<Result<int, NetworkError>> Go() { var l = TcpListener.Listen(\"127.0.0.1:0\")?; var a = \"localhost:\" + l.LocalAddress.Port; using (var s = (await TcpStream.Connect(a))?) { } l.Dispose(); return await TcpStream.Connect(a) switch { Err({ Kind: NetworkErrorKind.Refused }) => Ok(42), _ => Ok(1) }; } static async Task<int> Main() => await Go() switch { Ok(var n) => n, Err(_) => 2 }; }";
                 Assert.Equal((42, ""), BuildAndRun(program, [("LD_PRELOAD", library)]));
-            }
-            finally
-            {
-                directory.Delete(recursive: true);
-            }
+            });
         }),
+        // No name server is asked, because this takes the place of the system's function.
+        ("network: canceled while looking up a name", () => WithForeign("#include <unistd.h>\nint getaddrinfo(const char *n, const char *s, const int *h, void **r) { if (*h == 0) sleep(2); return -2; }", library =>
+        {
+            const string Program = """
+                using Ava.Net;
+                class Program {
+                    [Import("time")] static extern long Time(long* t);
+                    static long Now() { unsafe { return Time(null); } }
+                    static async Task<int> Main() {
+                        var start = Now();
+                        for (var i = 0; i < 3; i++) {
+                            if (!(await Task.Timeout(20, () => TcpStream.Connect("slow.test:80")) is None) || !(await Task.Timeout(20, () => Address.Find("slow.test:80")) is None)) { return 1; }
+                        }
+                        if (Now() - start > 1) { return 2; }
+                        if (await Address.Find("slow.test:80") is Err({ Kind: NetworkErrorKind.NotFound })) { return 42; }
+                        return 3;
+                    }
+                }
+                """;
+            foreach (var threads in new[] { "1", "4" })
+                Assert.Equal((42, ""), BuildAndRun(Program, [("LD_PRELOAD", library), ("AVA_THREADS", threads)], stress: false));
+        })),
+        ("network: reading into nothing", () => AssertProgramPanic("using Ava.Net;", Pair + "static async Task Main() { if (await Connect() is Ok((var a, var b))) { _ = await a.Read(new byte[0][..]); } }", "cannot read into an empty slice")),
         ("network: buffers are not shared", () => AssertProgramError("using Ava.Net;", "static async Task<Result<(), NetworkError>> F(TcpStream s) { var b = new byte[4]; var t = s.Read(b[..]); b[0] = 1; (await t)?; return Ok(()); } static void Main() { }", "not sendable")),
     ];
+
+    /// <summary>Passes the path of a library with C functions that can take the place of the system's.</summary>
+    private static void WithForeign(string code, Action<string> action)
+    {
+        var directory = Directory.CreateTempSubdirectory("ava-network-");
+        try
+        {
+            var source = Path.Combine(directory.FullName, "foreign.c");
+            var library = Path.Combine(directory.FullName, "foreign.so");
+            File.WriteAllText(source, code);
+            Assert.Equal(0, Run("cc", ["-shared", "-fPIC", source, "-o", library, "-ldl"]).ExitCode);
+            action(library);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 
     private static (string, Action) Runs(string name, string body, string members = "", bool stress = true) => ($"network: {name}", () =>
     {

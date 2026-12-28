@@ -20,6 +20,12 @@ internal unsafe sealed class Lookup
     [Import("gai_strerror")]
     static extern byte* Describe(int code);
 
+    [Import("ava_task_group"), Direct]
+    static extern TaskGroup? FindTaskGroup();
+
+    [Import("ava_set_task_group"), Direct]
+    static extern void SetTaskGroup(TaskGroup? group);
+
     internal static async Task<Result<Address[], NetworkError>> FindAsync(string text)
     {
         var (host, port) = Split(text)?;
@@ -28,7 +34,13 @@ internal unsafe sealed class Lookup
         {
             return Ok(numbers);
         }
-        return await Background<Result<Address[], NetworkError>>.Run(() => FindNow(text, host, port, false));
+        // This can take long if no name server answers. In the group around the whole program, it does not hold up
+        // a canceled task, which waits only for tasks of its own group.
+        var group = FindTaskGroup();
+        SetTaskGroup(null);
+        var found = Background<Result<Address[], NetworkError>>.Run(() => FindNow(text, host, port, false));
+        SetTaskGroup(group);
+        return await found;
     }
 
     // The calling task waits, and others go on.

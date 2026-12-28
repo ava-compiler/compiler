@@ -51,6 +51,11 @@ public unsafe sealed class File : IDisposable
     public Result<int, FileError> Read(Slice<byte> target)
     {
         CheckOpen();
+        if (target.Length == 0)
+        {
+            // The result would look like the end.
+            Fail("Ava panic: cannot read into an empty slice");
+        }
         var count = Descriptor.Read(descriptor, target);
         if (count < 0)
         {
