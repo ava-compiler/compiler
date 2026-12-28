@@ -108,6 +108,10 @@ internal sealed class X86AssemblyEmitter
     private void EmitFunction()
     {
         output.AppendLine();
+
+        // The processor fetches code in blocks of up to 64 bytes. Where a function starts in them can change its speed
+        // by 15%, which would then depend on the size of the code before it.
+        output.AppendLine(".p2align 6");
         output.AppendLine($".type {symbol}, @function");
         output.AppendLine($"{symbol}:");
         EmitLocation(function.SourceOffset);
