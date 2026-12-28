@@ -14,6 +14,11 @@ internal static partial class Program
         ("enum cast without a member panics", () => AssertProgramPanic(ColorType, "static int Main() { var n = 4; var c = (Color)n; return 0; }", "the number is not a member of the enum")),
         ("enum cast above every member panics", () => AssertProgramPanic(ColorType, "static int Main() { var c = (Color)7L; return 0; }", "the number is not a member of the enum")),
         ("enum cast below every member panics", () => AssertProgramPanic(ColorType, "static int Main() { var n = 0 - 1; var c = (Color)n; return 0; }", "the number is not a member of the enum")),
+        ("enum with many gaps", () => AssertProgram($"enum E {{ {string.Join(", ", Enumerable.Range(0, 5000).Select(index => $"M{index} = {index * 2}"))} }}", "static int Main() { var n = 42; return (int)(E)n; }", 42)),
+        ("enum with the smallest numbers", () => AssertProgram("enum E { A = -2147483648, B } enum L : long { A = -9223372036854775808L }",
+            "static int F(long x) => x switch { -9223372036854775808L => 20, < -2147483648 => 1, -2147483648 => 22, _ => 0 }; static int Main() { var x = -2147483648; if ((int)E.B - 1 != x || (long)L.A != -9223372036854775807L - 1L) { return 0; } return F((long)L.A) + F((long)x); }", 42)),
+        ("enum value without its minus", () => AssertProgramError("enum E : long { A = 2147483648 }", "static int Main() => 0;", "outside the signed 32-bit range")),
+        ("subtracting the largest number", () => AssertProgramError("", "static int Main() => 1 - 2147483648;", "outside the signed 32-bit range")),
         ("enum cast outside the underlying type panics", () => AssertProgramPanic("enum E : byte { A }", "static int Main() { var n = 256; var c = (E)n; return 0; }", "integer overflow")),
         ("enum cast to a smaller integer panics", () => AssertProgramPanic("enum E { A = 300 }", "static int Main() { var c = (byte)E.A; return 0; }", "integer overflow")),
         ("enum extreme values", () => AssertProgram(

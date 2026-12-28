@@ -14,6 +14,9 @@ public static class Program
         ava build [<file.ava>...]        Build the project, or a program from single files
         ava run [<file.ava>...]          Build and run it
         ava test [<text>]                Run the project's tests, or those with this text in their names
+        ava add <address> [<version>]    Use a package, or change its version
+        ava remove <address>             Stop using a package
+        ava restore [--update]           Download the project's packages, or choose the newest versions
         ava clean                        Delete what was built
         ava version                      Print the version
 
@@ -42,6 +45,23 @@ public static class Program
                     return await Run(BuildArguments.Parse(rest, allowsOutput: false));
                 case ["test", .. var rest]:
                     return await Test(rest);
+                case ["add", var address] when !address.StartsWith('-'):
+                    await Packages.Add(Project.Find(), address, null);
+                    return 0;
+                case ["add", var address, var version] when !address.StartsWith('-') && !version.StartsWith('-'):
+                    await Packages.Add(Project.Find(), address, version);
+                    return 0;
+                case ["remove", var address] when !address.StartsWith('-'):
+                    await Packages.Remove(Project.Find(), address);
+                    return 0;
+                case ["restore"]:
+                    await Packages.Restore(Project.Find(), isUpdate: false);
+                    return 0;
+                case ["restore", "--update"]:
+                    await Packages.Restore(Project.Find(), isUpdate: true);
+                    return 0;
+                case ["add" or "remove"]:
+                    throw UsageError($"'{args[0]}' needs the address of a package");
                 case ["clean"]:
                     Clean(Project.Find(needsCompiler: false));
                     return 0;
@@ -54,7 +74,7 @@ public static class Program
                 case []:
                     throw UsageError("a command is missing");
                 default:
-                    throw UsageError($"unexpected argument '{(args[0] is "clean" or "version" or "help" ? args[1] : args[0])}'");
+                    throw UsageError($"unexpected argument '{(args[0] is "clean" or "version" or "help" or "add" or "remove" or "restore" ? args[1] : args[0])}'");
             }
         }
         catch (CommandException exception)
@@ -93,6 +113,7 @@ public static class Program
 
         var project = Project.Find();
         var sources = RequireSources(project);
+        var packages = await Packages.Load(project);
         if (project.IsLibrary)
         {
             if (arguments.Output is not null)
@@ -101,16 +122,16 @@ public static class Program
             {
                 AvaCompiler.Check(set);
                 return true;
-            });
+            }, packages.CreateProgram(needsNamespaces: true), packages.Library);
             Console.WriteLine($"{project.ShortName}: no errors");
             return null;
         }
         var program = arguments.Output is null ? project.ProgramPath : Path.GetFullPath(arguments.Output);
         RequireNoInput(program, [.. sources, .. arguments.LinkInputs]);
-        var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly);
+        var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library);
         if (arguments.Output is null)
             Directory.CreateDirectory(project.BuildDirectory);
-        await Toolchain.Link(assembly, [.. project.LinkInputs, .. arguments.LinkInputs], program);
+        await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], program);
         Console.WriteLine(program);
         return program;
     }
@@ -129,9 +150,11 @@ public static class Program
             var project = Project.Find();
             if (project.IsLibrary)
                 throw new CommandException("A library cannot be run. Its tests can, with 'ava test'.");
-            var assembly = Toolchain.Compile(RequireSources(project), AvaCompiler.CompileToAssembly);
+            var sources = RequireSources(project);
+            var packages = await Packages.Load(project);
+            var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library);
             Directory.CreateDirectory(project.BuildDirectory);
-            await Toolchain.Link(assembly, [.. project.LinkInputs, .. arguments.LinkInputs], project.ProgramPath);
+            await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], project.ProgramPath);
             return await Start(project.ProgramPath);
         }
         var directory = Directory.CreateTempSubdirectory("ava-").FullName;
@@ -184,14 +207,16 @@ public static class Program
             }
         }
         var project = Project.Find();
-        var tests = Toolchain.Compile(RequireSources(project).Concat(project.FindSources("tests")), AvaCompiler.CompileTests);
+        var sources = RequireSources(project).Concat(project.FindSources("tests"));
+        var packages = await Packages.Load(project);
+        var tests = Toolchain.Compile(sources, AvaCompiler.CompileTests, packages.CreateProgram(), packages.Library);
         if (tests is null)
         {
             Console.WriteLine("There are no tests. A test is a static function with [Test].");
             return 0;
         }
         Directory.CreateDirectory(project.BuildDirectory);
-        await Toolchain.Link(tests.Assembly, project.LinkInputs, project.TestPath);
+        await Toolchain.Link(tests.Assembly, packages.LinkInputs, project.TestPath);
         return await TestRunner.Run(project.TestPath, tests.Names, filter, timeout) ? 0 : 1;
     }
 

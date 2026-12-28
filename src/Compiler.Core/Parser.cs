@@ -1,7 +1,6 @@
 namespace Ava.Compiler;
 
-/// <param name="package">The library package that the file belongs to, or empty for the program itself.</param>
-internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
+internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 {
     private int position;
 
@@ -9,8 +8,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
     private Token Next => tokens[Math.Min(position + 1, tokens.Count - 1)];
     private Token Second => tokens[Math.Min(position + 2, tokens.Count - 1)];
 
-    public static SourceFile Parse(IReadOnlyList<Token> tokens, string package = "") =>
-        new Parser(tokens, package).ParseSourceFile();
+    public static SourceFile Parse(IReadOnlyList<Token> tokens, Package? package = null) =>
+        new Parser(tokens, package ?? Package.Program).ParseSourceFile();
 
     private SourceFile ParseSourceFile()
     {
@@ -264,6 +263,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
                 var isNegative = Match(TokenKind.Minus);
                 if (!IsNumber(Current.Kind))
                     throw new CompilationException("Expected a number.", Current.Position);
+                if (!isNegative)
+                    RequireInRange(Current);
                 value = tokens[position++].IntegerValue;
                 if (isNegative)
                     value = -value;
@@ -1123,6 +1124,8 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
         var isNumber = IsNumber(Current.Kind);
         if (!isNumber && (relation is not null || isNegative))
             throw new CompilationException("Expected a number.", Current.Position);
+        if (isNegative && IsMinimum(Current))
+            return new ComparePatternSyntax(relation ?? BinaryOperator.Equal, isNegative, ParseNumber(), start.Position);
         return isNumber || Current.Kind is TokenKind.True or TokenKind.False or TokenKind.String or TokenKind.Null
             ? new ComparePatternSyntax(relation ?? BinaryOperator.Equal, isNegative, ParsePrimary(), start.Position)
             : null;
@@ -1130,6 +1133,28 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
 
     private static bool IsNumber(TokenKind kind) =>
         kind is TokenKind.Integer or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger;
+
+    /// <summary>Whether a number is written without its sign that fits only if that is a minus.</summary>
+    private static bool IsMinimum(Token token) => token is { Kind: TokenKind.Integer, IntegerValue: 1UL << 31 } or { Kind: TokenKind.LongInteger, IntegerValue: 1UL << 63 };
+
+    private static void RequireInRange(Token token)
+    {
+        if (IsMinimum(token))
+            throw new CompilationException($"Numeric literal is outside the signed {(token.Kind == TokenKind.Integer ? 32 : 64)}-bit range.", token.Position);
+    }
+
+    private LiteralExpression ParseNumber()
+    {
+        var token = tokens[position++];
+        var type = token.Kind switch
+        {
+            TokenKind.Integer => ScalarType.Int,
+            TokenKind.UIntInteger => ScalarType.UInt,
+            TokenKind.LongInteger => ScalarType.Long,
+            _ => ScalarType.ULong,
+        };
+        return new LiteralExpression(token.IntegerValue, type, token.Position);
+    }
 
     private MembersPatternSyntax ParseMembersPattern(TypeSyntax? type)
     {
@@ -1364,6 +1389,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
         {
             var token = Current;
             position++;
+            if (token.Kind == TokenKind.Minus && IsMinimum(Current))
+            {
+                var number = ParseNumber();
+                return number with { Value = unchecked(0 - number.Value), Position = token.Position };
+            }
             var operation = token.Kind switch
             {
                 TokenKind.Minus => UnaryOperator.Negate,
@@ -1557,14 +1587,11 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, string package)
             Expect(TokenKind.RightParen, "Expected ')' after the type.");
             return new SizeOfExpression(type, token.Position);
         }
-        if (Match(TokenKind.Integer))
-            return new LiteralExpression(token.IntegerValue, ScalarType.Int, token.Position);
-        if (Match(TokenKind.UIntInteger))
-            return new LiteralExpression(token.IntegerValue, ScalarType.UInt, token.Position);
-        if (Match(TokenKind.LongInteger))
-            return new LiteralExpression(token.IntegerValue, ScalarType.Long, token.Position);
-        if (Match(TokenKind.ULongInteger))
-            return new LiteralExpression(token.IntegerValue, ScalarType.ULong, token.Position);
+        if (IsNumber(token.Kind))
+        {
+            RequireInRange(token);
+            return ParseNumber();
+        }
         if (Match(TokenKind.True))
             return new LiteralExpression(1, ScalarType.Bool, token.Position);
         if (Match(TokenKind.False))

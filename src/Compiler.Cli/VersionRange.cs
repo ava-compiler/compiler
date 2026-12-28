@@ -9,6 +9,22 @@ namespace Ava.Cli;
 /// <param name="FixedCount">How many of the first numbers must be the same.</param>
 public sealed record VersionRange(Version Minimum, int FixedCount)
 {
+    public static VersionRange Any { get; } = new(new Version(0, 0, 0), 0);
+
+    /// <summary>If this is not null, it allows only this commit of a Git repository, whatever version that has.</summary>
+    public string? Commit { get; init; }
+
+    /// <summary>Like <see cref="TryParse"/>, but also accepts a commit, which has 40 or 64 digits.</summary>
+    public static bool TryParseWithCommit(string text, out VersionRange range)
+    {
+        if (!IsCommit(text))
+            return TryParse(text, out range);
+        range = Any with { Commit = text };
+        return true;
+    }
+
+    public static bool IsCommit(string text) => text.Length is 40 or 64 && text.All(char.IsAsciiHexDigitLower);
+
     public static bool TryParse(string text, out VersionRange range)
     {
         var isCompatible = text.StartsWith('^');
@@ -36,9 +52,11 @@ public sealed record VersionRange(Version Minimum, int FixedCount)
         return true;
     }
 
+    public bool Contains(Version version, string commit) => Commit is null ? Contains(version) : Commit == commit;
+
     public bool Contains(Version version) =>
         version >= Minimum &&
-        version.Major == Minimum.Major &&
+        (FixedCount < 1 || version.Major == Minimum.Major) &&
         (FixedCount < 2 || version.Minor == Minimum.Minor) &&
         (FixedCount < 3 || version.Build == Minimum.Build);
 }

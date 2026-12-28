@@ -82,7 +82,7 @@ internal static class TestRunner
             .ToArray();
 
         // The last line is where the test is declared, which may be the same as the one before.
-        places = places.Where((place, index) => index == 0 || place != places[index - 1]).ToArray();
+        places = [.. places.Where((place, index) => index == 0 || place != places[index - 1])];
         return string.Join('\n', lines.Where(line => !TryParseAddress(line, out _) && line.Length != 0).Concat(places)) + "\n";
 
         static bool TryParseAddress(string line, out long address)

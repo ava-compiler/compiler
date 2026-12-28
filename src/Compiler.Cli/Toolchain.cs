@@ -7,9 +7,12 @@ namespace Ava.Cli;
 internal static class Toolchain
 {
     /// <summary>Compiles sources, or reports where the first error is.</summary>
-    public static T Compile<T>(IEnumerable<string> paths, Func<SourceSet, T> compile)
+    /// <param name="package">What the sources are part of, or null for a program without a project.</param>
+    /// <param name="library">The packages that they can use, or null for those that come with Ava.</param>
+    public static T Compile<T>(IEnumerable<string> paths, Func<SourceSet, T> compile, Package? package = null, Library? library = null)
     {
-        var sources = new SourceSet(paths.Select(path => new SourceText(path, File.ReadAllText(path))).ToArray());
+        var sources = new SourceSet(
+            [.. paths.Select(path => new SourceText(path, File.ReadAllText(path)) { Package = package ?? Package.Program })], library);
         try
         {
             return compile(sources);

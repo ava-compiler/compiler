@@ -355,13 +355,15 @@ internal abstract class AggregateType : AvaType, IFieldContainer
 }
 
 /// <summary>A class, struct, interface, enum, or union declaration, which may have type parameters.</summary>
-internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList<TypeParameterType> parameters)
+/// <param name="packageNumber">Distinguishes installed packages, which may have types with the same full name. 0 for others.</param>
+internal sealed class TypeDefinition(TypeDeclarationSyntax syntax, IReadOnlyList<TypeParameterType> parameters, int packageNumber = 0)
 {
     // Shared so that the layout of a type without parameters is computed only once.
     private AvaType? onlyInstance;
 
     public TypeDeclarationSyntax Syntax => syntax;
     public string Name => syntax.Name;
+    public int PackageNumber => packageNumber;
 
     /// <summary>The name with its namespace.</summary>
     public string FullName { get; } = syntax.Namespace.Length == 0 ? syntax.Name : $"{syntax.Namespace}.{syntax.Name}";

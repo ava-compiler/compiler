@@ -11,7 +11,7 @@ internal static class Binder
 
         // The package of the scheduler mentions tasks whether or not anything uses them.
         var schedulerPackage = symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Scheduler)?.Syntax.Package;
-        var usesTasks = files.Any(file => file.UsesTasks && (file.Package != schedulerPackage || file.Package.Length == 0));
+        var usesTasks = files.Any(file => file.UsesTasks && (file.Package != schedulerPackage || file.Package.IsProgram));
         var functions = new Dictionary<CallableSymbol, HirFunction>();
         var main = mode == CompilationMode.Program ? FindMain(symbols) : null;
         var tests = FindTests(symbols).ToArray();
@@ -93,7 +93,7 @@ internal static class Binder
     private static FunctionSymbol FindMain(ProgramSymbols symbols)
     {
         var candidates = symbols.Members
-            .Where(type => type.Definition.Syntax is { Kind: DeclarationKind.Class, Package: "" })
+            .Where(type => type.Definition.Syntax is { Kind: DeclarationKind.Class, Package.IsProgram: true })
             .Select(type => type.Functions.GetValueOrDefault("Main"))
             .OfType<FunctionSymbol>()
             .Where(function => function.Syntax.IsStatic)
@@ -130,7 +130,7 @@ internal static class Binder
                     "A test must be a static function without parameters or type parameters that is not 'extern' or 'unsafe' and returns 'void', 'Result<(), E>', or a task with one of these results.",
                     test.Position);
             }
-            if (test.Owner.Syntax.Package.Length == 0)
+            if (test.Owner.Syntax.Package.IsProgram)
                 yield return test;
         }
     }

@@ -6,6 +6,7 @@ internal unsafe sealed class Queue : Shared, ISendable
     Work? first;
     Work? last;
     internal int turns;
+    internal int nextOther;
 
     internal bool IsEmpty => first is null;
 

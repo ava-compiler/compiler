@@ -25,6 +25,6 @@ internal sealed record BuildArguments(IReadOnlyList<string> Sources, IReadOnlyLi
             else
                 throw Program.UsageError($"unexpected argument '{argument}'");
         }
-        return new BuildArguments(sources.Distinct().ToArray(), linkInputs, output);
+        return new BuildArguments([.. sources.Distinct()], linkInputs, output);
     }
 }

@@ -25,16 +25,30 @@ public sealed class Library
 
     public IReadOnlyList<SourceText> Files { get; }
 
+    /// <summary>The names of its packages.</summary>
+    public IEnumerable<string> Packages => Files.Select(file => file.Package.Name).Distinct();
+
+    /// <summary>Adds packages, which take the place of those with the same names.</summary>
+    /// <param name="removed">The name of one more package to leave out.</param>
+    public Library With(IReadOnlyList<SourceText> files, string removed)
+    {
+        var replaced = files.Select(file => file.Package.Name).Append(removed).ToHashSet();
+        return files.Count == 0 && !Files.Any(file => file.Package.Name == removed)
+            ? this
+            : new Library([.. Files.Where(file => !replaced.Contains(file.Package.Name)), .. files]);
+    }
+
     internal IReadOnlyList<SourceFile> Parsed => parsed.Value;
 
     /// <summary>Reads every package in a folder. Each has a folder of its own, with its sources in 'src'.</summary>
     public static Library Load(string directory)
     {
         var files = new List<SourceText>();
-        foreach (var package in Directory.GetDirectories(directory).Order(StringComparer.Ordinal))
+        foreach (var folder in Directory.GetDirectories(directory).Order(StringComparer.Ordinal))
         {
-            foreach (var path in Directory.GetFiles(Path.Combine(package, "src"), "*.ava", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
-                files.Add(new SourceText(path, File.ReadAllText(path)) { Package = Path.GetFileName(package) });
+            var package = new Package(Package.StandardPrefix + Path.GetFileName(folder)) { NeedsNamespaces = true };
+            foreach (var path in Directory.GetFiles(Path.Combine(folder, "src"), "*.ava", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+                files.Add(new SourceText(path, File.ReadAllText(path)) { Package = package });
         }
         return new Library(files);
     }

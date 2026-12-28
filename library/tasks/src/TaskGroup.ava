@@ -41,12 +41,12 @@ public unsafe sealed class TaskGroup : Shared, ISendable
         var task = body(group);
         result.Start(() =>
         {
-            if (!task.isFinished)
+            if (!task.isFinished && result.MustWaitFor(task))
             {
                 result.WaitFor(task);
                 return;
             }
-            if (task.isCanceled)
+            if (!task.isFinished || task.isCanceled)
             {
                 group.Cancel();
             }

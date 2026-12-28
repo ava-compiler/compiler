@@ -32,10 +32,12 @@ ava test
 | `ava build` | Builds the program in `build`, or checks a library for errors |
 | `ava run` | Builds the program and runs it |
 | `ava test [<text>]` | Runs the functions with `[Test]`, or those with this text in their names |
+| `ava add <address>` | Installs a package from a Git repository and adds it to the project. `ava remove` removes it. |
+| `ava restore` | Downloads the project's packages. `--update` chooses their newest versions. |
 | `ava clean` | Deletes what was built |
 | `ava version` | Prints the version |
 
-`ava help` lists the options. [Projects](LANGUAGE.md#projects) in `LANGUAGE.md` describes the project file, `ava.jsonc`, and [Tests](LANGUAGE.md#tests) describes tests.
+`ava help` lists the options. [Projects](LANGUAGE.md#projects) in `LANGUAGE.md` describes the project file, `ava.jsonc`, [Tests](LANGUAGE.md#tests) describes tests, and [Packages](LANGUAGE.md#packages) describes packages, which need `git`.
 
 Single files need no project. In the folder of this repository:
 
@@ -100,7 +102,8 @@ benchmarks/run.sh
 ## Current slice
 
 - Programs of several files, with namespaces and `using`.
-- Projects with an `ava.jsonc`, and tests with `[Test]` and `Ava.Testing`. Packages cannot be installed yet.
+- Projects with an `ava.jsonc`, and tests with `[Test]` and `Ava.Testing`.
+- Packages from Git repositories, with versions, a lock file, and `replace`. Installing one runs no code.
 - Any number of top-level classes and structs, in any order. Members are private unless marked `public` or `internal`. The library in `library/` is written in Ava as ordinary packages.
 - Classes and structs with fields, field initializers, instance methods, and static functions, called across types as `Type.F()`. A struct's methods receive a copy of it and cannot change it.
 - Constructors: overloads, primary constructors, and `: this(...)` chaining, on classes and structs.

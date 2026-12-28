@@ -163,7 +163,7 @@ internal static class LibraryTests
     private static (string, Action) Atomic(string name, string members, string message) =>
         ($"atomic error: {name}", () => AssertProgramError($"class C {{ {members} }}", "static int Main() => 0;", message));
 
-    private static Library CreateLibrary(string text) => new(text.Length == 0 ? [] : [new SourceText("lib.ava", text) { Package = "lib" }]);
+    private static Library CreateLibrary(string text) => new(text.Length == 0 ? [] : [new SourceText("lib.ava", text) { Package = new Package("ava/lib") { NeedsNamespaces = true } }]);
 
     private static void Fails(string library, string program, string message)
     {

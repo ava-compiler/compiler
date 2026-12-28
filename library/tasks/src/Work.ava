@@ -17,6 +17,7 @@ internal unsafe abstract class Work : Shared, ISendable
     bool isPausing;
     (() -> void)? body;
     Work? awaited;
+    Waiter? waiter;
     Waiter? firstWaiter;
     Waiter? lastWaiter;
 
@@ -60,6 +61,12 @@ internal unsafe abstract class Work : Shared, ISendable
     bool TryPause()
     {
         var first = awaited;
+        LeaveWaiter();
+        if (first != null)
+        {
+            waiter = new Waiter(this, first);
+        }
+        var added = waiter;
         if (!isMember)
         {
             isMember = true;
@@ -75,7 +82,7 @@ internal unsafe abstract class Work : Shared, ISendable
         {
             return !ChangeState(1, 0);
         }
-        if (first != null && !first.AddWaiter(this))
+        if (added != null && !added.awaited.AddWaiter(added))
         {
             return !ChangeState(1, 0);
         }
@@ -133,6 +140,7 @@ internal unsafe abstract class Work : Shared, ISendable
     {
         body = null;
         awaited = null;
+        LeaveWaiter();
         if (!isMember)
         {
             // It never paused, so the code that started it has not returned, and nothing can wait for it.
@@ -187,33 +195,87 @@ internal unsafe abstract class Work : Shared, ISendable
         }
     }
 
-    // Returns false if this has ended already.
-    bool AddWaiter(Work work)
+    // Something that takes long must not collect all the canceled tasks that no longer wait for it.
+    void LeaveWaiter()
     {
-        var waiter = new Waiter(work);
+        if (waiter is Waiter old)
+        {
+            waiter = null;
+            if (!old.awaited.isFinished)
+            {
+                old.awaited.RemoveWaiter(old);
+            }
+        }
+    }
+
+    // Returns false if this has ended already.
+    bool AddWaiter(Waiter waiter)
+    {
         Enter();
         if (isFinished)
         {
             Exit();
             return false;
         }
-        if (lastWaiter is Waiter last)
+        // Another thread may already have run the task again, and found out that it no longer waits.
+        if (!waiter.isRemoved)
         {
-            last.next = waiter;
+            waiter.isAdded = true;
+            waiter.previous = lastWaiter;
+            if (lastWaiter is Waiter last)
+            {
+                last.next = waiter;
+            }
+            else
+            {
+                firstWaiter = waiter;
+            }
+            lastWaiter = waiter;
         }
-        else
-        {
-            firstWaiter = waiter;
-        }
-        lastWaiter = waiter;
         Exit();
         return true;
+    }
+
+    void RemoveWaiter(Waiter waiter)
+    {
+        Enter();
+        waiter.isRemoved = true;
+        // Once this has ended, the list no longer changes, because it is read without the lock.
+        if (waiter.isAdded && !isFinished)
+        {
+            if (waiter.previous is Waiter previous)
+            {
+                previous.next = waiter.next;
+            }
+            else
+            {
+                firstWaiter = waiter.next;
+            }
+            if (waiter.next is Waiter next)
+            {
+                next.previous = waiter.previous;
+            }
+            else
+            {
+                lastWaiter = waiter.previous;
+            }
+        }
+        Exit();
     }
 }
 
 internal unsafe sealed class Waiter : ISendable
 {
     internal readonly Work work;
+    internal readonly Work awaited;
+    internal bool isAdded;
+    internal bool isRemoved;
+    internal Waiter? previous;
     internal Waiter? next;
-    public Waiter(Work work) => this.work = work;
+
+    public Waiter(Work work, Work awaited)
+    {
+        this.work = work;
+        this.awaited = awaited;
+    }
 }

@@ -409,6 +409,9 @@ int32_t ava_pool_wait(void) {
     }
     waiting_count--;
     take_place();
+    /* A watcher may have been called because of the permit, but found a timer or an event first. */
+    if (has_permit && free_count != 0)
+        call_thread();
     ensure_watcher();
     pthread_mutex_unlock(&pool);
     return result;

@@ -28,7 +28,7 @@ internal abstract class CallableSymbol(
     public virtual bool IsUnsafe => false;
 
     /// <summary>Unique among symbols. Instantiations of generic code add a number.</summary>
-    public string AssemblySymbol => $"Ava_{ManglePlace(owner.Syntax.Namespace)}{Mangle(owner.Name)}_{NamePart}";
+    public string AssemblySymbol => $"Ava_{(owner.PackageNumber == 0 ? "" : $"p{owner.PackageNumber}_")}{ManglePlace(owner.Syntax.Namespace)}{Mangle(owner.Name)}_{NamePart}";
 
     /// <summary>Starts with the number of names, so that it differs from any type's name.</summary>
     private static string ManglePlace(string place) =>

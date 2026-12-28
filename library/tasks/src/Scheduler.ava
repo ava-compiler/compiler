@@ -147,6 +147,9 @@ internal unsafe sealed class Scheduler : Shared, ISendable
             own.turns = 0;
             WakeTimers();
             descriptors.HandleEvents();
+            // Tasks that make each other ready must not keep this thread from ever helping the others.
+            own.nextOther = (own.nextOther + 1) % queues.Length;
+            index = own.nextOther;
         }
         if (FindReady(index) is Work work)
         {

@@ -38,8 +38,7 @@ internal sealed record SourceFile(
     /// <summary>The position of the file's first character.</summary>
     public int Start { get; init; }
 
-    /// <summary>The library package that the file belongs to, or empty for the program itself.</summary>
-    public string Package { get; init; } = "";
+    public Package Package { get; init; } = Package.Program;
 }
 
 /// <summary><c>using Name;</c>, or <c>using ShortName = Name;</c>, where the name can also be a type's.</summary>
@@ -116,8 +115,8 @@ internal sealed record TypeDeclarationSyntax(
     /// <summary>The namespace of its file, or empty.</summary>
     public string Namespace { get; init; } = "";
 
-    /// <summary>The library package that declares it, or empty for the program itself.</summary>
-    public string Package { get; init; } = "";
+    /// <summary>The package that declares it.</summary>
+    public Package Package { get; init; } = Package.Program;
 
     /// <summary>Whether other packages can use it.</summary>
     public bool IsPublic { get; init; }

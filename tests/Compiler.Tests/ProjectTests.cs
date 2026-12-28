@@ -10,7 +10,6 @@ internal static class ProjectTests
 {
     private const string Main42 = "class Program { static int Main() => 42; }";
     private const string NoProject = "There is no 'ava.jsonc' in this folder or those around it. Name the source files, or create a project with 'ava new'.\n";
-    private const string NoPackages = "does not work yet, because packages cannot be installed yet.";
     private const string LinkMessage = "'link' must be a list of names of C libraries, as in [\"m\"].";
     private const string NameMessage = "must be a name of letters, digits, '-', and '_' that starts with a letter, or an address that ends with one.";
     private const string TestMessage = "A test must be a static function without parameters or type parameters that is not 'extern' or 'unsafe'";
@@ -200,8 +199,11 @@ internal static class ProjectTests
         Refused("a link that is a text", Fields("\"link\": \"m\""), LinkMessage),
         Refused("a link with a number", Fields("\"link\": [\"m\", 1]"), LinkMessage),
         Refused("a link with an empty name", Fields("\"link\": [\"\"]"), LinkMessage),
-        Refused("dependencies", Fields("\"dependencies\": { \"a\": \"^1.0\" }"), $"'dependencies' {NoPackages}"),
-        Refused("replace", Fields("\"replace\": { \"a\": \"../a\" }"), $"'replace' {NoPackages}"),
+        Refused("dependency without an address", Fields("\"dependencies\": { \"a\": \"^1.0\" }"), $"'a' in 'dependencies' is not a package. {PackageAddress.Explanation}"),
+        Refused("dependency without a version", Fields("\"dependencies\": { \"x.org/a\": \"new\" }"), "The version of 'x.org/a' must be a text such as \"1.2.0\", or \"^1.2\" for all that are compatible with it, or all digits of a commit."),
+        Refused("the same dependency twice", Fields("\"dependencies\": { \"x.org/a\": \"^1.0\", \"https://x.org/a.git\": \"^1.0\" }"), "'https://x.org/a' is repeated in 'dependencies'."),
+        Refused("dependencies in a list", Fields("\"dependencies\": []"), "'dependencies' must contain an object in braces."),
+        Refused("replace without a folder", Fields("\"replace\": { \"ava/core\": \"../a\" }"), "'ava/core' in 'replace' must have a folder, as in { \"path\": \"../my-package\" }."),
 
         Range("^0.1", "0.1.0 0.1.9", "0.0.9 0.2.0 1.1.0"),
         Range("^0.1.2", "0.1.2 0.1.3", "0.1.1 0.2.2"),
@@ -287,9 +289,9 @@ internal static class ProjectTests
         })),
         ("library: errors that show only when code is generated", () => InProject("\"kind\": \"library\"", folder =>
         {
-            Write(folder, "src/A.ava", "public class A { public static readonly int X = A.Y; public static readonly int Y = A.X; }");
+            Write(folder, "src/A.ava", "namespace L; public class A { public static readonly int X = A.Y; public static readonly int Y = A.X; }");
             Assert.Contains("depends on itself", Ava(folder, "build").Error);
-            Write(folder, "src/A.ava", "public class A { static void G<T>(int n) { if (n > 0) { G<(T, T)>(n - 1); } } public static void H() { G<int>(3); } }");
+            Write(folder, "src/A.ava", "namespace L; public class A { static void G<T>(int n) { if (n > 0) { G<(T, T)>(n - 1); } } public static void H() { G<int>(3); } }");
             Assert.Contains("endlessly many instantiations", Ava(folder, "build").Error);
         })),
         ("project: hidden files and links to folders", () => InProject("", folder =>
@@ -621,7 +623,7 @@ internal static class ProjectTests
         Assert.Contains("0 of 1 tests passed", result.Output);
     });
 
-    private static void InFolder(Action<string> body)
+    internal static void InFolder(Action<string> body)
     {
         var folder = Directory.CreateTempSubdirectory("ava-tests-").FullName;
         try
@@ -641,7 +643,7 @@ internal static class ProjectTests
         body(folder);
     });
 
-    private static void Write(string folder, string path, string text)
+    internal static void Write(string folder, string path, string text)
     {
         var target = Path.Combine(folder, path);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
@@ -649,7 +651,10 @@ internal static class ProjectTests
     }
 
     /// <summary>Runs the command line in a process of its own, because it depends on the current folder.</summary>
-    private static (int ExitCode, string Output, string Error) Ava(string folder, params string[] arguments)
+    private static (int ExitCode, string Output, string Error) Ava(string folder, params string[] arguments) => RunAva(null, folder, arguments);
+
+    /// <param name="home">The home folder, or null for the one that there is.</param>
+    internal static (int ExitCode, string Output, string Error) RunAva(string? home, string folder, params string[] arguments)
     {
         // Tests that panic must not leave core dumps.
         var startInfo = new ProcessStartInfo("sh", ["-c", "ulimit -c 0; exec \"$@\"", "sh", "dotnet", Path.Combine(AppContext.BaseDirectory, "ava.dll"), .. arguments])
@@ -659,6 +664,8 @@ internal static class ProjectTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (home is not null)
+            startInfo.Environment["HOME"] = home;
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start 'sh'.");
         var error = process.StandardError.ReadToEndAsync();
         var output = process.StandardOutput.ReadToEnd();
@@ -666,19 +673,19 @@ internal static class ProjectTests
         return (process.ExitCode, output, error.GetAwaiter().GetResult());
     }
 
-    private static void Check(int actual, int expected) => Assert.Equal(expected, actual);
+    internal static void Check(int actual, int expected) => Assert.Equal(expected, actual);
 
-    private static void Check((int ExitCode, string Output, string Error) actual, int exitCode, string output = "", string error = "") =>
+    internal static void Check((int ExitCode, string Output, string Error) actual, int exitCode, string output = "", string error = "") =>
         Assert.Equal((exitCode, output, error), actual);
 
     /// <summary>Compares what 'ava test' prints, but not how long the tests took.</summary>
-    private static void CheckTests((int ExitCode, string Output, string Error) actual, int exitCode, string output) =>
+    internal static void CheckTests((int ExitCode, string Output, string Error) actual, int exitCode, string output) =>
         Check((actual.ExitCode, WithoutTimes(actual.Output), actual.Error), exitCode, output);
 
     private static string WithoutTimes(string output) => Regex.Replace(output, @" \(\d+ ms\)$| in \d+\.\d s$", "", RegexOptions.Multiline);
 
     /// <summary>Requires that the folder has these files and no others.</summary>
-    private static void CheckFiles(string folder, params string[] paths) => Assert.Equal(
+    internal static void CheckFiles(string folder, params string[] paths) => Assert.Equal(
         string.Join(' ', paths),
         string.Join(' ', Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(path => Path.GetRelativePath(folder, path)).Order(StringComparer.Ordinal)));
 }

@@ -142,6 +142,11 @@ internal static partial class Program
                 unsafe { return Read() switch { Some(var x) => x + u.I, None => 0 }; }
             }
             """, 42)),
+        ("overlap beside a type without a zero value", () => AssertProgramError(
+            "enum E { A = 1, B } struct W { [Offset(0)] public int I; [Offset(0)] public uint J; [Offset(4)] public E K; public W(int x) { } }", "static int Main() => (int)new W(1).K;",
+            "Field 'K' needs an initializer, because 'E' has no zero value")),
+        ("overlap beside an initialized field", () => AssertProgram(
+            "enum E { A = 1, B = 42 } struct W(E k) { [Offset(0)] public int I; [Offset(0)] public uint J; [Offset(4)] public E K = k; }", "static int Main() => (int)new W(E.B).K;", 42)),
         ("overlap in constructors", () => AssertProgram("struct V { [Offset(0)] public int I = 38; [Offset(0)] public long L; public V(int k) { unsafe { I = I + k; } } } class C { public V V; public int K; public C() { unsafe { V.I = 40; K = V.I + 2; } } } struct W { public V V; public string S; public W(V v) { V = v; S = \"a\"; } }", "static int Main() { unsafe { var w = new W(new V(4)); if (new C().K == 42 && w.S == \"a\") { return w.V.I; } } return 0; }", 42)),
         ("static initializer through callback", () => AssertWithC(
             "class A { public static readonly int Y = 41; public static int Add(int x) { return x + Y; } } class Program { [Import(\"call\")] static extern int Call((int) -> int f); static int F() { unsafe { return Call(A.Add); } } static readonly int X = F(); static int Main() { return X; } }",

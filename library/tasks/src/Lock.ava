@@ -13,7 +13,6 @@ public unsafe sealed class Lock<T> : Shared, ISendable
     readonly LockKind kind;
     long owner;
     TaskGroup? ownerGroup;
-    bool isUsedAsync;
     LockWaiter? firstWaiter;
     LockWaiter? lastWaiter;
 
@@ -53,7 +52,6 @@ public unsafe sealed class Lock<T> : Shared, ISendable
             Runtime.PanicSpinAsync();
         }
         CheckGroup();
-        AnnounceAsync();
         var result = Task<R>.Create();
         var waiter = new LockWaiter(result);
         var group = TaskGroup.Create(result.group);
@@ -62,12 +60,12 @@ public unsafe sealed class Lock<T> : Shared, ISendable
         {
             if (started is Task<R> task)
             {
-                if (!task.isFinished)
+                if (!task.isFinished && result.MustWaitFor(task))
                 {
                     result.WaitFor(task);
                     return;
                 }
-                if (task.isCanceled)
+                if (!task.isFinished || task.isCanceled)
                 {
                     group.Cancel();
                 }
@@ -112,23 +110,6 @@ public unsafe sealed class Lock<T> : Shared, ISendable
         }
     }
 
-    // From now on, threads that wait must let others run, because a paused task may have the lock.
-    void AnnounceAsync()
-    {
-        if (!isUsedAsync)
-        {
-            Enter();
-            isUsedAsync = true;
-            var next = firstWaiter;
-            while (next is LockWaiter waiter)
-            {
-                waiter.LookAgain();
-                next = waiter.next;
-            }
-            Exit();
-        }
-    }
-
     void WaitUntilFree()
     {
         var attempt = 0;
@@ -156,19 +137,12 @@ public unsafe sealed class Lock<T> : Shared, ISendable
             Runtime.Spin(attempt);
             attempt = attempt + 1;
         }
-        while (waiter.state != 1)
+        // Others must be able to run meanwhile, because whoever has the lock may be waiting for them.
+        while (waiter.state == 0)
         {
-            waiter.ChangeState(2, 0);
-            if (isUsedAsync)
-            {
-                Scheduler.BeginBlocking();
-                Sleep.While0(waiter);
-                Runtime.EndBlocking();
-            }
-            else
-            {
-                Sleep.While0(waiter);
-            }
+            Scheduler.BeginBlocking();
+            Sleep.While0(waiter);
+            Runtime.EndBlocking();
         }
     }
 
@@ -234,15 +208,16 @@ public unsafe sealed class Lock<T> : Shared, ISendable
     void Withdraw(LockWaiter waiter)
     {
         Enter();
-        if (waiter.isQueued)
+        var wasQueued = waiter.isQueued;
+        if (wasQueued)
         {
             Unlink(waiter);
         }
         var hasLock = waiter.isGranted;
         LockWaiter? next = null;
-        if (!hasLock && waiter.state == 1 && firstWaiter is LockWaiter first)
+        if (!hasLock && !wasQueued && firstWaiter is LockWaiter first)
         {
-            // Someone else has to look after the queue: the first in it, or whoever has the lock now.
+            // This one may have been told to take the lock, or is just about to be. Someone else has to look after the queue: the first in it, or whoever has the lock now.
             while (state != 2 && !ChangeState(1, 2))
             {
                 if (state == 0)
@@ -318,8 +293,7 @@ public unsafe sealed class Lock<T> : Shared, ISendable
     }
 }
 
-// A task or, without one, a thread that waits for a lock. The state is 1 once it should go on, and 2 if a
-// thread should look at the lock again.
+// A task or, without one, a thread that waits for a lock. The state is 1 once it should go on.
 internal unsafe sealed class LockWaiter : Shared, ISendable
 {
     readonly Work? work;
@@ -338,14 +312,6 @@ internal unsafe sealed class LockWaiter : Shared, ISendable
             task.Signal(true);
         }
         else
-        {
-            Runtime.WakeSleeper(this);
-        }
-    }
-
-    internal void LookAgain()
-    {
-        if (work is null && ChangeState(0, 2))
         {
             Runtime.WakeSleeper(this);
         }

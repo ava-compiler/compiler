@@ -68,7 +68,7 @@ internal static class Children
 
     private sealed class Registrations(PosixSignal[] signals, Action<PosixSignalContext> handler) : IDisposable
     {
-        private readonly PosixSignalRegistration[] registrations = signals.Select(signal => PosixSignalRegistration.Create(signal, handler)).ToArray();
+        private readonly PosixSignalRegistration[] registrations = [.. signals.Select(signal => PosixSignalRegistration.Create(signal, handler))];
 
         public void Dispose()
         {

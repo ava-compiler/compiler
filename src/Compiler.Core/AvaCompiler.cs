@@ -47,6 +47,20 @@ public static class AvaCompiler
         return null;
     }
 
+    /// <summary>Whether a file has code that the compiler cannot check, which includes calls of C functions.</summary>
+    public static bool HasUnsafeCode(string source)
+    {
+        try
+        {
+            return Lexer.Tokenize(source).Any(token => token.Kind is TokenKind.Unsafe or TokenKind.Extern);
+        }
+        catch (CompilationException)
+        {
+            // Building it will report the error.
+            return false;
+        }
+    }
+
     private static HirProgram Bind(SourceSet sources, CompilationMode mode)
     {
         var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));

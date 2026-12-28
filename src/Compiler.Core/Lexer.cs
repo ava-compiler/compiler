@@ -244,10 +244,12 @@ internal static class Lexer
                 };
                 if (kind == TokenKind.End)
                     throw new CompilationException($"Invalid numeric suffix '{suffix}'.", suffixStart);
+
+                // The parser rejects the largest of these if there is no minus sign before it.
                 if (!ulong.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
-                    (kind == TokenKind.Integer && value > int.MaxValue) ||
+                    (kind == TokenKind.Integer && value > (ulong)int.MaxValue + 1) ||
                     (kind == TokenKind.UIntInteger && value > uint.MaxValue) ||
-                    (kind == TokenKind.LongInteger && value > long.MaxValue))
+                    (kind == TokenKind.LongInteger && value > (ulong)long.MaxValue + 1))
                 {
                     var range = kind switch
                     {

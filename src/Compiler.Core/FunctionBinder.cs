@@ -568,9 +568,15 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     private Field? FindUnassignedField(FlowState flow)
     {
-        // Fields that share bytes contain no references, so they start at zero.
+        // If fields share bytes, all of them start at zero, and what the body assigns is not known for each one.
         if (owner.Type is AggregateType { HasOverlap: true })
-            return null;
+        {
+            var (syntax, type) = owner.Definition.Syntax.Fields.Where(field => !field.IsStatic)
+                .Zip(owner.Definition.Fields, (field, declaration) => (field, declaration.Type))
+                .FirstOrDefault(item => item.field.Initializer is null && !item.Type.HasZeroValue);
+            return syntax is null ? null : throw new CompilationException(
+                $"Field '{syntax.Name}' needs an initializer, because '{type}' has no zero value and other fields of the struct share bytes.", syntax.Position);
+        }
         var id = owner.Type is ClassType ? ConstructedFieldsId : thisSymbol!.Id;
         return ((IFieldContainer)owner.Type).Fields.FirstOrDefault(field => !flow.IsAssigned(id, field.FirstLeaf, field.Type));
     }
@@ -1049,6 +1055,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         HirDispatchedCall call => call.Arguments.Any(Diverges),
         HirProperty property => Diverges(property.Call),
         HirForeignCall call => call.Arguments.Any(Diverges),
+        HirRuntimeCall call => call.Arguments.Any(Diverges),
         HirBox box => Diverges(box.Operand),
         HirVariant { Payload: { } payload } => Diverges(payload),
         HirPropagate propagate => Diverges(propagate.Operand),
@@ -1352,9 +1359,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var isPair = !left.Type.IsNumeric && !right.Type.IsNumeric;
         if (operation is BinaryOperator.Less or BinaryOperator.LessEqual or BinaryOperator.Greater or BinaryOperator.GreaterEqual &&
             isPair && (CanConvert(left, right.Type) || CanConvert(right, left.Type)))
-            return new HirBinary(ConvertOperator(operation), Address(left, AvaType.ULong), Address(right, AvaType.ULong), AvaType.Bool);
+            return new HirBinary(ConvertOperator(operation), Address(Typed(left), AvaType.ULong), Address(Typed(right), AvaType.ULong), AvaType.Bool);
 
-        var isDistance = operation == BinaryOperator.Subtract && isPair && CanConvert(left, right.Type);
+        var isDistance = operation == BinaryOperator.Subtract && isPair && left.Type != AvaType.Null && CanConvert(left, right.Type);
         var isOffset = (operation == BinaryOperator.Add && (IsNumericOrNever(left.Type) || IsNumericOrNever(right.Type))) ||
             (operation == BinaryOperator.Subtract && left.Type is PointerType && IsNumericOrNever(right.Type));
         if (!isDistance && !isOffset)
@@ -1373,6 +1380,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         var sum = new HirBinary(ConvertOperator(operation), Operand(left), Operand(right), AvaType.Long, IsUnchecked: true);
         return new HirConversion(sum, pointer, IsUnchecked: true);
+
+        HirExpression Typed(HirExpression value) => value.Type == AvaType.Null ? ConvertPointer(value, pointer) : value;
 
         HirExpression Operand(HirExpression value) => value.Type is PointerType
             ? Address(value, AvaType.Long)
@@ -1393,26 +1402,30 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     public static HirSwitch ConvertToEnum(HirExpression operand, EnumType type, VariableSymbol number)
     {
         var underlying = number.Type;
-        HirExpression? isMember = null;
+        var tests = new List<HirExpression>();
         var values = type.Members.Select(member => member.Value).Order().ToArray();
         for (int start = 0, end; start < values.Length; start = end)
         {
             for (end = start + 1; end < values.Length && values[end] == values[end - 1] + 1;)
                 end++;
-            var isInRun = new HirBinary(
+            tests.Add(new HirBinary(
                 HirBinaryOperator.And,
                 Compare(HirBinaryOperator.GreaterEqual, values[start]),
                 Compare(HirBinaryOperator.LessEqual, values[end - 1]),
-                AvaType.Bool);
-            isMember = isMember is null ? isInRun : new HirBinary(HirBinaryOperator.Or, isMember, isInRun, AvaType.Bool);
+                AvaType.Bool));
         }
         return new HirSwitch(
             new HirConversion(operand, underlying),
             [
-                new HirSwitchArm(new HirAnyPattern(number), isMember, new HirConversion(new HirVariable(number), type)),
+                new HirSwitchArm(new HirAnyPattern(number), tests.Count == 0 ? null : AnyOf(0, tests.Count), new HirConversion(new HirVariable(number), type)),
                 new HirSwitchArm(new HirAnyPattern(null), null, new HirPanic(PanicKind.NoEnumMember)),
             ],
             type);
+
+        // As a tree, so that an enum with thousands of gaps does not become an expression of that depth.
+        HirExpression AnyOf(int start, int count) => count == 1
+            ? tests[start]
+            : new HirBinary(HirBinaryOperator.Or, AnyOf(start, count / 2), AnyOf(start + count / 2, count - count / 2), AvaType.Bool);
 
         HirBinary Compare(HirBinaryOperator operation, Int128 value) =>
             new(operation, new HirVariable(number), CreateNumber(value, type.Underlying), AvaType.Bool);
@@ -2033,7 +2046,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     }
 
     private (FunctionSymbol Method, AvaType Owner) FindMethod(AvaType type, string name, int position) =>
-        TryFindMethod(type, name, position) ?? throw new CompilationException($"Type '{type}' has no method '{name}'.{SuggestExtension(name, type)}", position);
+        TryFindMethod(type, name, position) ?? throw new CompilationException($"Type '{type}' has no method '{name}'.{SuggestExtension(name, type, position)}", position);
 
     private ((FunctionSymbol Method, AvaType Owner)? Getter, (FunctionSymbol Method, AvaType Owner)? Setter) FindProperty(
         AvaType type, string name, int position) =>
@@ -2120,7 +2133,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireNonNull(target, syntax.Target);
         return BindProperty(target.Type, PropertyNames.Indexer, target, isStatic: false, isTarget, syntax.Position, flow, indexes: syntax.Indexes)
             ?? throw new CompilationException(
-                $"Type '{target.Type}' cannot be indexed{(elementType is null ? "" : $" with {syntax.Indexes.Count} values")}.{SuggestExtension(PropertyNames.Getter(PropertyNames.Indexer), target.Type)}",
+                $"Type '{target.Type}' cannot be indexed{(elementType is null ? "" : $" with {syntax.Indexes.Count} values")}.{SuggestExtension(PropertyNames.Getter(PropertyNames.Indexer), target.Type, syntax.Position)}",
                 syntax.Position);
     }
 
@@ -2249,8 +2262,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     }
 
     /// <summary>What to add to a message about a missing member, if an extension in another namespace has its name.</summary>
-    private string SuggestExtension(string name, AvaType type) =>
-        symbols.FindExtensions(name).FirstOrDefault(function => function.Owner.Syntax.Namespace.Length != 0 && FindExtendedType(function, type) is not null) is { } found
+    private string SuggestExtension(string name, AvaType type, int position) =>
+        symbols.FindExtensions(name).FirstOrDefault(function => function.Owner.Syntax.Namespace.Length != 0 && symbols.Types.Names.CanUse(function.Owner, position) && FindExtendedType(function, type) is not null) is { } found
             ? $" To use the extension in '{found.Owner.FullName}', add 'using {found.Owner.Syntax.Namespace};'."
             : "";
 
@@ -2942,9 +2955,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 {
                     if (FindUnionOfCase(name.Name, name.Position) is { } union)
                         return BindCase(union, null, name.Name, null, name.Position, flow);
-                    if (symbols.Types.Names.IsNamespace(name.Name))
+                    if (symbols.Types.Names.IsNamespace(name.Name, name.Position))
                         throw new CompilationException($"'{name.Name}' is a namespace, and it has no type with this name.", name.Position);
-                    throw new CompilationException($"Unknown variable '{name.Name}'.{symbols.Types.Names.Suggest(name.Name)}", name.Position);
+                    throw new CompilationException($"Unknown variable '{name.Name}'.{symbols.Types.Names.Suggest(name.Name, name.Position)}", name.Position);
                 }
                 RequireAccess($"Field '{name.Name}'", field.Declaration.Owner, field.Declaration.Access, null, owner.Type, name.Position);
                 RequireThisAccess(name.Position, $"Field '{name.Name}'");
@@ -3004,7 +3017,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 return property;
         }
         if (field is null)
-            throw new CompilationException($"Type '{target.Type}' has no field or property '{member.Name}'.{SuggestExtension(PropertyNames.Getter(member.Name), target.Type)}", member.Position);
+            throw new CompilationException($"Type '{target.Type}' has no field or property '{member.Name}'.{SuggestExtension(PropertyNames.Getter(member.Name), target.Type, member.Position)}", member.Position);
         RequireAccess(
             $"Field '{field.Name}'", field.Declaration.Owner, field.Declaration.Access, target.Type, target.Type, member.Position);
         RequireOverlapAccess(field, member.Position);

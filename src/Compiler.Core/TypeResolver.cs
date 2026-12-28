@@ -185,7 +185,7 @@ internal sealed class TypeResolver
                     $"'{syntax.Name}' can only be used in a 'where' clause. The compiler finds out by itself which types meet it.", syntax.Position);
         }
         if (names.Find(syntax.Name, syntax.Position) is not { } definition)
-            throw new CompilationException($"Unknown type '{syntax.Name}'.{names.Suggest(syntax.Name)}", syntax.Position);
+            throw new CompilationException($"Unknown type '{syntax.Name}'.{names.Suggest(syntax.Name, syntax.Position)}", syntax.Position);
         if (arguments.Length == 0 && TaskRules.IsTask(definition))
             arguments = [AvaType.Unit];
         RequireCount(definition.Parameters.Count);

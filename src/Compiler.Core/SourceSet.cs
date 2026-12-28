@@ -3,8 +3,7 @@ namespace Ava.Compiler;
 /// <param name="Name">The path to show in messages and debug information.</param>
 public sealed record SourceText(string Name, string Text)
 {
-    /// <summary>The library package that the file belongs to, or empty for the program itself.</summary>
-    public string Package { get; init; } = "";
+    public Package Package { get; init; } = Package.Program;
 }
 
 /// <summary>

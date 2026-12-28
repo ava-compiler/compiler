@@ -35,6 +35,9 @@ internal static partial class Program
             return 0;
             """)),
         ("pointer addresses compare as unsigned", () => AssertUnsafe("var high = (int*)-8L; var low = (int*)8; if (high > low && high >= low && low < high && (ulong)high == 18446744073709551608UL && (long)high == -8L && high + 4 == low) { return 42; } return 0;")),
+        ("ordering with null", () => AssertUnsafe("int* p = null; var q = (int*)8; if (null <= p && p >= null && !(null < p) && null < q && q > null) { return 42; } return 0;")),
+        ("subtracting from null", () => AssertProgramError("", "static unsafe int Main() { int* p = null; return (int)(null - p); }", "This operator is not defined for 'null' and 'int*'")),
+        ("atomic operation that never returns", () => AssertProgramPanic("class C { public int X; }", "static unsafe int F(C c) { Atomic.Exchange(c.X, panic()); } static int Main() { unsafe { return F(new C()); } }", "panic")),
         ("null pointers", () => AssertUnsafe("int* p = null; void* v = null; var n = new int*[3]; if (p == null && null == v && !(p != null) && n[2] == null && p == v && (long)p == 0L && (int*)null == p) { return 42; } return 0;")),
         ("pointer values everywhere", () => AssertUnsafe("""
             var p = (int*)Memory.Allocate(4);

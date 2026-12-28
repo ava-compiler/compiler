@@ -5,6 +5,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Programs](#programs)
 - [Projects](#projects)
 - [Tests](#tests)
+- [Packages](#packages)
 - [Namespaces](#namespaces)
 - [Lexical structure](#lexical-structure)
 - [Types](#types)
@@ -103,10 +104,12 @@ The file is JSON that may also have comments and a comma after the last item.
 | `kind` | No | `"program"`, which is the default and needs a `Main`, or `"library"`, which needs none |
 | `ava` | No | The versions of Ava that can build the project. Others report an error. |
 | `link` | No | A list of C libraries to link with, by the names that `-l` takes |
+| `dependencies` | No | The [packages](#packages) that the project uses, and their versions |
+| `replace` | No | Folders to use [in place of packages](#replacing-packages) |
 
 `"ava": "0.1.0"` allows only that version. `"^0.1"` allows 0.1.0 and every later version that is compatible with it. Those are the versions with the same first number that is not zero: `^0.1` allows 0.1.5 but not 0.2.0, and `^1.2` allows 1.3.0 but not 2.0.0. After `^`, the last numbers can be left out.
 
-The fields `dependencies` and `replace` are meant for packages, which cannot be installed yet. They must be left out or empty. Any other field is an error.
+Any other field is an error.
 
 | Command | What it does | Options |
 |---|---|---|
@@ -114,6 +117,9 @@ The fields `dependencies` and `replace` are meant for packages, which cannot be 
 | `ava build` | Builds the program as `build/<name>`. A library is only checked for errors. | `-o <output>`, and those for linking |
 | `ava run` | Builds the program and runs it. The exit code is the program's. | Those for linking |
 | `ava test [<text>]` | Runs the [tests](#tests), or those with this text in their names | `--timeout <seconds>` |
+| `ava add <address> [<version>]` | Adds a [package](#packages), or changes its version | |
+| `ava remove <address>` | Removes a package | |
+| `ava restore` | Downloads the project's packages if they are missing, and lists them | `--update` to choose the newest versions |
 | `ava clean` | Deletes the programs that the other commands created in `build` | |
 | `ava version` | Prints the version of Ava | |
 
@@ -189,6 +195,80 @@ Each test runs in a process of its own, so a panic ends only that test, and test
 |---|---|
 | `Assert.Equal(expected, actual)` | `expected != actual`. Both have the same type, which must have [`==`](#equality-and-hashing). The values are not shown. |
 | `Assert.True(value)` | `value` is `false` |
+
+## Packages
+
+A package is a library [project](#projects) in a Git repository. Its address is that of the repository:
+
+```sh
+ava add https://github.com/bob/physics
+```
+
+This downloads the newest version, and adds the package to `ava.jsonc`. It works with every Git repository that the program `git` can read, on any server or on this computer:
+
+```jsonc
+{
+  "name": "game",
+  "version": "0.1.0",
+  "dependencies": {
+    "https://github.com/bob/physics": "^1.2.0"
+  }
+}
+```
+
+The program can then use the public types of the package, usually with `using` for its namespace. It cannot use packages that it does not list, even if one of its packages needs them.
+
+- Addresses start with `https://`, `ssh://`, `http://`, `git://`, or `file://`. `github.com/bob/physics`, `git@github.com:bob/physics`, and folders such as `../physics` work with `ava add` too. A `.git` at the end makes no difference.
+- If a package is in a folder of its repository, two slashes separate that: `https://github.com/bob/tools//physics`.
+- Versions are written as for [`ava`](#projects): `"1.2.0"` is only that one, and `"^1.2"` is every later one that is compatible with it too. All 40 or 64 digits of a commit stand for that commit.
+- `ava add <address> <name>` uses the commit that a branch or tag stands for now. If a repository has no versions, `ava add` uses its newest commit. `ava restore --update` does not change commits.
+- Packages are compiled together with the program. Installing one never runs any of its code.
+- `ava add` and `ava restore` say which new packages contain unsafe code, because the compiler cannot check that.
+- Only downloading packages and choosing their versions needs `git`, which must be installed. Building with packages that are already there does not. Ava uses the settings of `git` for signing in, but does not ask for passwords. A private repository works if `git ls-remote <address>` does without asking. Addresses cannot contain passwords.
+- `http://` and `git://` are not encrypted, so someone else could change the first download. `ava.lock` makes sure that later ones are the same.
+
+### Versions
+
+Every package has only one version in a program. It is the newest that fits everything that needs the package. If none does, that is an error which says who needs what.
+
+The file `ava.lock` records which versions were chosen, with a hash of their files. It should be kept in Git, so that everyone builds with the same files. `ava build`, `ava run`, and `ava test` keep to it and download only what is missing. They choose versions only for what `ava.jsonc` needs and `ava.lock` does not have. `ava restore --update` chooses the newest versions of all packages again.
+
+Downloaded packages are kept in `~/.ava/packages` for all projects. Their files must not be edited, and building reports an error if they were.
+
+### Publishing packages
+
+A project becomes a package when its repository gets a tag with a version, such as `v1.2.0` or `1.2.0`:
+
+- Its `kind` must be `"library"`, and all its types must be in a [namespace](#namespaces).
+- The tag of a package in a folder starts with that folder, as in `physics/v1.2.0`.
+- Only `ava.jsonc` and the `.ava` files in `src` are downloaded. The C libraries in `link` must be installed on the computer that builds the program.
+- The tag decides the version, not the field `version`. Tags with anything after the numbers, such as `v1.2.0-beta`, are not versions, but can be used by their name. Where a commit is used, the field `version` counts.
+- Files in submodules are not part of the package.
+- A tag should never be moved to another commit. Projects that already use the version keep its old files.
+
+### Replacing packages
+
+`replace` uses a folder in place of a package, for example to try a change to it:
+
+```jsonc
+{
+  "name": "game",
+  "version": "0.1.0",
+  "dependencies": { "https://github.com/bob/physics": "^1.2.0" },
+  "replace": {
+    "https://github.com/bob/physics": { "path": "../physics" },
+    "ava/core": { "path": "../my-core" }
+  }
+}
+```
+
+The replacement applies to every package of the program, whatever version they need. Only the project that is being built can replace packages: in its packages, `replace` has no effect.
+
+This also works for the packages of the [library](#library-packages), so a program can have its own `Option` or `Task`. A project whose `name` is that of such a package, as in `"ava/core"`, takes its place in its own tests.
+
+### Equal names
+
+Packages do not know each other, so two of them can have types with the same full name. Each package uses its own. A program that uses such a name gets an error, unless it has a type with that name itself.
 
 ## Namespaces
 
@@ -1253,7 +1333,7 @@ class Program
 ```
 
 - `[Pack(n)]` limits the alignment of the fields, and of the struct itself, to 1, 2, 4, or 8 bytes. `Header` takes 5 bytes instead of 8.
-- `[Offset(n)]` sets how many bytes from the start of the struct a field is. Either all fields have it or none. The offset must suit the alignment of the field's type, which `[Pack(n)]` can lower.
+- `[Offset(n)]` sets how many bytes from the start of the struct a field is. Either all fields have it or none. The offset must suit the alignment of the field's type, which `[Pack(n)]` can lower. If fields share bytes, those whose type has no zero value need an initializer.
 - Fields may share bytes, like those of a C union. Such fields can only be used in an `unsafe` block, and a struct with any has no `==`. A variable of such a struct must be assigned as a whole, for example with `new Number()`, before its shared fields.
 
 `[Import]`, `[Blocking]`, `[Pack]`, `[Offset]`, [`[Test]`](#tests), and two for [library packages](#library-packages), `[Language]` and `[Direct]`, are the only attributes. Programs cannot declare their own.
@@ -1601,7 +1681,7 @@ Both can be used with the same lock. The kind of lock can be given when it is cr
 | `LockKind.Fair` | When nobody may wait much longer than the others. Whoever asked first gets it first, which is slower if many want the lock. |
 
 - The functions must be [sendable](#sendable-functions), and so must their results. The object can therefore not get out.
-- Using a lock again inside its own `With` or `WithAsync` panics.
+- Using a lock again inside its own `With` or `WithAsync` panics, also from a task that is started inside. If that task belongs to a group from outside, it waits forever instead.
 - A canceled task stops waiting for a lock. One that has the lock gives it back once its function has ended.
 - `WithAsync` keeps the lock until every task that the function started has ended.
 - Two tasks that take the same two locks in opposite orders can wait for each other forever. This is not always detected.
@@ -1701,11 +1781,11 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 
 | Package | Contents |
 |---|---|
-| `core` | `Option`, `Result`, `IError`, `IDisposable`, and `Ava.Memory` |
-| `tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
-| `std` | `Ava.Testing` |
+| `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, and `Ava.Memory` |
+| `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
+| `ava/std` | `Ava.Testing` |
 
-Each package has its files in `src`. They need a `namespace`. Programs can use the package's `public` types and members, but not its `internal` ones.
+They are always available, so projects need not list them. Programs can [replace](#replacing-packages) them. Like all packages, they let others use their `public` types and members, but not their `internal` ones.
 
 Some syntax needs a type from the library. An attribute tells the compiler which one that is, whatever its name is:
 
@@ -1733,4 +1813,3 @@ C functions whose names start with `ava_` belong to Ava's runtime. Unlike others
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)
-- Installing packages, and projects that depend on others

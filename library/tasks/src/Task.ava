@@ -22,11 +22,11 @@ public unsafe sealed class Task<T> : Work, ISendable
     // Ends as another task does. Called again and again until that has ended.
     internal void Follow(Task<T> task)
     {
-        if (!task.isFinished)
+        if (!task.isFinished && MustWaitFor(task))
         {
             WaitFor(task);
         }
-        else if (task.isCanceled)
+        else if (!task.isFinished || task.isCanceled)
         {
             Stop();
         }
@@ -153,15 +153,31 @@ public unsafe sealed class Task<T> : Work, ISendable
         var group = TaskGroup.Create(outer);
         var outcome = Task<Option<R>>.Create();
         Runtime.SetTaskGroup(group);
-        var timer = Task.Delay(milliseconds);
-        group.CancelAfter(timer);
+        if (milliseconds == 0)
+        {
+            group.isLate = true;
+            group.Cancel();
+        }
+        else
+        {
+            group.CancelAfter(Task.Delay(milliseconds));
+        }
         var task = work();
         Runtime.SetTaskGroup(outer);
+        if (!group.Contains(task.group))
+        {
+            // The task goes on after the time is over, so something in the group has to end in its place.
+            var other = task;
+            var follower = Task<R>.CreateIn(group);
+            follower.Start(() => follower.Follow(other));
+            task = follower;
+        }
+        var awaited = task;
         outcome.Start(() =>
         {
-            if (!task.isFinished)
+            if (!awaited.isFinished)
             {
-                outcome.WaitFor(task);
+                outcome.WaitFor(awaited);
                 return;
             }
             group.Cancel();
@@ -170,9 +186,9 @@ public unsafe sealed class Task<T> : Work, ISendable
                 outcome.WaitFor(member);
                 return;
             }
-            if (!task.isCanceled)
+            if (!awaited.isCanceled)
             {
-                outcome.Complete(Some(task.Result()));
+                outcome.Complete(Some(awaited.Result()));
             }
             else if (group.isLate && !outer.IsCanceled)
             {
