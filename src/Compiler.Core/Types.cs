@@ -752,7 +752,7 @@ internal sealed class BoxType(AvaType valueType) : ObjectType
 /// <param name="isSendable">Whether everything it captured is known to be sendable and never to change.</param>
 internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType returnType, bool isSendable = false) : AvaType
 {
-    /// <summary>The type without 'sendable', by which functions are called.</summary>
+    /// <summary>The type without 'Sendable', by which functions are called.</summary>
     public FunctionType Plain => isSendable ? new FunctionType(parameters, returnType) : this;
 
     public IReadOnlyList<AvaType> Parameters => parameters;
@@ -773,7 +773,7 @@ internal sealed class FunctionType(IReadOnlyList<AvaType> parameters, AvaType re
         function.Parameters.SequenceEqual(parameters);
 
     public override int GetHashCode() => parameters.Aggregate(HashCode.Combine(9, returnType), HashCode.Combine);
-    public override string ToString() => $"{(isSendable ? "sendable " : "")}({string.Join(", ", parameters)}) -> {returnType}";
+    public override string ToString() => isSendable ? $"{Prelude.SendableType}<{Plain}>" : $"({string.Join(", ", parameters)}) -> {returnType}";
 }
 
 /// <summary>The type of a lambda before its context decides which function type it has.</summary>

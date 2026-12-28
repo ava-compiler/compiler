@@ -195,7 +195,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
         return names;
     }
 
-    /// <summary>Parses clauses such as <c>where T : IShape, equatable</c>.</summary>
+    /// <summary>Parses clauses such as <c>where T : IShape, IEquatable</c>.</summary>
     private IReadOnlyList<TypeParameterSyntax> ParseTypeParameterConstraints(IReadOnlyList<Token> names)
     {
         var parameters = names
@@ -217,14 +217,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             var isSendable = false;
             do
             {
-                if (Current is { Kind: TokenKind.Identifier, Text: "equatable" or "sendable" } requirement)
+                if (Current is { Kind: TokenKind.Identifier, Text: Prelude.EquatableInterface or Prelude.SendableInterface } requirement)
                 {
                     position++;
-                    isEquatable |= requirement.Text == "equatable";
-                    isSendable |= requirement.Text == "sendable";
+                    isEquatable |= requirement.Text == Prelude.EquatableInterface;
+                    isSendable |= requirement.Text == Prelude.SendableInterface;
                     continue;
                 }
-                constraints.Add(ParseType("Expected an interface, 'equatable', or 'sendable'."));
+                constraints.Add(ParseType("Expected an interface."));
             } while (Match(TokenKind.Comma));
             parameters[index] = parameters[index] with
             {
@@ -802,15 +802,6 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             return new KeywordTypeSyntax(keyword, token.Position);
         }
 
-        if (token is { Kind: TokenKind.Identifier, Text: "sendable" } && Next.Kind == TokenKind.LeftParen)
-        {
-            // A class could have this name too, as in 'new sendable(1)'.
-            var start = position++;
-            if (TryParseNonArrayType() is FunctionTypeSyntax function)
-                return function with { IsSendable = true, Position = token.Position };
-            position = start;
-        }
-
         if (Match(TokenKind.Identifier))
         {
             var arguments = Current.Kind == TokenKind.Less ? TryParseTypeArguments() : [];
@@ -841,7 +832,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, bool isLibrary)
             var returnType = IsVoid
                 ? new KeywordTypeSyntax(AvaType.Unit, tokens[position++].Position)
                 : TryParseType();
-            return returnType is null ? null : new FunctionTypeSyntax(parameters, returnType, IsSendable: false, token.Position);
+            return returnType is null ? null : new FunctionTypeSyntax(parameters, returnType, token.Position);
         }
     }
 

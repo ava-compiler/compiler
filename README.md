@@ -26,7 +26,7 @@ The CLI emits Intel-syntax x86-64 assembly, assembles it with GNU `as`, and link
 ```csharp
 class Program
 {
-    static Option<T> Find<T>(T[] items, T wanted) where T : equatable
+    static Option<T> Find<T>(T[] items, T wanted) where T : IEquatable
     {
         var i = 0;
         while (i < items.Length)
@@ -76,7 +76,7 @@ benchmarks/run.sh
 - Constructors: overloads, primary constructors, and `: this(...)` chaining, on classes and structs.
 - `readonly` fields, assignable only during construction.
 - `readonly class`, `readonly struct`, and `readonly interface`, whose values are verified to be deeply immutable.
-- `sendable (A) -> R` function types, whose captured variables are verified to be sendable and never to change.
+- `Sendable<(A) -> R>` function types, whose captured variables are verified to be sendable and never to change.
 - Constructors must assign every field that has no zero value, and cannot use `this` before then.
 - Non-nullable references by default. `T?` allows null for any reference type, and must be checked before use. Checks narrow locals and `readonly` fields through `if`, `while`, `&&`, `||`, `!`, and early exits.
 - A unique static `Main()` that returns `int`, `void`, or `Result<(), E>`, or a task with one of these results. An error is printed to stderr as `Error: ` and its message, with exit code 1. `E` must implement `IError`, a built-in readonly interface with the method `string Message()`.
@@ -105,14 +105,14 @@ benchmarks/run.sh
 - Function types such as `(int, int) -> bool` and lambdas such as `(x, y) => x < y`. The context must give a lambda its type. Captured variables are shared, and each run of a declaration makes a new variable.
 - `new T[n](i => e)` calls the lambda with each index.
 - Generic classes, structs, interfaces, and functions. Type arguments of functions are inferred from the arguments or written out, as in `F<int>(x)`.
-- Constraints: `where T : IShape, equatable, sendable`. `equatable` allows `==` and `GetHashCode()`. `sendable` accepts numbers, `bool`, strings, `()`, `readonly` classes and interfaces, `sendable` functions, and tuples, structs, `Option`, and `Result` made of them.
+- Constraints: `where T : IShape, IEquatable, ISendable`. `IEquatable` allows `==` and `GetHashCode()`. `ISendable` accepts numbers, `bool`, strings, `()`, `readonly` classes and interfaces, `Sendable<...>` functions, and tuples, structs, `Option`, and `Result` made of them.
 - `Option<T>` with `Some(x)` and `None`, and `Result<T, E>` with `Ok(x)` and `Err(e)`. `value?` unwraps either, or returns the `None` or `Err` from the function, which must return the same kind with the same error type.
 - `is` tests: `x is Square`, `x is Square s`, `x is Some(var y)`, and nested forms such as `x is Some((var a, int b))`. Variables are assigned where the test is known to have succeeded.
 - Constant, `null`, `not null`, and relational patterns, and member patterns such as `{ Side: > 2 }`, which can follow a type.
 - `switch` expressions with `when` guards. They must cover every value, and unreachable cases are errors.
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
 - `string` literals with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`, equality, and hashing. Strings are immutable UTF-8 and have no other operations yet.
-- `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. All tasks run on one thread for now.
+- `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. Tasks run on a pool of threads and can share `Lock<T>`, `Channel<T>`, `AtomicInt`, and `AtomicLong`.
 - `TaskGroup.Open`, `Run`, `RunAsync`, and `Cancel`, with `Task.Delay`, `Task.Timeout`, `Task.CheckCanceled`, and `Outcome`. A group waits for all its tasks, and a canceled task stops at its next `await` and runs its `using` cleanup.
 - Calls to C functions with `[Import("name")] static extern`, only in `unsafe` blocks, and functions passed to C. `[Blocking]` lets other threads collect garbage and run tasks during a call.
 - `[Pack(n)]` and `[Offset(n)]` for the layout of structs, whose fields may then share bytes.

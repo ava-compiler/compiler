@@ -50,7 +50,7 @@ class Program
     }
 
     // Runs the function 64 times and adds the results.
-    static async Task<long> RunAll(sendable (int) -> long work) => await TaskGroup.Open(async group =>
+    static async Task<long> RunAll(Sendable<(int) -> long> work) => await TaskGroup.Open(async group =>
     {
         var total = new Lock<Total>(() => new Total());
         await TaskGroup.Open(async inner =>

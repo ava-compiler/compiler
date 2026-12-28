@@ -131,8 +131,7 @@ internal sealed class TypeResolver
         PointerTypeSyntax pointer => ResolvePointer(pointer, scope),
         FunctionTypeSyntax function => new FunctionType(
             function.Parameters.Select(parameter => Resolve(parameter, scope)).ToArray(),
-            Resolve(function.ReturnType, scope),
-            function.IsSendable),
+            Resolve(function.ReturnType, scope)),
         TupleTypeSyntax tuple => new TupleType(tuple.Elements.Select(element => Resolve(element, scope)).ToArray()),
         _ => throw new InvalidOperationException($"Type syntax {syntax.GetType().Name} has no concrete type."),
     };
@@ -185,6 +184,14 @@ internal sealed class TypeResolver
             case "Result":
                 RequireCount(2);
                 return VariantType.Result(arguments[0], arguments[1]);
+            case Prelude.SendableType:
+                RequireCount(1);
+                return arguments[0] is FunctionType function
+                    ? new FunctionType(function.Parameters, function.ReturnType, isSendable: true)
+                    : throw new CompilationException($"'{Prelude.SendableType}' is only for function types, not '{arguments[0]}'.", syntax.Position);
+            case Prelude.EquatableInterface or Prelude.SendableInterface:
+                throw new CompilationException(
+                    $"'{syntax.Name}' can only be used in a 'where' clause. The compiler finds out by itself which types meet it.", syntax.Position);
         }
         if (Find(syntax.Name) is not { } definition)
             throw new CompilationException($"Unknown type '{syntax.Name}'.", syntax.Position);

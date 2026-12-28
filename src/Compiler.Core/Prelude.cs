@@ -6,9 +6,14 @@ internal static class Prelude
     public const string ErrorInterface = "IError";
     public const string DisposableInterface = "IDisposable";
 
+    // The compiler decides which types meet these requirements. The last one marks functions that do.
+    public const string EquatableInterface = "IEquatable";
+    public const string SendableInterface = "ISendable";
+    public const string SendableType = "Sendable";
+
     /// <summary>Names the compiler defines itself, so that programs cannot.</summary>
     public static readonly IReadOnlySet<string> ReservedTypeNames =
-        new HashSet<string>(StringComparer.Ordinal) { "Option", "Result", "Slice", "string", "Some", "None", "Ok", "Err" };
+        new HashSet<string>(StringComparer.Ordinal) { "Option", "Result", "Slice", "string", EquatableInterface, SendableInterface, SendableType, "Some", "None", "Ok", "Err" };
 
     public static readonly IReadOnlySet<string> ReservedFunctionNames =
         new HashSet<string>(StringComparer.Ordinal) { "Some", "None", "Ok", "Err", "GetHashCode" };
@@ -543,7 +548,7 @@ internal static class Prelude
                 return result;
             }
 
-            public Task<T> Run<T>(sendable () -> T work) where T : sendable
+            public Task<T> Run<T>(Sendable<() -> T> work) where T : ISendable
             {
                 var task = Task<T>.__CreateIn(this);
                 task.__Schedule(() =>
@@ -560,7 +565,7 @@ internal static class Prelude
                 return task;
             }
 
-            public Task<T> RunAsync<T>(sendable () -> Task<T> work) where T : sendable
+            public Task<T> RunAsync<T>(Sendable<() -> Task<T>> work) where T : ISendable
             {
                 var task = Task<T>.__CreateIn(this);
                 Task<T>? started = null;
@@ -1206,15 +1211,15 @@ internal static class Prelude
             __LockWaiter? firstWaiter;
             __LockWaiter? lastWaiter;
 
-            public Lock(sendable () -> T create) : this(create, LockKind.Standard) { }
+            public Lock(Sendable<() -> T> create) : this(create, LockKind.Standard) { }
 
-            public Lock(sendable () -> T create, LockKind kind)
+            public Lock(Sendable<() -> T> create, LockKind kind)
             {
                 value = create();
                 this.kind = kind;
             }
 
-            public R With<R>(sendable (T) -> R use) where R : sendable
+            public R With<R>(Sendable<(T) -> R> use) where R : ISendable
             {
                 var thread = ava_thread_id();
                 if (owner == thread)
@@ -1235,7 +1240,7 @@ internal static class Prelude
 
             // Everything that the function starts belongs to a group of its own, and the lock is held until that has
             // ended. This also tells who already holds the lock.
-            public Task<R> WithAsync<R>(sendable (T) -> Task<R> use) where R : sendable
+            public Task<R> WithAsync<R>(Sendable<(T) -> Task<R>> use) where R : ISendable
             {
                 if (kind == LockKind.Spin)
                 {
@@ -1669,7 +1674,7 @@ internal static class Prelude
         }
 
         // Something that waits until it can be sent or received.
-        synchronized sealed class __Transfer<T> where T : sendable
+        synchronized sealed class __Transfer<T> where T : ISendable
         {
             public readonly __Work __work;
             public Option<T> __value;
@@ -1685,7 +1690,7 @@ internal static class Prelude
             }
         }
 
-        synchronized sealed class Channel<T> : __Shared where T : sendable
+        synchronized sealed class Channel<T> : __Shared where T : ISendable
         {
             // Those from 'first' on hold values. After the last one comes the first.
             readonly Option<T>[] items;

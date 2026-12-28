@@ -78,9 +78,9 @@ internal static class Sendability
             case ArrayType or SliceType:
                 return $"{possessive} elements can change";
             case FunctionType:
-                return $"{subject} could have captured something that can change, unlike 'sendable {type}'";
+                return $"{subject} could have captured something that can change, unlike '{Prelude.SendableType}<{type}>'";
             case TypeParameterType:
-                return $"{subject} could stand for any type without 'where {type} : sendable'";
+                return $"{subject} could stand for any type without 'where {type} : ISendable'";
             default:
                 return $"{subject} cannot be shared by threads";
         }

@@ -36,7 +36,7 @@ internal static partial class Program
         ("enum hash and equality", () => AssertProgram(
             ColorType,
             """
-            static bool Same<T>(T a, T b) where T : equatable { return a == b && a.GetHashCode() == b.GetHashCode(); }
+            static bool Same<T>(T a, T b) where T : IEquatable { return a == b && a.GetHashCode() == b.GetHashCode(); }
             static int Main() {
                 var a = (Color.Red, "x", Some(Color.Blue)); var b = ((Color)0, "x", Some((Color)6));
                 if (Same(a, b) && Same(Color.Green, (Color)5) && !Same(Some(Color.Red), None) && !Same(Color.Red, Color.Blue) && Color.Red != Color.Green) { return 42; }
@@ -90,7 +90,7 @@ internal static partial class Program
             """,
             42)),
         ("enums in generics, statics, and lambdas", () => AssertProgram(
-            ColorType + ListType + "class Cell<T>(T v) where T : sendable, equatable { public T V = v; } class Settings { public static readonly Color Main = Color.Blue; public static readonly (Color, int) Pair = (Main, 1); public static readonly Color Cast = (Color)5; }",
+            ColorType + ListType + "class Cell<T>(T v) where T : ISendable, IEquatable { public T V = v; } class Settings { public static readonly Color Main = Color.Blue; public static readonly (Color, int) Pair = (Main, 1); public static readonly Color Cast = (Color)5; }",
             """
             static T[] Fill<T>(int n, (int) -> T make) => new T[n](i => make(i));
             static Option<Color> Parse(int n) { if (n == 0 || n == 5 || n == 6) { return Some((Color)n); } return None; }

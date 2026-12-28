@@ -87,7 +87,7 @@ There is no input or output yet, so the exit code and that error message are a p
 | `class` and `interface` types | reference | [Classes](#classes) and [interfaces](#interfaces) |
 | `(A, B) -> R` | reference | [Function](#function-types-and-lambdas) |
 | `T*`, `void*` | value | [Raw pointer](#unsafe-code), only for unsafe code |
-| `sendable (A, B) -> R` | reference | [Function that threads can share](#sendable-functions) |
+| `Sendable<(A, B) -> R>` | reference | [Function that threads can share](#sendable-functions) |
 | `T?` | reference | A reference that may be [null](#null-safety) |
 
 Assigning a value type copies it. Assigning a reference type copies the reference.
@@ -475,7 +475,7 @@ class Box<T>(T value)
 
 class Program
 {
-    static bool Contains<T>(T[] items, T wanted) where T : equatable
+    static bool Contains<T>(T[] items, T wanted) where T : IEquatable
     {
         var i = 0;
         while (i < items.Length)
@@ -507,15 +507,15 @@ Generic types are invariant: `Box<Dog>` is not a `Box<Animal>`.
 
 ### Constraints
 
-`where T : IShape, equatable, sendable` limits the type arguments and allows more in the body:
+`where T : IShape, IEquatable, ISendable` limits the type arguments and allows more in the body:
 
 | Constraint | Allows |
 |---|---|
 | An interface | Calling its members |
-| `equatable` | `==`, `!=`, and `GetHashCode()` |
-| `sendable` | Use where a `sendable` type is needed, such as in static fields |
+| `IEquatable` | `==`, `!=`, and `GetHashCode()` |
+| `ISendable` | Use where a sendable type is needed, such as in static fields |
 
-[Sendable and readonly types](#sendable-and-readonly-types) lists the types that are `sendable`.
+[Sendable and readonly types](#sendable-and-readonly-types) lists the types that are sendable. The compiler finds out by itself which types meet `IEquatable` and `ISendable`, so no type declares that it implements them, and they can only be used in `where` clauses.
 
 ## Option, Result, and errors
 
@@ -892,26 +892,26 @@ class Program
 
 ## Sendable and readonly types
 
-A type is **sendable** if several threads can hold the same value without a data race. The compiler checks this for `where T : sendable`, for static fields, and for [tasks](#sharing-values-with-tasks).
+A type is **sendable** if several threads can hold the same value without a data race. The compiler checks this for `where T : ISendable`, for static fields, and for [tasks](#sharing-values-with-tasks).
 
 | Type | Sendable |
 |---|---|
 | Numbers, `bool`, `()`, and strings | Yes |
 | Tuples, structs, `Option`, `Result`, and `T?` | If everything in them is |
 | Classes and interfaces | If declared `readonly` |
-| `sendable (A) -> R` | Yes |
+| `Sendable<(A) -> R>` | Yes |
 | `(A) -> R` | No, because it may have captured something that can change |
 | `Task<T>`, `TaskGroup`, `Channel<T>`, `AtomicInt`, and `AtomicLong` | Yes |
 | `Lock<T>` | Yes, even if `T` is not |
 | Arrays and slices | No, because their elements can change |
-| Type parameters | With `where T : sendable` |
+| Type parameters | With `where T : ISendable` |
 
 An error names what is in the way: `'Account' is not sendable, which 'T' requires: its field 'balance' can change.`
 
 ### Readonly types
 
 ```csharp
-readonly class Node<T>(T value, Node<T>? next) where T : sendable
+readonly class Node<T>(T value, Node<T>? next) where T : ISendable
 {
     public readonly T Value = value;
     public Node<T>? Next { get; } = next;
@@ -933,7 +933,7 @@ class Program
 {
     static readonly Node<string> Names = new Node<string>("a", new Node<string>("b", null));
 
-    static T Share<T>(T value) where T : sendable => value;
+    static T Share<T>(T value) where T : ISendable => value;
 
     static int Main()
     {
@@ -960,7 +960,7 @@ A `readonly interface` can only be implemented by readonly classes and structs, 
 ```csharp
 class Program
 {
-    static sendable (int) -> int Adder(int amount) => x => x + amount;
+    static Sendable<(int) -> int> Adder(int amount) => x => x + amount;
 
     static int Apply((int) -> int change, int value) => change(value);
 
@@ -971,7 +971,7 @@ class Program
 }
 ```
 
-A lambda can become a `sendable` function if every variable it captures has a sendable type and is never assigned after its declaration. If one is assigned again, copy it to a new variable and capture that. Using a member of the object around the lambda captures `this`, whose type must then be sendable.
+`Sendable<...>` around a function type stands for functions that threads can share. A lambda can become one if every variable it captures has a sendable type and is never assigned after its declaration. If one is assigned again, copy it to a new variable and capture that. Using a member of the object around the lambda captures `this`, whose type must then be sendable.
 
 A sendable function converts to the plain function type, but not the other way around. Its parameters and result can have any type.
 
@@ -1092,7 +1092,7 @@ Every task belongs to a group, and a group waits for all of its tasks. No task c
 - **`group.Run(f)`** adds a task that calls an ordinary function, usually on another thread and at the same time as the code that follows.
 - **`group.RunAsync(f)`** does the same for a function that returns a task.
 - Calling an async function adds its task to the group of the task that calls it. The function given to `Open` belongs to the group around the new one.
-- Both functions must be `sendable`, and so must their results.
+- Both functions must be [sendable](#sendable-functions), and so must their results.
 - Using a group that has ended panics.
 
 ### Cancellation
@@ -1230,7 +1230,7 @@ Both can be used with the same lock. The kind of lock can be given when it is cr
 | `LockKind.Spin` | Functions of a few instructions. Threads that wait keep trying and never sleep. It cannot be used with `WithAsync`, which panics. |
 | `LockKind.Fair` | When nobody may wait much longer than the others. Whoever asked first gets it first, which is slower if many want the lock. |
 
-- The functions must be `sendable`, and so must their results. The object can therefore not get out.
+- The functions must be [sendable](#sendable-functions), and so must their results. The object can therefore not get out.
 - Using a lock again inside its own `With` or `WithAsync` panics.
 - A canceled task stops waiting for a lock. One that has the lock gives it back once its function has ended.
 - `WithAsync` keeps the lock until every task that the function started has ended.

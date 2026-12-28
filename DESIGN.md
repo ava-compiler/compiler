@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.35 — high-level design, project identity, and cross-cutting semantics settled (190 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.38 — high-level design, project identity, and cross-cutting semantics settled (204 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -201,9 +201,9 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D175 | Canceled `Receive` | If a task is canceled just as it receives a value from a channel, **the value is lost**. | 2026-12-27 |
 | D176 | Nursery size | The default grows with the number of threads, **8 MiB for each, up to 64 MiB**. `AVA_GC_NURSERY` (D101) sets a fixed size. | 2026-12-27 |
 | D177 | `Lock<T>` | **`Lock<T>` replaces `Mutex<T>`** (D154), for ordinary and async code: `With`, and `await WithAsync`, whose function may use `await`. The kind is chosen at creation: **`LockKind.Standard`** (the default), **`Spin`** (very short work, without `await`), or **`Fair`** (first come, first served). There is no reader/writer lock for now. | 2026-12-27 |
-| D178 | No `sendable` and `equatable` keywords | The two words **leave the language**, amending D70 and D133. The compiler **still checks** both, so safe code stays free of data races (D68). See D180 for what replaces them. Not built yet. | 2026-12-27 |
+| D178 | No `sendable` and `equatable` keywords | The two words **leave the language**, amending D70 and D133. The compiler **still checks** both, so safe code stays free of data races (D68). See D180 for what replaces them. | 2026-12-27 |
 | D179 | Types in the standard library | `Option`, `Result`, and similar types **move from the compiler into the core standard library** (D65), and programs can **replace the library's types with their own**. The rules of type checking stay the same for all code. Not built yet. | 2026-12-27 |
-| D180 | Spelling of the capabilities | **`where T : IEquatable`** and **`where T : ISendable`**, library interfaces that the compiler fills in, and **`Sendable<() -> T>`** for functions (D178). Not built yet. | 2026-12-27 |
+| D180 | Spelling of the capabilities | **`where T : IEquatable`** and **`where T : ISendable`**, library interfaces that the compiler fills in, and **`Sendable<() -> T>`** for functions (D178). | 2026-12-27 |
 | D181 | Waiting for descriptors | **`Task.UntilReadable(descriptor)`** and **`Task.UntilWritable(descriptor)`**, which safe code can call. | 2026-12-27 |
 | D182 | Broken descriptors | Waiting for a descriptor that is invalid or has failed **just ends**. The next call that uses it reports the error. | 2026-12-27 |
 | D183 | Ordinary files | They **always count as ready**. Calls that may read them slowly should be `[Blocking]`. | 2026-12-27 |
@@ -214,6 +214,20 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D188 | Taking a lock twice | Using a lock again inside its own `With` or `WithAsync` **panics**, also from a task started inside. | 2026-12-28 |
 | D189 | Library namespaces | The root is **`Ava`**. `Ava` itself needs no `using`: `Option`, `Result`, `IError`, `IDisposable`, `IEquatable`, `ISendable`, `Sendable`, `Task`, and `TaskGroup`. Others do: `Ava.Threading` (locks, channels, atomics), `Ava.Memory`, `Ava.IO`, `Ava.Net`, and `Ava.Testing`. A program's own type **wins over** one that is imported automatically. Not built yet. | 2026-12-28 |
 | D190 | Library packages | The library consists of **ordinary packages that come installed with the toolchain and can be pinned, updated, or replaced**, amending D65, which tied their version to the toolchain. The compiler finds the types that syntax needs through **markers** in the package. Built in stay primitive types, arrays, slices, pointers, function types, the text of strings, the garbage collector, startup, the capability rules (D178), and the lowering of `async`. Not built yet. | 2026-12-28 |
+| D191 | Namespaces | **`namespace Game.Physics;`** once at the top of a file, for the whole file (D20). Folders do not matter to the compiler. `using Short = Long.Name;` gives a short name. There is no form with braces. Not built yet. | 2026-12-28 |
+| D192 | Unions | **`union Option<T> { Some(T value), None }`** declares a type whose values are each one of the cases. `switch` checks that all are covered. A case can be written without the type's name if only one visible union has a case with that name. `Option` and `Result` become ordinary unions (D179). Not built yet. | 2026-12-28 |
+| D193 | Extension methods | Added now, amending D27. A static method whose first parameter has **`this`** before it, as in `static int CountWords(this string text)`, can be called as `text.CountWords()`. The form with `extension` blocks from newer versions of C# is not used. See D194 for properties. Not built yet. | 2026-12-28 |
+| D194 | Extension properties | They look like an extension method that has **the property's name, with `get` and `set` in place of its body**: `static bool IsBlank(this string text) { get => ...; }`, used as `text.IsBlank`. Not built yet. | 2026-12-28 |
+| D195 | Indexers | Amending D38, types can declare **`public T this[int index] { get => ...; set => ...; }`**. As an extension it is **`static T this<T>[this List<T> list, int index] => ...`**. In extension properties and indexers, every type parameter must appear in the extended type. Not built yet. | 2026-12-28 |
+| D196 | Extension rules | Any class can contain extensions, which are visible through a `using` for its namespace. **A type's own member wins**, and two that fit equally well are an error. They cannot use private members. `set` is only for classes and interfaces. Not built yet. | 2026-12-28 |
+| D197 | Markers | **`[Language("Option")]`** tells the compiler which type to use for syntax that needs one (D190): `Option`, `Result`, `Error`, `Disposable`, `Task`, and `Scheduler`. Any package can use it, and a program has exactly one type for each marker that it needs. Not built yet. | 2026-12-28 |
+| D198 | Shared types in programs | An **`unsafe` class can implement `ISendable`**, by which its author promises that threads can share its objects. This replaces `synchronized` (D137). Atomic operations on fields become available to `unsafe` code. Not built yet. | 2026-12-28 |
+| D199 | Project file | **`ava.jsonc`** has `name`, `version`, `kind`, `ava` (compiler versions), `link`, `dependencies`, and **`replace`**, which only the program being built can use and which applies to all its packages. `ava/core`, `ava/tasks`, and `ava/std` are available without being listed. Single files still build without a project. Not built yet. | 2026-12-28 |
+| D200 | Compiling packages | They are distributed **as source and compiled together with the whole program**. Not built yet. | 2026-12-28 |
+| D201 | Order of step 11 | Files and namespaces; unions, indexers, and extensions; the library moved out of the compiler; projects, commands, and tests; packages from Git; **the missing basics** (`for`, `foreach`, `+=`, `char`, strings, floating point, bitwise operators); then the new library. Not built yet. | 2026-12-28 |
+| D202 | Tool details | Commands: `new`, `build`, `run`, `test`, `bench`, `add`, `remove`, `restore`, `clean`. Sources are in `src`, and `tests` is only for `ava test`. Packages are kept in `~/.ava/packages`. The newest version that fits is chosen and kept by `ava.lock` until `ava restore --update`. Installing runs no code, and `ava add` names packages with `unsafe` code. Not built yet. | 2026-12-28 |
+| D203 | Tests | **`[Test] static void Adds()`**, also `async Task`. A test fails if it panics or returns `Err`. `Ava.Testing` has `Assert.Equal` and `Assert.True`. Not built yet. | 2026-12-28 |
+| D204 | Equal names | Two packages can use the same namespace. Using a name that both declare is an **error** until one gets a short name. A repository can hold several projects; a workspace file comes later. Not built yet. | 2026-12-28 |
 
 ### 3.1 Accepted outline by area
 
@@ -246,7 +260,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 **Types, generics, and syntax (D8, D17, D21, D27, D32–D43, D54–D56, D63, D70, D73, D74, D80, D81, D86, D88, D90–D98, D102, D104–D151).**
 
 - Classes (GC references, single inheritance), structs (values), interfaces, and enums; no multiple class inheritance.
-- Generic code is specialized for value-type arguments; reference-type arguments share code with minimal type descriptors. Interface constraints are supplemented by built-in `sendable` and `equatable` requirements.
+- Generic code is specialized for value-type arguments; reference-type arguments share code with minimal type descriptors. Interface constraints are supplemented by the built-in `ISendable` and `IEquatable` requirements (D180).
 - Functions are first-class via built-in invariant function types (e.g., `(int, int) -> int`); lambdas target them; no named delegates or events initially. Closures capture by reference to hoisted variables; loop variables are captured per iteration.
 - Classes inheritable unless `sealed`; methods non-virtual by default; `virtual`/`abstract`/`override` opt in.
 - Primary constructors use initializer-scoped parameters; secondary constructors chain via `: this(...)`; constructor overloading allowed; definite assignment and safe initialization required.
@@ -299,7 +313,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Deeply immutable class graphs and trusted synchronized objects are `Sendable`. Task handles, channels, locks, and atomic types are standard-library trusted synchronized types.
 - Mutable arrays and slices remain `Local` unless enclosed in a deeply immutable or synchronized wrapper. Function values are `Sendable` only when their captured environment is `Sendable`; a by-reference mutable capture normally prevents this.
 - v1 has no exclusive transfer of a mutable object graph. Retaining an alias and sending the same graph to another task is rejected rather than interpreted as a move.
-- Task APIs and generic code that cross a thread boundary require the built-in `sendable` requirement. This is a compiler-derived predicate, not a user-implemented marker interface.
+- Task APIs and generic code that cross a thread boundary require `ISendable` (D180). This is a compiler-derived predicate, not a user-implemented marker interface.
 - Async arguments and an async receiver must be `Sendable` whenever they can be observed after suspension, unless the call is awaited at once (D152). Private mutable locals wholly confined to one serialized async state machine may remain `Local`; they become subject to boundary checks if passed to children or otherwise shared.
 - Type-level `readonly` recursively requires immutable fields and base types. A `readonly` field or local only prevents reassignment of that field or local; it does not freeze the referenced graph.
 - Safe statics must be compile-time constants, readonly value-safe `Sendable` values, deeply immutable objects, or trusted synchronized objects. Interior mutation is exposed only through synchronized/atomic wrappers whose implementations may use `unsafe`.
@@ -307,7 +321,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 
 **Generics, optionality, and equality requirements (D70, D73, D74).**
 
-- All `T` support passing, returning, assignment from the same `T`, and storage in generic fields/containers. Generic `==` and hashing require `equatable`; task-boundary operations require `sendable`; interface operations require the corresponding interface constraint.
+- All `T` support passing, returning, assignment from the same `T`, and storage in generic fields/containers. Generic `==` and hashing require `IEquatable`; task-boundary operations require `ISendable`; interface operations require the corresponding interface constraint.
 - `T?` is a reference-nullability annotation, not an alternative spelling for `Option<T>`. It is legal only where `T` is known to be a reference type. There is no unconstrained-generic `default(T)` in v1.
 - Applying `?` to `Result<T, E>` in a function returning `Result<U, E>` returns that `Err` unchanged on failure and unwraps `T` on success. `Option<T>?` behaves analogously for `Option<U>`. Success types may differ; failure types may not.
 - Shared reference-type generic code receives only the minimal descriptors needed for permitted casts/patterns, interface dispatch, array operations, equality, and GC layout. These descriptors do not imply a public reflection API.
@@ -359,7 +373,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Checked numeric conversions panic when the source is outside the destination range; NaN and infinities are invalid checked float-to-integer conversions. Explicit truncating, saturating, and wrapping helpers have named, documented behavior.
 - Allocation failure follows the panic/abort path with a best-effort diagnostic. Stack overflow is an unrecoverable process abort; no cleanup or recovery is promised.
 - Floating-point `==` is IEEE-style (`NaN` is unequal to itself, signed zeroes compare equal). Hashing canonicalizes signed zeroes and NaNs so equal values always hash equally and hashing remains deterministic.
-- Arrays and interface values compare by managed reference identity, including boxes. Slices and function values do not receive automatic equality or structural hashing. Nullable values, `Option`, and `Result` compare structurally only when all contained values satisfy `equatable`.
+- Arrays and interface values compare by managed reference identity, including boxes. Slices and function values do not receive automatic equality or structural hashing. Nullable values, `Option`, and `Result` compare structurally only when all contained values satisfy `IEquatable`.
 - Struct/tuple hashing visits the same fields as structural equality. Documentation must warn that mutating a value while it is used as a hash key invalidates lookup invariants.
 
 ### 3.3 Consequences to work through
@@ -398,7 +412,7 @@ The high-level shape and cross-cutting semantics are settled. The following need
 | Q61 | Concrete type/declaration specification | Floating-point types/conversions and attributes for tests; panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
 | Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
 | Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
-| Q65 | Library types | How programs declare types like `Option`; what `await`, `?`, and `using` require of a type; building without the standard library (D179). |
+| Q65 | Library types | What `await`, `?`, and `using` require of a type; building without the standard library (D179). |
 | Q64 | Repository layout and first public release | Directory layout for compiler, runtime, stdlib, and tests; conformance-suite organization; first public milestone; quantitative performance/release budgets. (Name and license settled by D66–D67.) |
 
 ## 6. Compiler shape (D41/D51 accepted; details open)
@@ -437,7 +451,7 @@ D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structu
 
 The sequence stages implementation and validation without reducing the approved v1 feature set.
 
-1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D190 into normative language, runtime, and tooling specifications.
+1. Specify Q60–Q65 in focused batches, starting with concrete capability, initialization, task, and generic-requirement examples. Convert D1–D204 into normative language, runtime, and tooling specifications.
 2. Build the D26 native vertical slice: primitive types, functions, control flow, structs, tiny `Main` → x86-64 assembly → native executable, with end-to-end tests, benchmarks, and early DWARF line tables.
 3. Complete core name resolution, type checking, definite assignment, diagnostics, arrays/slices, and minimal classes. Specify IR managed-reference classifications and safepoint layouts before enabling GC.
 4. Add the initial precise stop-the-world collector, closure/class allocation, GC conformance tests, and allocation/pause benchmarks. Then add generics, interfaces, descriptors, specialization/sharing, and equality/hashing.
@@ -450,7 +464,7 @@ The sequence stages implementation and validation without reducing the approved 
 
 | ID | Decision | Status |
 |----|----------|--------|
-| D1–D190 | See Section 3 | Accepted 2026-12-27 |
+| D1–D204 | See Section 3 | Accepted 2026-12-27 |
 | Q60 | Compiler internals | Open |
 | Q61 | Remaining type/declaration details | Open |
 | Q62 | Runtime and concurrency details | Open |

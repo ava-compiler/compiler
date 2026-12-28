@@ -19,8 +19,8 @@ internal sealed record PointerTypeSyntax(TypeSyntax Element, int Position) : Typ
 
 internal sealed record TupleTypeSyntax(IReadOnlyList<TypeSyntax> Elements, int Position) : TypeSyntax(Position);
 
-/// <summary><c>(int, bool) -&gt; string</c>, with or without 'sendable' before it.</summary>
-internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, TypeSyntax ReturnType, bool IsSendable, int Position)
+/// <summary><c>(int, bool) -&gt; string</c></summary>
+internal sealed record FunctionTypeSyntax(IReadOnlyList<TypeSyntax> Parameters, TypeSyntax ReturnType, int Position)
     : TypeSyntax(Position);
 
 /// <summary><c>[Name]</c> or <c>[Name(arguments)]</c>.</summary>

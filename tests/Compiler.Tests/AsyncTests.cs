@@ -76,7 +76,7 @@ internal static class AsyncTests
         Rejects("implicit receiver", "return 0;", "shares a 'C'", types: "class C { public int V; public async Task<int> F() => V; public async Task<int> G() { var t = F(); return await t; } }"),
         Rejects("interface", "I c = new C(); var t = c.F(); return await t;", "shares a 'I'", types: "interface I { Task<int> F(); } class C : I { public int V; public async Task<int> F() => V; }"),
         Rejects("function value", "var d = new Data(); () -> Task<int> f = async () => { d.Value = 1; return 1; }; var t = f(); return await t;", "shares a '() -> Task<int>'"),
-        Rejects("argument of a sendable function", "sendable (Data) -> Task<int> f = async d => d.Value; var t = f(new Data()); return await t;", "shares a 'Data'"),
+        Rejects("argument of a sendable function", "Sendable<(Data) -> Task<int>> f = async d => d.Value; var t = f(new Data()); return await t;", "shares a 'Data'"),
         Rejects("unconstrained type", "return 0;", "shares a 'T'", "static async Task<T> F<T>(T x) => x; static async Task<T> G<T>(T x) { var t = F(x); return await t; }"),
         Rejects("lambda that forwards", "var d = new Data(); () -> Task<int> f = () => Use(d); return await f();", "shares a 'Data'"),
         Rejects("Open that is not awaited", "var d = new Data(); var t = TaskGroup.Open(async group => d.Value); return await t;", "shares 'd' with the code here"),
@@ -98,7 +98,7 @@ internal static class AsyncTests
         Rejects("generic interface", "return 0;", "cannot be 'async', because 'I<R>.F' is not declared to return a task", types: "interface I<R> { R F(Data d); } class C : I<Task<int>> { public async Task<int> F(Data d) => d.Value; }"),
         Rejects("generic base method", "return 0;", "cannot be 'async', because 'B<R>.F' is not declared to return a task", types: "abstract class B<R> { public abstract R F(Data d); } class C : B<Task<int>> { public override async Task<int> F(Data d) => d.Value; }"),
         Rejects("generic interface that returns a function", "return 0;", "cannot be used as '(Data) -> R' here", types: "interface I<R> { (Data) -> R F(); } class C : I<Task<int>> { public (Data) -> Task<int> F() => async d => d.Value; }"),
-        Runs("generic call of sendable async lambdas", "var a = Map(1, async x => await Later(x) + 1); var b = Map(\"s\", s => Later(39)); return await a + await b + await Map(1, Later1());", "static R Map<A, R>(A a, (A) -> R f) => f(a); static sendable (int) -> Task<int> Later1() => x => Later(x);"),
+        Runs("generic call of sendable async lambdas", "var a = Map(1, async x => await Later(x) + 1); var b = Map(\"s\", s => Later(39)); return await a + await b + await Map(1, Later1());", "static R Map<A, R>(A a, (A) -> R f) => f(a); static Sendable<(int) -> Task<int>> Later1() => x => Later(x);"),
         Runs("generic container of tasks", "var l = new Items<Task<int>>(Later(0)); l.Set(Later(42)); return await l.Get();", types: "class Items<T>(T x) { T x = x; public void Set(T y) { x = y; } public T Get() => x; }"),
 
         // Other errors.
