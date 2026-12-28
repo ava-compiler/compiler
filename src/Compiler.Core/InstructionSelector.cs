@@ -19,6 +19,11 @@ internal sealed class InstructionSelector
     private readonly Dictionary<int, Immediate> constants = new();
     private readonly Dictionary<int, VirtualRegister> registers = new();
     private readonly Dictionary<int, int> useCounts = new();
+
+    // Conversions in the current block that need no instruction: those that a load does along the way, by the value
+    // that is loaded, and the operands of those that only addresses use.
+    private readonly Dictionary<int, MirConversion> widenedLoads = new();
+    private readonly Dictionary<int, int> narrowIndexes = new();
     private readonly List<ScalarType> registerTypes = new();
     private MachineBlock current;
     private int sourceOffset;
@@ -110,7 +115,7 @@ internal sealed class InstructionSelector
         List<MachineMove> moves,
         bool isFromC)
     {
-        var isUndefinedAbove = isFromC && type.Size < 4;
+        var isUndefinedAbove = isFromC && type.Size < 8 && type.Primitive?.IsFloat() != true;
         if (type is not AggregateType and not SliceType && !isUndefinedAbove)
         {
             for (var index = 0; index < destinations.Count; index++)
@@ -232,6 +237,7 @@ internal sealed class InstructionSelector
                 ? comparison
                 : null;
 
+        FindWidenings(block);
         foreach (var located in block.Instructions)
         {
             sourceOffset = located.SourceOffset;
@@ -335,7 +341,8 @@ internal sealed class InstructionSelector
             case MirConstant:
                 break;
             case MirConversion conversion:
-                SelectConversion(conversion);
+                if (!widenedLoads.ContainsKey(conversion.Operand) && !narrowIndexes.ContainsKey(conversion.Destination))
+                    SelectConversion(conversion);
                 break;
             case MirUnary { OperandType: ScalarType.Float or ScalarType.Double } unary:
                 Emit(new MachineMove(registers[unary.Destination], Use(unary.Operand), unary.OperandType.Is64Bit()));
@@ -388,6 +395,13 @@ internal sealed class InstructionSelector
                     new Immediate(scale.Factor),
                     Is64Bit: true));
                 break;
+            case MirLoad load when widenedLoads.TryGetValue(load.Destination, out var widening):
+                Emit(new MachineLoad(
+                    registers[widening.Destination],
+                    SelectAddress(load.Address),
+                    load.Type.Size() == 4 ? widening.SourceType : load.Type,
+                    IsWidened: true));
+                break;
             case MirLoad load:
                 Emit(new MachineLoad(registers[load.Destination], SelectAddress(load.Address), load.Type));
                 break;
@@ -435,11 +449,43 @@ internal sealed class InstructionSelector
         }
     }
 
-    private MachineAddress SelectAddress(MirAddress address) => new(
-        UseRegister(address.Base, ScalarType.Long),
-        address.Index is int index ? UseRegister(index, ScalarType.Long) : null,
-        address.Scale,
-        address.Displacement);
+    private MachineAddress SelectAddress(MirAddress address)
+    {
+        var start = UseRegister(address.Base, ScalarType.Long);
+        var isNarrow = narrowIndexes.TryGetValue(address.Index ?? -1, out var narrow);
+        var index = isNarrow ? registers[narrow] : address.Index is int value ? UseRegister(value, ScalarType.Long) : null;
+        return new MachineAddress(start, index, address.Scale, address.Displacement, isNarrow);
+    }
+
+    /// <summary>Finds the conversions from 32 to 64 bits that other instructions in the block can do as well.</summary>
+    private void FindWidenings(MirBasicBlock block)
+    {
+        widenedLoads.Clear();
+        narrowIndexes.Clear();
+        var loads = new Dictionary<int, MirLoad>();
+        var indexCounts = new Dictionary<int, int>();
+        foreach (var (instruction, _) in block.Instructions)
+        {
+            if (instruction is MirLoad { Address.Index: int loaded })
+                indexCounts[loaded] = indexCounts.GetValueOrDefault(loaded) + 1;
+            else if (instruction is MirStore { Address.Index: int stored })
+                indexCounts[stored] = indexCounts.GetValueOrDefault(stored) + 1;
+        }
+        foreach (var (instruction, _) in block.Instructions)
+        {
+            if (instruction is MirLoad load && load.Type.IsInteger() && !load.Type.Is64Bit())
+                loads.Add(load.Destination, load);
+            if (instruction is not MirConversion { SourceType: var source, TargetType: var target } conversion || !source.IsInteger() || source.Is64Bit() ||
+                !target.IsInteger() || !target.Is64Bit() || constants.ContainsKey(conversion.Operand))
+                continue;
+            var canPanic = !source.IsUnsigned() && target.IsUnsigned() && !conversion.IsUnchecked;
+            if (source.IsUnsigned() && useCounts.GetValueOrDefault(conversion.Destination) == indexCounts.GetValueOrDefault(conversion.Destination))
+                narrowIndexes.Add(conversion.Destination, conversion.Operand);
+            else if (!canPanic && useCounts[conversion.Operand] == 1 && loads.TryGetValue(conversion.Operand, out var widened) &&
+                (widened.Type.Size() == 4 || widened.Type.IsUnsigned() || !source.IsUnsigned()))
+                widenedLoads.Add(conversion.Operand, conversion);
+        }
+    }
 
     private void SelectFloatArithmetic(MirBinary binary)
     {

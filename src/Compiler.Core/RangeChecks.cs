@@ -1,7 +1,7 @@
 namespace Ava.Compiler;
 
 /// <summary>
-/// Removes bounds and overflow checks that always pass. It finds the range of each number, and which numbers are at
+/// Removes bounds and overflow checks that always pass, and sign extensions of numbers that are not negative. It finds the range of each number, and which numbers are at
 /// most another one plus a constant, from calculations, branches, and earlier checks. What a branch or a check shows
 /// holds in the blocks that it dominates, because no value changes there without going through it again.
 /// </summary>
@@ -25,7 +25,7 @@ internal static class RangeChecks
     private const int BoundsPerPhi = 8;
 
     public static IReadOnlyList<MirBasicBlock> Run(IReadOnlyList<MirBasicBlock> blocks, Optimizer.Context context) =>
-        blocks.Any(block => block.Instructions.Any(located => IsCheck(located.Instruction))) ? new Function(blocks, context).Run() : blocks;
+        blocks.Any(block => block.Instructions.Any(located => IsCheck(located.Instruction) || IsSignExtension(located.Instruction))) ? new Function(blocks, context).Run() : blocks;
 
     private static bool IsCheck(MirInstruction instruction) => instruction switch
     {
@@ -37,6 +37,10 @@ internal static class RangeChecks
             !RangeInType(conversion.TargetType).Contains(RangeInType(conversion.SourceType)),
         _ => false,
     };
+
+    private static bool IsSignExtension(MirInstruction instruction) =>
+        instruction is MirConversion { SourceType: var source, TargetType: var target } && source.IsInteger() && !source.IsUnsigned() && !source.Is64Bit() &&
+        target.IsInteger() && target.Is64Bit();
 
     /// <summary>The numbers that a register can hold. Those of small types can be outside their range, but not outside 32 bits.</summary>
     private static Range RangeOf(ScalarType type) => type.Is64Bit()
@@ -309,6 +313,7 @@ internal static class RangeChecks
         {
             MirUnary unary => unary with { IsUnchecked = true },
             MirBinary binary => binary with { IsUnchecked = true },
+            _ when IsSignExtension(instruction) => (MirConversion)instruction with { SourceType = ScalarType.UInt },
             _ => (MirConversion)instruction with { IsUnchecked = true },
         };
 
@@ -693,7 +698,7 @@ internal static class RangeChecks
             return number;
         }
 
-        /// <summary>Finds what the instruction gives. Returns whether its check always passes.</summary>
+        /// <summary>Finds what the instruction gives. Returns whether its check always passes, or its sign is always zero.</summary>
         private bool Visit(MirInstruction instruction)
         {
             switch (instruction)
@@ -908,7 +913,7 @@ internal static class RangeChecks
             {
                 var keepsNumber = target.Size() >= 4 || targetRange.Contains(number.Range);
                 Define(conversion.Destination, keepsNumber ? Fit(number, target) ?? Unknown(target) : new Number(targetRange));
-                return false;
+                return IsSignExtension(conversion) && number.Range.Minimum >= 0;
             }
 
             // The generated code only compares with the limits that the source type does not already have.
@@ -916,7 +921,7 @@ internal static class RangeChecks
                 sourceRange.Minimum < targetRange.Minimum ? targetRange.Minimum : number.Range.Minimum,
                 sourceRange.Maximum > targetRange.Maximum ? targetRange.Maximum : number.Range.Maximum);
             DefineChecked(conversion.Destination, number, passing, target);
-            return IsCheck(conversion) && targetRange.Contains(number.Range);
+            return IsSignExtension(conversion) ? number.Range.Minimum >= 0 : IsCheck(conversion) && targetRange.Contains(number.Range);
         }
 
         private bool VisitBoundsCheck(MirBoundsCheck check)

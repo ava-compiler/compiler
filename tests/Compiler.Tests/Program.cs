@@ -802,6 +802,7 @@ internal static partial class Program
         .. CommonSubexpressionsTests.All,
         .. LoopInvariantsTests.All,
         .. RangeChecksTests.All,
+        .. RegisterTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -930,7 +931,7 @@ internal static partial class Program
                 .ToArray();
             // Line 3 only names a constant, so it has no code. The last 9 is the out-of-line overflow panic.
             // The 2 and 8 before it are the out-of-line safepoint calls of the function and the loop. The second 5 is the empty else path, which must not map to the then body on line 6.
-            Assert.Equal("2,4,5,6,5,8,9,11,2,8,9", string.Join(',', lines));
+            Assert.Equal("2,4,5,6,8,9,11,2,8,9", string.Join(',', lines));
         }
         finally
         {

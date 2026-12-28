@@ -64,7 +64,8 @@ public enum FrameArea
 public sealed record FrameBase(FrameArea Area) : MachineOperand;
 
 /// <summary>Base + Index * Scale + Displacement, where Scale is 1, 2, 4, or 8.</summary>
-public sealed record MachineAddress(MachineOperand Base, MachineOperand? Index, int Scale, int Displacement)
+/// <param name="IsIndex32Bit">Whether the index is a register of 32 bits that holds no negative number, so that its upper half is zero.</param>
+public sealed record MachineAddress(MachineOperand Base, MachineOperand? Index, int Scale, int Displacement, bool IsIndex32Bit = false)
 {
     public IEnumerable<MachineOperand> Operands => Index is null ? [Base] : [Base, Index];
 }
@@ -138,7 +139,8 @@ public sealed record MachineExtend(MachineOperand Destination, MachineOperand So
 }
 
 /// <summary>Reads memory, extending small types to 32 bits.</summary>
-public sealed record MachineLoad(MachineOperand Destination, MachineAddress Address, ScalarType Type) : MachineInstruction
+/// <param name="IsWidened">Whether to extend it to 64 bits.</param>
+public sealed record MachineLoad(MachineOperand Destination, MachineAddress Address, ScalarType Type, bool IsWidened = false) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => Address.Operands;
     public override IEnumerable<MachineOperand> Definitions => [Destination];

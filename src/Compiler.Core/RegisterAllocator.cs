@@ -7,7 +7,7 @@ public sealed record RegisterAllocation(
     int SpillSlotCount);
 
 /// <summary>
-/// Linear scan over one live interval per virtual register. A value lives in one register or one
+/// Linear scan over one live interval per group of <see cref="RegisterCoalescing"/>. A value lives in one register or one
 /// spill slot for its whole life, and values live across a call use only callee-saved registers.
 /// rax and rdx are left to the instruction selector, r11, xmm14, and xmm15 to the emitter. Calls
 /// change every register for floating-point numbers.
@@ -65,7 +65,10 @@ public static class RegisterAllocator
 
     public static RegisterAllocation Allocate(MachineFunction function, IReadOnlyList<PhysicalRegister> registers)
     {
-        var intervals = BuildIntervals(function);
+        var liveOut = Liveness.ComputeLiveOut(function);
+        var loopDepths = ComputeLoopDepths(function);
+        var groups = RegisterCoalescing.Run(function, liveOut, loopDepths);
+        var intervals = BuildIntervals(function, groups, liveOut, loopDepths);
         var active = new List<Interval>();
         foreach (var current in intervals.Where(interval => interval.End >= 0).OrderBy(interval => interval.Start))
         {
@@ -75,7 +78,7 @@ public static class RegisterAllocator
             var free = allowed.Where(register => active.All(interval => interval.Assigned != register)).ToArray();
             if (free.Length != 0)
             {
-                current.Assigned = ChooseRegister(current, free, intervals);
+                current.Assigned = ChooseRegister(current, free, intervals, groups);
                 active.Add(current);
                 continue;
             }
@@ -93,12 +96,15 @@ public static class RegisterAllocator
 
         var spillSlotCount = 0;
         var locations = new MachineOperand[intervals.Length];
-        foreach (var interval in intervals)
+        foreach (var interval in intervals.Where(interval => groups[interval.Register] == interval.Register))
         {
             locations[interval.Register] = interval.Assigned is { } register
                 ? new FixedRegister(register)
                 : new SpillSlot(interval.End < 0 ? 0 : spillSlotCount++);
         }
+
+        for (var register = 0; register < locations.Length; register++)
+            locations[register] = locations[groups[register]];
 
         // The collector cannot find what C code saves, so its caller must save everything that C may.
         var saved = (function.CallsForeign ? AllRegisters : intervals.Select(interval => interval.Assigned).OfType<PhysicalRegister>())
@@ -112,14 +118,15 @@ public static class RegisterAllocator
     private static PhysicalRegister ChooseRegister(
         Interval current,
         IReadOnlyList<PhysicalRegister> free,
-        IReadOnlyList<Interval> intervals)
+        IReadOnlyList<Interval> intervals,
+        int[] groups)
     {
         foreach (var hint in current.Hints)
         {
             var wanted = hint switch
             {
                 FixedRegister physical => physical.Register,
-                VirtualRegister other => intervals[other.Id].Assigned,
+                VirtualRegister other => intervals[groups[other.Id]].Assigned,
                 _ => null,
             };
             if (wanted is { } register && free.Contains(register))
@@ -132,11 +139,9 @@ public static class RegisterAllocator
     /// Instruction i reads its operands at position 2i and writes its results at 2i + 1, so a
     /// result may reuse the register of an operand that ends there.
     /// </summary>
-    private static Interval[] BuildIntervals(MachineFunction function)
+    private static Interval[] BuildIntervals(MachineFunction function, int[] groups, ulong[][] liveOut, int[] loopDepths)
     {
         var intervals = Enumerable.Range(0, function.RegisterTypes.Count).Select(id => new Interval(id)).ToArray();
-        var liveOut = Liveness.ComputeLiveOut(function);
-        var loopDepths = ComputeLoopDepths(function);
         var calls = new List<int>();
         var position = 0;
 
@@ -150,16 +155,16 @@ public static class RegisterAllocator
             {
                 foreach (var use in instruction.Uses.OfType<VirtualRegister>())
                 {
-                    var interval = intervals[use.Id];
-                    if (!defined.Contains(use.Id))
+                    var interval = intervals[groups[use.Id]];
+                    if (!defined.Contains(interval.Register))
                         interval.Include(blockStart);
                     interval.Include(position);
                     interval.Weight += weight;
                 }
                 foreach (var definition in instruction.Definitions.OfType<VirtualRegister>())
                 {
-                    var interval = intervals[definition.Id];
-                    defined.Add(definition.Id);
+                    var interval = intervals[groups[definition.Id]];
+                    defined.Add(interval.Register);
                     interval.Include(position + 1);
                     interval.Weight += weight;
                 }
@@ -169,18 +174,18 @@ public static class RegisterAllocator
                         calls.Add(position);
                         break;
                     case MachineMove move:
-                        AddHints(intervals, move);
+                        AddHints(intervals, groups, move);
                         break;
                     case MachineParallelMove parallel:
                         foreach (var move in parallel.Moves)
-                            AddHints(intervals, move);
+                            AddHints(intervals, groups, move);
                         break;
                 }
                 position += 2;
             }
 
             // Values that pass through without being mentioned still occupy the whole block.
-            foreach (var id in Liveness.SetBits(liveOut[index]))
+            foreach (var id in Liveness.SetBits(liveOut[index]).Select(register => groups[register]))
             {
                 if (!defined.Contains(id))
                     intervals[id].Include(blockStart);
@@ -198,12 +203,12 @@ public static class RegisterAllocator
         return intervals;
     }
 
-    private static void AddHints(Interval[] intervals, MachineMove move)
+    private static void AddHints(Interval[] intervals, int[] groups, MachineMove move)
     {
         if (move.Destination is VirtualRegister destination)
-            intervals[destination.Id].Hints.Add(move.Source);
+            intervals[groups[destination.Id]].Hints.Add(move.Source);
         if (move.Source is VirtualRegister source)
-            intervals[source.Id].Hints.Add(move.Destination);
+            intervals[groups[source.Id]].Hints.Add(move.Destination);
     }
 
     /// <summary>Counts, for each block, the backward jumps in emission order that span it.</summary>

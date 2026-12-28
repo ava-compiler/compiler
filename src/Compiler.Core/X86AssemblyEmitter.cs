@@ -221,6 +221,10 @@ internal sealed class X86AssemblyEmitter
         switch (instruction)
         {
             case MachineMove move:
+                // Everything else that writes a register of 32 bits clears the upper half, which addresses rely on.
+                if (!move.Is64Bit && move.Source is VirtualRegister { Id: var source } && function.RegisterTypes[source] is var type && type.Is64Bit() &&
+                    !type.IsFloat() && Locate(move.Source) is FixedRegister register && Locate(move.Destination) == register)
+                    Line($"mov {Text(register, is64Bit: false)}, {Text(register, is64Bit: false)}");
                 EmitMove(Locate(move.Destination), Locate(move.Source), move.Is64Bit);
                 break;
             case MachineParallelMove parallel:
@@ -541,7 +545,7 @@ internal sealed class X86AssemblyEmitter
 
     private void EmitLoad(MachineLoad load)
     {
-        var is64Bit = load.Type.Is64Bit();
+        var is64Bit = load.Type.Is64Bit() || load.IsWidened;
         var address = AddressText(load.Address);
         if (IsFloat(Locate(load.Destination)))
         {
@@ -550,8 +554,11 @@ internal sealed class X86AssemblyEmitter
         }
         WithRegisterDestination(Locate(load.Destination), is64Bit, load: false, destination =>
         {
-            var name = load.Type.Size() >= 4 ? "mov" : load.Type.IsUnsigned() ? "movzx" : "movsx";
-            Line($"{name} {Text(destination, is64Bit)}, {SizeKeyword(load.Type.Size())} {address}");
+            // Writing 32 bits clears the upper half.
+            var name = load.Type.Size() == 8 || load.Type.Size() == 4 && (load.Type.IsUnsigned() || !load.IsWidened) ? "mov"
+                : load.Type.IsUnsigned() ? "movzx"
+                : load.Type.Size() == 4 ? "movsxd" : "movsx";
+            Line($"{name} {Text(destination, load.Type.Is64Bit() || load.IsWidened && !load.Type.IsUnsigned())}, {SizeKeyword(load.Type.Size())} {address}");
         });
     }
 
@@ -583,22 +590,22 @@ internal sealed class X86AssemblyEmitter
             FrameBase { Area: FrameArea.OutgoingArguments } => ("rsp", 0),
             FrameBase { Area: FrameArea.ReturnBuffer } => ("rbp", -ReturnBufferDepth),
             FrameBase { Area: FrameArea.ForeignCall } => ("rbp", -ForeignCallDepth),
-            var register => (InRegister(register, Scratch), 0),
+            var register => (InRegister(register, Scratch, is64Bit: true), 0),
         };
         displacement += address.Displacement;
         var text = baseText;
         if (address.Index is not null)
-            text += $" + {InRegister(address.Index, SpilledIndex)}*{address.Scale}";
+            text += $" + {InRegister(address.Index, SpilledIndex, !address.IsIndex32Bit)}*{address.Scale}";
         if (displacement != 0)
             text += displacement > 0 ? $" + {Number(displacement)}" : $" - {Number(-displacement)}";
         return $"[{text}]";
 
-        string InRegister(MachineOperand operand, FixedRegister scratch)
+        string InRegister(MachineOperand operand, FixedRegister scratch, bool is64Bit)
         {
             var location = Locate(operand);
             if (location is not FixedRegister)
             {
-                EmitMove(scratch, location, is64Bit: true);
+                EmitMove(scratch, location, is64Bit);
                 location = scratch;
             }
             return Text(location, is64Bit: true);
