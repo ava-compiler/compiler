@@ -12,6 +12,11 @@ public enum ScalarType
     Long,
     ULong,
     Bool,
+
+    /// <summary>A Unicode scalar value, which is a code point that is not a surrogate.</summary>
+    Char,
+    Float,
+    Double,
     Reference,
 }
 
@@ -21,7 +26,7 @@ public static class ScalarTypeExtensions
     {
         ScalarType.SByte or ScalarType.Byte or ScalarType.Bool => 1,
         ScalarType.Short or ScalarType.UShort => 2,
-        ScalarType.Int or ScalarType.UInt => 4,
+        ScalarType.Int or ScalarType.UInt or ScalarType.Char or ScalarType.Float => 4,
         _ => 8,
     };
 
@@ -29,9 +34,14 @@ public static class ScalarTypeExtensions
 
     public static bool IsNumeric(this ScalarType type) => type is not (ScalarType.Bool or ScalarType.Reference);
 
+    public static bool IsFloat(this ScalarType type) => type is ScalarType.Float or ScalarType.Double;
+
+    /// <summary>Whether a value is a whole number, which every number but a floating-point one is.</summary>
+    public static bool IsInteger(this ScalarType type) => type.IsNumeric() && !type.IsFloat();
+
     public static bool IsUnsigned(this ScalarType type) => type
         is ScalarType.Byte or ScalarType.UShort or ScalarType.UInt or ScalarType.ULong
-        or ScalarType.Bool or ScalarType.Reference;
+        or ScalarType.Bool or ScalarType.Char or ScalarType.Reference;
 
     public static (Int128 Minimum, Int128 Maximum) IntegerRange(this ScalarType type) => type switch
     {
@@ -43,6 +53,7 @@ public static class ScalarTypeExtensions
         ScalarType.UInt => (uint.MinValue, uint.MaxValue),
         ScalarType.Long => (long.MinValue, long.MaxValue),
         ScalarType.ULong => (ulong.MinValue, ulong.MaxValue),
+        ScalarType.Char => (0, 0x10FFFF),
         _ => throw new InvalidOperationException($"Type {type} is not an integer."),
     };
 }
@@ -148,6 +159,9 @@ internal abstract class AvaType : IEquatable<AvaType>
     public static readonly AvaType Long = new PrimitiveType(ScalarType.Long);
     public static readonly AvaType ULong = new PrimitiveType(ScalarType.ULong);
     public static readonly AvaType Bool = new PrimitiveType(ScalarType.Bool);
+    public static readonly AvaType Char = new PrimitiveType(ScalarType.Char);
+    public static readonly AvaType Float = new PrimitiveType(ScalarType.Float);
+    public static readonly AvaType Double = new PrimitiveType(ScalarType.Double);
 
     /// <summary>The type of void functions, also written '()'. It has one value and takes no storage.</summary>
     public static readonly AvaType Unit = new ValuelessType("void", isUnit: true);
@@ -158,7 +172,7 @@ internal abstract class AvaType : IEquatable<AvaType>
     /// <summary>The type of the 'null' literal, which converts to every nullable type.</summary>
     public static readonly AvaType Null = new NullType();
 
-    /// <summary>The scalar for integers and bool; null for every other type.</summary>
+    /// <summary>The scalar for numbers, bool, and char; null for every other type.</summary>
     public virtual ScalarType? Primitive => null;
 
     public abstract int Size { get; }
@@ -217,6 +231,8 @@ internal abstract class AvaType : IEquatable<AvaType>
     }
 
     public bool IsNumeric => Primitive?.IsNumeric() == true;
+    public bool IsInteger => Primitive?.IsInteger() == true;
+    public bool IsFloat => Primitive?.IsFloat() == true;
 
     /// <summary>Whether values hold no managed references, so that they can be stored outside the managed heap.</summary>
     public bool IsUnmanaged => Leaves.All(leaf => leaf.Type != ScalarType.Reference);

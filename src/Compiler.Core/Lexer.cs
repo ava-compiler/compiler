@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 
@@ -11,7 +12,10 @@ internal enum TokenKind
     UIntInteger,
     LongInteger,
     ULongInteger,
+    Float,
+    Double,
     String,
+    Character,
     Class,
     Static,
     Struct,
@@ -48,12 +52,17 @@ internal enum TokenKind
     Long,
     ULong,
     Bool,
+    Char,
+    FloatType,
+    DoubleType,
     Void,
     Var,
     Return,
     If,
     Else,
     While,
+    For,
+    Foreach,
     Break,
     Continue,
     Panic,
@@ -89,6 +98,22 @@ internal enum TokenKind
     GreaterEqual,
     AndAnd,
     OrOr,
+    And,
+    Or,
+    Caret,
+    Tilde,
+    ShiftLeft,
+    PlusPlus,
+    MinusMinus,
+    PlusAssign,
+    MinusAssign,
+    StarAssign,
+    SlashAssign,
+    PercentAssign,
+    AndAssign,
+    OrAssign,
+    CaretAssign,
+    ShiftLeftAssign,
 }
 
 internal sealed record Token(TokenKind Kind, string Text, int Position, ulong IntegerValue = 0);
@@ -104,24 +129,117 @@ internal static class Lexer
         {
             var current = source[position++];
             if (current == '\\' && position < source.Length)
-            {
-                current = source[position++] switch
-                {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '0' => '\0',
-                    '"' => '"',
-                    '\\' => '\\',
-                    var escape => throw new CompilationException($"Unknown escape '\\{escape}'.", position - 2),
-                };
-            }
-            text.Append(current);
+                text.Append(ReadEscape(source, ref position).ToString());
+            else
+                text.Append(current);
         }
         if (position >= source.Length || source[position] != '"')
             throw new CompilationException("Unterminated string literal.", start);
         position++;
         return text.ToString();
+    }
+
+    /// <summary>Reads what follows a backslash.</summary>
+    private static Rune ReadEscape(string source, ref int position)
+    {
+        var start = position - 1;
+        switch (source[position++])
+        {
+            case 'n':
+                return new Rune('\n');
+            case 'r':
+                return new Rune('\r');
+            case 't':
+                return new Rune('\t');
+            case '0':
+                return new Rune('\0');
+            case '"':
+                return new Rune('"');
+            case '\'':
+                return new Rune('\'');
+            case '\\':
+                return new Rune('\\');
+            case 'u':
+            {
+                var end = position < source.Length && source[position] == '{' ? source.IndexOf('}', position) : -1;
+                if (end < 0 || end - position is < 2 or > 7 ||
+                    !int.TryParse(source.AsSpan(position + 1, end - position - 1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code) ||
+                    !Rune.IsValid(code))
+                    throw new CompilationException("'\\u' needs the number of a character, as in '\\u{1F600}'.", start);
+                position = end + 1;
+                return new Rune(code);
+            }
+            default:
+                throw new CompilationException($"Unknown escape '\\{source[position - 1]}'.", start);
+        }
+    }
+
+    /// <summary>Reads a character literal and returns its number.</summary>
+    private static Rune ReadCharacter(string source, ref int position)
+    {
+        var start = position++;
+        Rune result;
+        if (position < source.Length && source[position] == '\\' && position + 1 < source.Length)
+        {
+            position++;
+            result = ReadEscape(source, ref position);
+        }
+        else
+        {
+            if (Rune.DecodeFromUtf16(source.AsSpan(position), out result, out var length) != OperationStatus.Done || result.Value is '\'' or '\n')
+                throw new CompilationException("A character literal needs one character, as in 'a'.", start);
+            position += length;
+        }
+        if (position >= source.Length || source[position] != '\'')
+            throw new CompilationException("A character literal needs one character, as in 'a'. Text is written in double quotes.", start);
+        position++;
+        return result;
+    }
+
+    /// <summary>
+    /// Reads the rest of a number that has a point with digits after it, an exponent, or the suffix 'f' or 'd'.
+    /// Returns null, consuming nothing, if it has none of these.
+    /// </summary>
+    private static Token? TryReadFloat(string source, int start, ref int position)
+    {
+        var end = position;
+        if (At(end) == '.' && char.IsAsciiDigit(At(end + 1)))
+            end = SkipDigits(end + 1);
+        if (At(end) is 'e' or 'E')
+        {
+            var exponent = At(end + 1) is '+' or '-' ? end + 2 : end + 1;
+            if (!char.IsAsciiDigit(At(exponent)))
+                throw new CompilationException("The exponent of a number needs digits, as in '1e9'.", start);
+            end = SkipDigits(exponent);
+        }
+        var isFloat = At(end) is 'f' or 'F';
+        var hasSuffix = isFloat || At(end) is 'd' or 'D';
+        if (end == position && !hasSuffix)
+            return null;
+
+        var text = source[start..end];
+        if (text.EndsWith('_') || text.Contains("_.", StringComparison.Ordinal))
+            throw new CompilationException($"'{text}' is not a number.", start);
+        text = text.Replace("_", "");
+        position = hasSuffix ? end + 1 : end;
+        var isInfinite = isFloat
+            ? float.IsInfinity(float.Parse(text, CultureInfo.InvariantCulture))
+            : double.IsInfinity(double.Parse(text, CultureInfo.InvariantCulture));
+        if (isInfinite)
+            throw new CompilationException($"The number is too large for '{(isFloat ? "float" : "double")}'.", start);
+        var bits = isFloat
+            ? BitConverter.SingleToUInt32Bits(float.Parse(text, CultureInfo.InvariantCulture))
+            : BitConverter.DoubleToUInt64Bits(double.Parse(text, CultureInfo.InvariantCulture));
+        return new Token(isFloat ? TokenKind.Float : TokenKind.Double, source[start..position], start, bits);
+
+        char At(int index) => index < source.Length ? source[index] : '\0';
+
+        int SkipDigits(int index)
+        {
+            while (char.IsAsciiDigit(At(index)) || At(index) == '_')
+                index++;
+            return index;
+        }
     }
 
     public static IReadOnlyList<Token> Tokenize(string source)
@@ -200,12 +318,17 @@ internal static class Lexer
                     "long" => TokenKind.Long,
                     "ulong" => TokenKind.ULong,
                     "bool" => TokenKind.Bool,
+                    "char" => TokenKind.Char,
+                    "float" => TokenKind.FloatType,
+                    "double" => TokenKind.DoubleType,
                     "void" => TokenKind.Void,
                     "var" => TokenKind.Var,
                     "return" => TokenKind.Return,
                     "if" => TokenKind.If,
                     "else" => TokenKind.Else,
                     "while" => TokenKind.While,
+                    "for" => TokenKind.For,
+                    "foreach" => TokenKind.Foreach,
                     "break" => TokenKind.Break,
                     "continue" => TokenKind.Continue,
                     "panic" => TokenKind.Panic,
@@ -223,9 +346,20 @@ internal static class Lexer
             if (char.IsAsciiDigit(current))
             {
                 var start = position++;
-                while (position < source.Length && char.IsAsciiDigit(source[position]))
+                var numberBase = 10;
+                if (current == '0' && position < source.Length && source[position] is 'x' or 'X' or 'b' or 'B')
+                    numberBase = source[position++] is 'x' or 'X' ? 16 : 2;
+                while (position < source.Length && (source[position] == '_' ||
+                    (numberBase == 16 ? char.IsAsciiHexDigit(source[position]) : char.IsAsciiDigit(source[position]))))
                     position++;
-                var digits = source[start..position];
+                var digits = source[(numberBase == 10 ? start : start + 2)..position].Replace("_", "");
+                if (digits.Length == 0 || source[position - 1] == '_' || (numberBase == 2 && digits.Any(digit => digit > '1')))
+                    throw new CompilationException($"'{source[start..position]}' is not a number.", start);
+                if (numberBase == 10 && TryReadFloat(source, start, ref position) is { } number)
+                {
+                    tokens.Add(number);
+                    continue;
+                }
                 var suffixStart = position;
                 while (position < source.Length &&
                        position - suffixStart < 2 &&
@@ -246,7 +380,13 @@ internal static class Lexer
                     throw new CompilationException($"Invalid numeric suffix '{suffix}'.", suffixStart);
 
                 // The parser rejects the largest of these if there is no minus sign before it.
-                if (!ulong.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
+                var style = numberBase switch
+                {
+                    10 => NumberStyles.None,
+                    16 => NumberStyles.AllowHexSpecifier,
+                    _ => NumberStyles.AllowBinarySpecifier,
+                };
+                if (!ulong.TryParse(digits, style, CultureInfo.InvariantCulture, out var value) ||
                     (kind == TokenKind.Integer && value > (ulong)int.MaxValue + 1) ||
                     (kind == TokenKind.UIntInteger && value > uint.MaxValue) ||
                     (kind == TokenKind.LongInteger && value > (ulong)long.MaxValue + 1))
@@ -271,6 +411,14 @@ internal static class Lexer
                 continue;
             }
 
+            if (current == '\'')
+            {
+                var start = position;
+                var value = (ulong)ReadCharacter(source, ref position).Value;
+                tokens.Add(new Token(TokenKind.Character, source[start..position], start, value));
+                continue;
+            }
+
             var startPosition = position;
             var tokenKind = current switch
             {
@@ -285,19 +433,29 @@ internal static class Lexer
                 '.' => MatchNext('.') ? TokenKind.DotDot : TokenKind.Dot,
                 ',' => Single(TokenKind.Comma),
                 ';' => Single(TokenKind.Semicolon),
-                '+' => Single(TokenKind.Plus),
+                '+' when Follows("+") => Double(TokenKind.PlusPlus),
+                '+' => MatchNext('=') ? TokenKind.PlusAssign : TokenKind.Plus,
+                '-' when Follows("-") => Double(TokenKind.MinusMinus),
                 '-' when position + 1 < source.Length && source[position + 1] == '>' => Double(TokenKind.ThinArrow),
-                '-' => Single(TokenKind.Minus),
-                '*' => Single(TokenKind.Star),
-                '/' => Single(TokenKind.Slash),
-                '%' => Single(TokenKind.Percent),
+                '-' => MatchNext('=') ? TokenKind.MinusAssign : TokenKind.Minus,
+                '*' => MatchNext('=') ? TokenKind.StarAssign : TokenKind.Star,
+                '/' => MatchNext('=') ? TokenKind.SlashAssign : TokenKind.Slash,
+                '%' => MatchNext('=') ? TokenKind.PercentAssign : TokenKind.Percent,
+                '^' => MatchNext('=') ? TokenKind.CaretAssign : TokenKind.Caret,
+                '~' => Single(TokenKind.Tilde),
                 '=' when position + 1 < source.Length && source[position + 1] == '>' => Double(TokenKind.Arrow),
                 '=' => MatchNext('=') ? TokenKind.Equal : TokenKind.Assign,
                 '!' => MatchNext('=') ? TokenKind.NotEqual : TokenKind.Bang,
+                '<' when Follows("<=") => Triple(TokenKind.ShiftLeftAssign),
+                '<' when Follows("<") => Double(TokenKind.ShiftLeft),
+
+                // Two '>' in a row can also end two lists of type arguments, so the parser finds shifts to the right.
                 '<' => MatchNext('=') ? TokenKind.LessEqual : TokenKind.Less,
                 '>' => MatchNext('=') ? TokenKind.GreaterEqual : TokenKind.Greater,
-                '&' => MatchNext('&') ? TokenKind.AndAnd : TokenKind.End,
-                '|' => MatchNext('|') ? TokenKind.OrOr : TokenKind.End,
+                '&' when Follows("&") => Double(TokenKind.AndAnd),
+                '&' => MatchNext('=') ? TokenKind.AndAssign : TokenKind.And,
+                '|' when Follows("|") => Double(TokenKind.OrOr),
+                '|' => MatchNext('=') ? TokenKind.OrAssign : TokenKind.Or,
                 _ => TokenKind.End,
             };
             if (tokenKind == TokenKind.End)
@@ -316,6 +474,14 @@ internal static class Lexer
                 position += 2;
                 return doubleKind;
             }
+
+            TokenKind Triple(TokenKind tripleKind)
+            {
+                position += 3;
+                return tripleKind;
+            }
+
+            bool Follows(string expected) => string.CompareOrdinal(source, position + 1, expected, 0, expected.Length) == 0;
 
             bool MatchNext(char expected)
             {

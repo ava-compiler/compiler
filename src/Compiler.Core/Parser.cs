@@ -244,7 +244,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         if (Match(TokenKind.Colon))
         {
             var type = KeywordType(Current.Kind);
-            if (type?.IsNumeric != true)
+            if (type?.IsInteger != true || type == AvaType.Char)
                 throw new CompilationException("Expected an integer type.", Current.Position);
             underlying = type.Primitive!.Value;
             position++;
@@ -736,6 +736,10 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
             return new WhileStatement(condition, ParseBlock(), keyword.Position);
         }
 
+        if (Match(TokenKind.For))
+            return ParseFor();
+        if (Match(TokenKind.Foreach))
+            return ParseForeach();
         if (Current.Kind == TokenKind.Using)
             return ParseUsing();
         if (Match(TokenKind.Unsafe))
@@ -797,21 +801,132 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         return new UsingStatement(resource, isBlock ? ParseBlock() : ParseStatements(), keyword.Position);
     }
 
-    /// <summary>Parses a call or an assignment.</summary>
+    private ForStatement ParseFor()
+    {
+        var keyword = tokens[position - 1];
+        Expect(TokenKind.LeftParen, "Expected '(' after 'for'.");
+        IReadOnlyList<StatementSyntax> initializers;
+        if (TryParseDeclaration() is { } declaration)
+        {
+            initializers = [declaration];
+        }
+        else
+        {
+            initializers = ParseSimpleStatements(TokenKind.Semicolon);
+            Expect(TokenKind.Semicolon, "Expected ';' after the start of the loop.");
+        }
+        var condition = Current.Kind == TokenKind.Semicolon ? null : ParseExpression();
+        Expect(TokenKind.Semicolon, "Expected ';' after the condition.");
+        var steps = ParseSimpleStatements(TokenKind.RightParen);
+        Expect(TokenKind.RightParen, "Expected ')' after the steps of the loop.");
+        return new ForStatement(initializers, condition, steps, ParseBlock(), keyword.Position);
+    }
+
+    private ForeachStatement ParseForeach()
+    {
+        var keyword = tokens[position - 1];
+        Expect(TokenKind.LeftParen, "Expected '(' after 'foreach'.");
+        PatternSyntax? pattern;
+        var start = Current.Position;
+        if (Match(TokenKind.Var))
+        {
+            pattern = Current.Kind == TokenKind.LeftParen ? ParseVarPattern() : ParseName(new VarTypeSyntax(start));
+        }
+        else
+        {
+            var before = position;
+            pattern = Current.Kind == TokenKind.LeftParen ? TryParseTypedPattern() : null;
+            if (pattern is null || !IsIn(Current))
+            {
+                position = before;
+                pattern = ParseName(ParseType("Expected 'var' or a type."));
+            }
+        }
+        if (!IsIn(Current))
+            throw new CompilationException("Expected 'in' after the variable.", Current.Position);
+        position++;
+        var collection = ParseExpression();
+        Expect(TokenKind.RightParen, "Expected ')' after what to go through.");
+        return new ForeachStatement(pattern, collection, ParseBlock(), keyword.Position);
+
+        NamePatternSyntax ParseName(TypeSyntax type)
+        {
+            var name = Expect(TokenKind.Identifier, "Expected a variable name.");
+            return new NamePatternSyntax(type, name.Text, name.Position);
+        }
+
+        static bool IsIn(Token token) => token is { Kind: TokenKind.Identifier, Text: "in" };
+    }
+
+    /// <summary>Parses calls and assignments with commas between them, up to a token that ends them.</summary>
+    private IReadOnlyList<StatementSyntax> ParseSimpleStatements(TokenKind end)
+    {
+        var statements = new List<StatementSyntax>();
+        if (Current.Kind == end)
+            return statements;
+        do
+            statements.Add(ParseSimpleStatement());
+        while (Match(TokenKind.Comma));
+        return statements;
+    }
+
     private StatementSyntax ParseExpressionStatement()
     {
+        var statement = ParseSimpleStatement();
+        Expect(TokenKind.Semicolon, statement is AssignmentStatement ? "Expected ';' after assignment." : "Expected ';' after expression.");
+        return statement;
+    }
+
+    /// <summary>Parses a call or an assignment, without what ends it.</summary>
+    private StatementSyntax ParseSimpleStatement()
+    {
+        if (Current.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus)
+            throw new CompilationException($"Write '{Current.Text}' after the variable.", Current.Position);
         var expression = ParseExpression();
-        if (Match(TokenKind.Assign))
-        {
-            var value = ParseExpression();
-            Expect(TokenKind.Semicolon, "Expected ';' after assignment.");
-            return new AssignmentStatement(expression, value, expression.Position);
-        }
-        Expect(TokenKind.Semicolon, "Expected ';' after expression.");
+        if (TryParseAssignment(expression) is { } assignment)
+            return assignment;
+        if (Current.Kind != TokenKind.Semicolon && Current.Kind != TokenKind.Comma && Current.Kind != TokenKind.RightParen)
+            throw new CompilationException("Expected ';' after expression.", Current.Position);
         if (!CanBeStatement(expression))
             throw new CompilationException("Only function calls and panic expressions can be used as statements.", expression.Position);
         return new ExpressionStatement(expression, expression.Position);
     }
+
+    /// <summary>Parses what follows the target of an assignment, or returns null, consuming nothing.</summary>
+    private AssignmentStatement? TryParseAssignment(ExpressionSyntax target)
+    {
+        if (Match(TokenKind.Assign))
+            return new AssignmentStatement(target, ParseExpression(), target.Position);
+        if (Current.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus)
+        {
+            var step = tokens[position++];
+            return new AssignmentStatement(target, new LiteralExpression(1, ScalarType.Int, step.Position), target.Position)
+            {
+                Operator = step.Kind == TokenKind.PlusPlus ? BinaryOperator.Add : BinaryOperator.Subtract,
+            };
+        }
+        BinaryOperator? operation = Current.Kind switch
+        {
+            TokenKind.PlusAssign => BinaryOperator.Add,
+            TokenKind.MinusAssign => BinaryOperator.Subtract,
+            TokenKind.StarAssign => BinaryOperator.Multiply,
+            TokenKind.SlashAssign => BinaryOperator.Divide,
+            TokenKind.PercentAssign => BinaryOperator.Remainder,
+            TokenKind.AndAssign => BinaryOperator.BitwiseAnd,
+            TokenKind.OrAssign => BinaryOperator.BitwiseOr,
+            TokenKind.CaretAssign => BinaryOperator.BitwiseXor,
+            TokenKind.ShiftLeftAssign => BinaryOperator.ShiftLeft,
+            TokenKind.Greater when IsJoined(TokenKind.GreaterEqual) => BinaryOperator.ShiftRight,
+            _ => null,
+        };
+        if (operation is null)
+            return null;
+        position += operation == BinaryOperator.ShiftRight ? 2 : 1;
+        return new AssignmentStatement(target, ParseExpression(), target.Position) { Operator = operation };
+    }
+
+    /// <summary>Whether the next token is of this kind and nothing is between it and this one.</summary>
+    private bool IsJoined(TokenKind next) => Next.Kind == next && Next.Position == Current.Position + Current.Text.Length;
 
     /// <summary>Whether evaluating the expression may be useful without its value.</summary>
     public static bool CanBeStatement(ExpressionSyntax expression) => expression
@@ -1122,11 +1237,13 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
             position++;
         var isNegative = Match(TokenKind.Minus);
         var isNumber = IsNumber(Current.Kind);
-        if (!isNumber && (relation is not null || isNegative))
-            throw new CompilationException("Expected a number.", Current.Position);
+        if (Current.Kind is TokenKind.Float or TokenKind.Double)
+            throw new CompilationException("Patterns cannot test for a floating-point number. Use 'when' and a comparison.", Current.Position);
+        if (!isNumber && (isNegative || (relation is not null && Current.Kind != TokenKind.Character)))
+            throw new CompilationException(relation is null ? "Expected a number." : "Expected a number or a character.", Current.Position);
         if (isNegative && IsMinimum(Current))
             return new ComparePatternSyntax(relation ?? BinaryOperator.Equal, isNegative, ParseNumber(), start.Position);
-        return isNumber || Current.Kind is TokenKind.True or TokenKind.False or TokenKind.String or TokenKind.Null
+        return isNumber || Current.Kind is TokenKind.Character or TokenKind.True or TokenKind.False or TokenKind.String or TokenKind.Null
             ? new ComparePatternSyntax(relation ?? BinaryOperator.Equal, isNegative, ParsePrimary(), start.Position)
             : null;
     }
@@ -1183,6 +1300,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         TokenKind.Long => AvaType.Long,
         TokenKind.ULong => AvaType.ULong,
         TokenKind.Bool => AvaType.Bool,
+        TokenKind.Char => AvaType.Char,
+        TokenKind.FloatType => AvaType.Float,
+        TokenKind.DoubleType => AvaType.Double,
         _ => null,
     };
 
@@ -1239,9 +1359,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         if (Current.Kind == TokenKind.LeftBrace)
             return new LambdaExpression(parameters, null, ParseBlock(), start) { IsAsync = isAsync };
         var value = ParseExpression();
-        if (!Match(TokenKind.Assign))
-            return new LambdaExpression(parameters, value, null, start) { IsAsync = isAsync };
-        return new LambdaExpression(parameters, null, [new AssignmentStatement(value, ParseExpression(), value.Position)], start) { IsAsync = isAsync };
+        return TryParseAssignment(value) is { } assignment
+            ? new LambdaExpression(parameters, null, [assignment], start) { IsAsync = isAsync }
+            : new LambdaExpression(parameters, value, null, start) { IsAsync = isAsync };
     }
 
     private ExpressionSyntax ParseOr() => ParseLogical(
@@ -1250,9 +1370,15 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         BinaryOperator.Or);
 
     private ExpressionSyntax ParseAnd() => ParseLogical(
-        ParseEquality,
+        ParseBitwiseOr,
         TokenKind.AndAnd,
         BinaryOperator.And);
+
+    private ExpressionSyntax ParseBitwiseOr() => ParseLogical(ParseBitwiseXor, TokenKind.Or, BinaryOperator.BitwiseOr);
+
+    private ExpressionSyntax ParseBitwiseXor() => ParseLogical(ParseBitwiseAnd, TokenKind.Caret, BinaryOperator.BitwiseXor);
+
+    private ExpressionSyntax ParseBitwiseAnd() => ParseLogical(ParseEquality, TokenKind.And, BinaryOperator.BitwiseAnd);
 
     private ExpressionSyntax ParseLogical(
         Func<ExpressionSyntax> parseOperand,
@@ -1283,9 +1409,12 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 
     private ExpressionSyntax ParseRelational()
     {
-        var left = ParseAdditive();
+        var left = ParseShift();
         while (Current.Kind is TokenKind.Less or TokenKind.LessEqual or TokenKind.Greater or TokenKind.GreaterEqual or TokenKind.Is)
         {
+            // The rest of '>>=', which is an assignment.
+            if (Current.Kind == TokenKind.Greater && IsJoined(TokenKind.GreaterEqual))
+                break;
             var token = Current;
             position++;
             if (token.Kind == TokenKind.Is)
@@ -1300,6 +1429,19 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
                 TokenKind.Greater => BinaryOperator.Greater,
                 _ => BinaryOperator.GreaterEqual,
             };
+            left = new BinaryExpression(operation, left, ParseShift(), token.Position);
+        }
+        return left;
+    }
+
+    private ExpressionSyntax ParseShift()
+    {
+        var left = ParseAdditive();
+        while (Current.Kind == TokenKind.ShiftLeft || (Current.Kind == TokenKind.Greater && IsJoined(TokenKind.Greater)))
+        {
+            var token = Current;
+            position += token.Kind == TokenKind.ShiftLeft ? 1 : 2;
+            var operation = token.Kind == TokenKind.ShiftLeft ? BinaryOperator.ShiftLeft : BinaryOperator.ShiftRight;
             left = new BinaryExpression(operation, left, ParseAdditive(), token.Position);
         }
         return left;
@@ -1385,7 +1527,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
             var start = tokens[position++].Position;
             return new AwaitExpression(ParseUnary(), start);
         }
-        if (Current.Kind is TokenKind.Minus or TokenKind.Bang or TokenKind.Star)
+        if (Current.Kind is TokenKind.Minus or TokenKind.Bang or TokenKind.Star or TokenKind.Tilde)
         {
             var token = Current;
             position++;
@@ -1398,6 +1540,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
             {
                 TokenKind.Minus => UnaryOperator.Negate,
                 TokenKind.Bang => UnaryOperator.Not,
+                TokenKind.Tilde => UnaryOperator.Complement,
                 _ => UnaryOperator.Dereference,
             };
             return new UnaryExpression(operation, ParseUnary(), token.Position);
@@ -1416,7 +1559,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         {
             var isNumeric = type is KeywordTypeSyntax { Type.IsNumeric: true };
             if (isNumeric || type is FunctionTypeSyntax or PointerTypeSyntax || (type is NamedTypeSyntax && Current.Kind is TokenKind.Identifier or TokenKind.This
-                    or TokenKind.New or TokenKind.Await or TokenKind.LeftParen or TokenKind.String or TokenKind.Integer
+                    or TokenKind.New or TokenKind.Await or TokenKind.LeftParen or TokenKind.Tilde or TokenKind.String or TokenKind.Character or TokenKind.Float or TokenKind.Double or TokenKind.Integer
                     or TokenKind.UIntInteger or TokenKind.LongInteger or TokenKind.ULongInteger))
                 return type;
         }
@@ -1610,6 +1753,12 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 
         if (Match(TokenKind.String))
             return new StringExpression(token.Text, token.Position);
+        if (Match(TokenKind.Float))
+            return new LiteralExpression(token.IntegerValue, ScalarType.Float, token.Position);
+        if (Match(TokenKind.Double))
+            return new LiteralExpression(token.IntegerValue, ScalarType.Double, token.Position);
+        if (Match(TokenKind.Character))
+            return new LiteralExpression(token.IntegerValue, ScalarType.Char, token.Position);
 
         if (Match(TokenKind.LeftParen))
         {

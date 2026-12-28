@@ -851,8 +851,8 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     leave_runtime();
 }
 
-/* Entry points from compiled code. They preserve every register but rax, so the compiler can keep
- * values in any register across them. The pushes build a struct context. */
+/* Entry points from compiled code. They preserve every register but rax, xmm14, and xmm15, so the
+ * compiler can keep values in any register across them. The pushes build a struct context. */
 #define ENTRY_STUB(name, target) \
     ".globl " name "\n" \
     ".type " name ", @function\n" \
@@ -860,7 +860,23 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     "push rbp\n push r15\n push r14\n push r13\n push r12\n push r11\n push r10\n push r9\n push r8\n" \
     "push rdi\n push rsi\n push rbx\n push rdx\n push rcx\n push rax\n" \
     "mov rdi, rsp\n" \
+    "sub rsp, 224\n" \
+    "movaps [rsp + 0], xmm0\n movaps [rsp + 16], xmm1\n" \
+    "movaps [rsp + 32], xmm2\n movaps [rsp + 48], xmm3\n" \
+    "movaps [rsp + 64], xmm4\n movaps [rsp + 80], xmm5\n" \
+    "movaps [rsp + 96], xmm6\n movaps [rsp + 112], xmm7\n" \
+    "movaps [rsp + 128], xmm8\n movaps [rsp + 144], xmm9\n" \
+    "movaps [rsp + 160], xmm10\n movaps [rsp + 176], xmm11\n" \
+    "movaps [rsp + 192], xmm12\n movaps [rsp + 208], xmm13\n" \
     "call " target "\n" \
+    "movaps xmm0, [rsp + 0]\n movaps xmm1, [rsp + 16]\n" \
+    "movaps xmm2, [rsp + 32]\n movaps xmm3, [rsp + 48]\n" \
+    "movaps xmm4, [rsp + 64]\n movaps xmm5, [rsp + 80]\n" \
+    "movaps xmm6, [rsp + 96]\n movaps xmm7, [rsp + 112]\n" \
+    "movaps xmm8, [rsp + 128]\n movaps xmm9, [rsp + 144]\n" \
+    "movaps xmm10, [rsp + 160]\n movaps xmm11, [rsp + 176]\n" \
+    "movaps xmm12, [rsp + 192]\n movaps xmm13, [rsp + 208]\n" \
+    "add rsp, 224\n" \
     "pop rax\n pop rcx\n pop rdx\n pop rbx\n pop rsi\n pop rdi\n pop r8\n pop r9\n pop r10\n" \
     "pop r11\n pop r12\n pop r13\n pop r14\n pop r15\n pop rbp\n" \
     "ret\n" \

@@ -274,7 +274,7 @@ internal sealed class InstructionSelector
         {
             var is64Bit = type.Primitive?.Is64Bit() ?? true;
             EmitParallelMove(Pack(type, returnStatement.Values)
-                .Zip(CallingConvention.ReturnRegisters)
+                .Zip(CallingConvention.ReturnRegisters(type))
                 .Select(pair => new MachineMove(new FixedRegister(pair.Second), pair.First, is64Bit))
                 .ToArray());
         }
@@ -337,6 +337,10 @@ internal sealed class InstructionSelector
             case MirConversion conversion:
                 SelectConversion(conversion);
                 break;
+            case MirUnary { OperandType: ScalarType.Float or ScalarType.Double } unary:
+                Emit(new MachineMove(registers[unary.Destination], Use(unary.Operand), unary.OperandType.Is64Bit()));
+                Emit(new MachineFloatNegate(registers[unary.Destination], unary.OperandType));
+                break;
             case MirUnary unary:
             {
                 var is64Bit = unary.OperandType.Is64Bit();
@@ -358,6 +362,9 @@ internal sealed class InstructionSelector
                 Emit(new MachineSet(condition, registers[binary.Destination]));
                 break;
             }
+            case MirBinary { OperandType: ScalarType.Float or ScalarType.Double } binary:
+                SelectFloatArithmetic(binary);
+                break;
             case MirBinary { Operator: MirBinaryOperator.Divide or MirBinaryOperator.Remainder } division:
                 SelectDivision(division);
                 break;
@@ -371,7 +378,7 @@ internal sealed class InstructionSelector
                     check.Type.Is64Bit()));
                 Emit(new MachinePanicIf(
                     check.IsInclusive ? MachineCondition.Above : MachineCondition.AboveEqual,
-                    PanicKind.IndexOutOfRange));
+                    check.Kind));
                 break;
             case MirScale scale:
                 Emit(new MachineMove(registers[scale.Destination], Use(scale.Index), Is64Bit: true));
@@ -434,6 +441,22 @@ internal sealed class InstructionSelector
         address.Scale,
         address.Displacement);
 
+    private void SelectFloatArithmetic(MirBinary binary)
+    {
+        var type = binary.OperandType;
+        var operation = binary.Operator switch
+        {
+            MirBinaryOperator.Add => MachineFloatOperator.Add,
+            MirBinaryOperator.Subtract => MachineFloatOperator.Subtract,
+            MirBinaryOperator.Multiply => MachineFloatOperator.Multiply,
+            MirBinaryOperator.Divide => MachineFloatOperator.Divide,
+            _ => throw new InvalidOperationException($"{binary.Operator} is not defined for floating-point numbers."),
+        };
+        var right = UseRegister(binary.Right, type);
+        Emit(new MachineMove(registers[binary.Destination], Use(binary.Left), type.Is64Bit()));
+        Emit(new MachineFloatBinary(operation, registers[binary.Destination], right, type));
+    }
+
     private void SelectArithmetic(MirBinary binary)
     {
         var type = binary.OperandType;
@@ -451,24 +474,26 @@ internal sealed class InstructionSelector
             return;
         }
 
-        if (binary.Operator == MirBinaryOperator.And)
-        {
-            Emit(new MachineMove(destination, Use(binary.Left), is64Bit));
-            Emit(new MachineBinary(MachineBinaryOperator.And, destination, Use(binary.Right), is64Bit));
-            return;
-        }
-
         var operation = binary.Operator switch
         {
             MirBinaryOperator.Add => MachineBinaryOperator.Add,
             MirBinaryOperator.Subtract => MachineBinaryOperator.Subtract,
             MirBinaryOperator.Multiply => MachineBinaryOperator.SignedMultiply,
+            MirBinaryOperator.And => MachineBinaryOperator.And,
+            MirBinaryOperator.Or => MachineBinaryOperator.Or,
+            MirBinaryOperator.Xor => MachineBinaryOperator.Xor,
+            MirBinaryOperator.ShiftLeft => MachineBinaryOperator.ShiftLeft,
+            MirBinaryOperator.ShiftRight when type.IsUnsigned() => MachineBinaryOperator.ShiftRightLogical,
+            MirBinaryOperator.ShiftRight => MachineBinaryOperator.ShiftRightArithmetic,
             _ => throw new InvalidOperationException($"Unknown MIR binary operator {binary.Operator}."),
         };
-        var operand = UseRegisterOrImmediate32(binary.Right, type);
+        var isShift = binary.Operator is MirBinaryOperator.ShiftLeft or MirBinaryOperator.ShiftRight;
+        var operand = UseRegisterOrImmediate32(binary.Right, isShift ? ScalarType.Int : type);
+        if (isShift && operand is Immediate count) // The processor also ignores the upper bits of a count.
+            operand = new Immediate(count.Value & (is64Bit ? 63 : 31));
         Emit(new MachineMove(destination, Use(binary.Left), is64Bit));
         Emit(new MachineBinary(operation, destination, operand, is64Bit));
-        if (binary.IsUnchecked)
+        if (binary.IsUnchecked || binary.Operator is not (MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply))
             return;
         Emit(new MachinePanicIf(
             type.IsUnsigned() ? MachineCondition.Carry : MachineCondition.Overflow,
@@ -534,6 +559,11 @@ internal sealed class InstructionSelector
     {
         var source = conversion.SourceType;
         var target = conversion.TargetType;
+        if (source.IsFloat() || target.IsFloat())
+        {
+            Emit(new MachineFloatConvert(registers[conversion.Destination], UseRegister(conversion.Operand, source), target, source));
+            return;
+        }
         var is64Bit = source.Is64Bit();
         var (sourceMinimum, sourceMaximum) = source.IntegerRange();
         var (targetMinimum, targetMaximum) = target.IntegerRange();
@@ -623,7 +653,7 @@ internal sealed class InstructionSelector
         else
         {
             var results = new List<MachineMove>();
-            var sources = CallingConvention.ReturnRegisters.Take(CallingConvention.EightbyteCount(call.ReturnType)).ToArray();
+            var sources = CallingConvention.ReturnRegisters(call.ReturnType);
             var unpack = ReceiveInRegisters(call.ReturnType, sources, destinations, results, isForeign);
             EmitParallelMove(results);
             unpack();
@@ -637,6 +667,8 @@ internal sealed class InstructionSelector
     private MachineCondition SelectComparison(MirBinary comparison)
     {
         var type = comparison.OperandType;
+        if (type.IsFloat())
+            return SelectFloatComparison(comparison);
         Emit(new MachineCompare(
             UseRegister(comparison.Left, type),
             UseRegisterOrImmediate32(comparison.Right, type),
@@ -652,6 +684,24 @@ internal sealed class InstructionSelector
             MirBinaryOperator.GreaterEqual => isUnsigned ? MachineCondition.AboveEqual : MachineCondition.GreaterEqual,
             _ => throw new InvalidOperationException($"{comparison.Operator} is not a comparison."),
         };
+    }
+
+    private MachineCondition SelectFloatComparison(MirBinary comparison)
+    {
+        var type = comparison.OperandType;
+        var left = UseRegister(comparison.Left, type);
+        var right = UseRegister(comparison.Right, type);
+        if (comparison.Operator is MirBinaryOperator.Equal or MirBinaryOperator.NotEqual)
+        {
+            var result = CreateRegister(ScalarType.Int);
+            Emit(new MachineFloatEqual(result, left, right, type, comparison.Operator == MirBinaryOperator.NotEqual));
+            Emit(new MachineCompare(result, Zero, Is64Bit: false));
+            return MachineCondition.NotEqual;
+        }
+        if (comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.LessEqual)
+            (left, right) = (right, left);
+        Emit(new MachineFloatCompare(left, right, type));
+        return comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.Greater ? MachineCondition.Above : MachineCondition.AboveEqual;
     }
 
     /// <summary>Records constants, use counts, and a virtual register for every other value.</summary>

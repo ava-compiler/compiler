@@ -771,6 +771,10 @@ internal static partial class Program
         ("constructor chain in generic class", () => AssertProgram("class C<T> { public T V; public int N; public C(T v, int n) { V = v; N = n; } public C(T v) : this(v, 40) { } }", "static int Main() { return new C<string>(\"a\").N + (int)new C<long>(2L).V; }", 42)),
         ("static initializer panics before Main", () => AssertProgramPanic("class A { static readonly int X = 1 % 0; }", "static int Main() { return 0; }", "remainder by zero")),
         .. EnumTests,
+        .. LoopTests,
+        .. BitTests,
+        .. TextTests,
+        .. FloatTests,
         .. UsingTests,
         .. UnsafeTests,
         .. SendabilityTests.All,
@@ -791,11 +795,15 @@ internal static partial class Program
         [PhysicalRegister.Rsi, PhysicalRegister.Rbx],
     ];
 
-    /// <param name="arguments">Optionally, text that the names of the tests to run must contain.</param>
+    /// <param name="arguments">Optionally, text that the names of the tests to run must contain, or a part of them such as '1/2'.</param>
     public static int Main(string[] arguments)
     {
         var failures = 0;
-        var tests = Tests.Concat(ForeignTests).Concat(FindDocumentExamples()).Concat(FindExamplePrograms()).Where(test => arguments.Length == 0 || test.Name.Contains(arguments[0], StringComparison.Ordinal)).ToArray();
+        var tests = Tests.Concat(ForeignTests).Concat(FindDocumentExamples()).Concat(FindExamplePrograms()).ToArray();
+        if (arguments is [var part] && part.Split('/') is [var first, var second] && int.TryParse(first, out var number) && int.TryParse(second, out var count))
+            tests = tests.Where((_, index) => index % count == number - 1).ToArray();
+        else if (arguments is [var text])
+            tests = tests.Where(test => test.Name.Contains(text, StringComparison.Ordinal)).ToArray();
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
         Parallel.ForEach(tests, options, test =>
         {
@@ -1406,7 +1414,7 @@ internal static partial class Program
     }
 
     internal static int BuildNative(string executablePath, params string[] inputs) =>
-        Run("cc", ["-pthread", .. inputs, CliProgram.RuntimePath, "-o", executablePath]).ExitCode;
+        Run("cc", ["-pthread", .. inputs, CliProgram.RuntimePath, "-lm", "-o", executablePath]).ExitCode;
 
     internal static (int ExitCode, string Error) Run(
         string fileName,

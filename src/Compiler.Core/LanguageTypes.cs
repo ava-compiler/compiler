@@ -12,11 +12,12 @@ internal static class LanguageTypes
     public const string Disposable = "Disposable";
     public const string Task = "Task";
     public const string Scheduler = "Scheduler";
+    public const string Text = "Text";
 
     /// <summary>The field of the scheduler that holds the only one there is.</summary>
     public const string SchedulerInstance = "instance";
 
-    public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler];
+    public static readonly IReadOnlyList<string> All = [Option, Result, Error, Disposable, Task, Scheduler, Text];
 
     public static void Check(TypeMembers type)
     {
@@ -43,6 +44,10 @@ internal static class LanguageTypes
                 Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
                 Require(definition.StaticFields.Any(field => field.Name == SchedulerInstance && field.Type == type.Type), $"a class with a static field '{SchedulerInstance}' of its own type");
                 RequireFunctions("Run", "BeginBlocking");
+                break;
+            case Text:
+                Require(definition.Syntax.Kind == DeclarationKind.Class && definition.Parameters.Count == 0, "a class without type parameters");
+                RequireFunctions("Concat", "Slice", "SliceFrom", "Next", "FromChar", "FromBool", "FromLong", "FromULong", "FromFloat", "FromDouble");
                 break;
         }
 

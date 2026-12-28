@@ -156,14 +156,14 @@ internal static class SwitchCoverage
                     cover => cover is Range range && range.Minimum == member.Value ? [] : null,
                     [],
                     _ => $"{type}.{member.Name}")).FirstOrDefault(result => result is not null);
-            case { Primitive: not null } type:
+            case { Primitive: not null, IsFloat: false } type:
             {
                 var (minimum, maximum) = DomainOf(type);
                 var ranges = rows.Select(row => row[0]).Append(first).OfType<Range>().ToArray();
                 var starts = ranges.SelectMany(range => new[] { range.Minimum, range.Maximum + 1 })
                     .Append(minimum)
                     .Append(0)
-                    .Where(start => start <= maximum)
+                    .Where(start => start <= maximum && !(type == AvaType.Char && start >= 0xD800 && start < 0xE000))
                     .Distinct()
                     .OrderBy(start => start != 0)
                     .ThenBy(start => start < 0)
@@ -171,12 +171,17 @@ internal static class SwitchCoverage
                 return starts.Select(start => Split(
                     cover => cover is Range range && range.Minimum <= start && start <= range.Maximum ? [] : null,
                     [],
-                    _ => type == AvaType.Bool ? start == 0 ? "false" : "true" : start.ToString(CultureInfo.InvariantCulture)))
+                    _ => type == AvaType.Bool ? start == 0 ? "false" : "true"
+                        : type == AvaType.Char ? DescribeCharacter((int)start)
+                        : start.ToString(CultureInfo.InvariantCulture)))
                     .FirstOrDefault(result => result is not null);
             }
             default:
                 return Split(_ => null, [], _ => "_");
         }
+
+        static string DescribeCharacter(int code) =>
+            code is >= ' ' and <= '~' and not '\'' and not '\\' ? $"'{(char)code}'" : "'\\u{" + code.ToString("X", CultureInfo.InvariantCulture) + "}'";
 
         // What a case requires of its values, which are a tuple if there are several.
         static Cover[] TakeApart(Cover? payload, int count) => payload switch

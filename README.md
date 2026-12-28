@@ -113,12 +113,16 @@ benchmarks/run.sh
 - Constructors must assign every field that has no zero value, and cannot use `this` before then.
 - Non-nullable references by default. `T?` allows null for any reference type, and must be checked before use. Checks narrow locals and `readonly` fields through `if`, `while`, `&&`, `||`, `!`, and early exits.
 - A unique static `Main()` that returns `int`, `void`, or `Result<(), E>`, or a task with one of these results. An error is printed to stderr as `Error: ` and its message, with exit code 1. `E` must implement `IError`, a built-in readonly interface with the method `string Message()`.
-- `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, and `bool` parameters and locals, including `var`, assignment, and definite-assignment checks.
-- Case-insensitive `U`, `L`, `UL`, and `LU` literal suffixes, implicit widening, representable `int` literal conversion, and checked casts between every numeric type.
+- `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `char`, and `bool` parameters and locals, including `var`, assignment, and definite-assignment checks.
+- Hexadecimal and binary literals, `_` between digits, case-insensitive `U`, `L`, `UL`, and `LU` literal suffixes, implicit widening, representable `int` literal conversion, and checked casts between every numeric type.
 - Numeric promotion, signed/unsigned comparisons and division, and signed/unsigned overflow trapping.
 - Value and bare returns, including implicit return at the end of void functions.
-- Blocks, `if`/`else if`/`else`, `while`, `break`, `continue`, and multiple returns.
+- Blocks, `if`/`else if`/`else`, `while`, `for`, `foreach`, `break`, `continue`, and multiple returns. `foreach` goes through arrays, slices, strings, and types with `GetEnumerator()`.
 - Integer arithmetic, boolean negation, and short-circuit `&&`/`||`.
+- `&`, `|`, `^`, `~`, `<<`, and `>>`, with a panic for shifts by a negative count, or by all bits or more.
+- Compound assignment such as `+=`, and `++` and `--` as statements. Each part of the target is evaluated once.
+- IEEE 754 floating-point arithmetic in `float` and `double`, with checked casts to integers.
+- `char`, which is a whole Unicode character of 32 bits.
 - Direct static calls using System V register and stack argument passing, with aligned outgoing stack areas.
 - Integer division by zero returns `0`; remainder by zero panics.
 - Checked arithmetic overflow and `MIN / -1` traps.
@@ -146,7 +150,7 @@ benchmarks/run.sh
 - Constant, `null`, `not null`, and relational patterns, and member patterns such as `{ Side: > 2 }`, which can follow a type.
 - `switch` expressions with `when` guards. They must cover every value, and unreachable cases are errors.
 - `static readonly` fields of sendable types, separate for each instantiation of a generic type. They are initialized before `Main`, in dependency order. Cycles are compile errors.
-- `string` literals with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`, equality, and hashing. Strings are immutable UTF-8 and have no other operations yet.
+- Immutable UTF-8 strings with equality, hashing, `Length` and indexes in bytes, slices, `+`, and `foreach` over their characters. Numbers, `bool`, and `char` have `ToString()`.
 - `async` functions and lambdas that return `Task` or `Task<T>`, and `await`. A call that is not awaited at once can only share sendable values. Tasks run on a pool of threads and can share `Lock<T>`, `Channel<T>`, `AtomicInt`, and `AtomicLong`.
 - `TaskGroup.Open`, `Run`, `RunAsync`, and `Cancel`, with `Task.Delay`, `Task.Timeout`, `Task.CheckCanceled`, and `Outcome`. A group waits for all its tasks, and a canceled task stops at its next `await` and runs its `using` cleanup.
 - Calls to C functions with `[Import("name")] static extern`, only in `unsafe` blocks, and functions passed to C. `[Blocking]` lets other threads collect garbage and run tasks during a call.
@@ -154,8 +158,8 @@ benchmarks/run.sh
 - The unit type `()`, which is the same type as `void`.
 - System V passing and returning of structs, tuples, and slices.
 - Explicit x86-64 machine IR between MIR and assembly, with φ-nodes lowered to parallel moves.
-- Linear-scan register allocation over 11 registers, with callee-saved registers for values live across calls.
+- Linear-scan register allocation over 11 general and 14 floating-point registers, with callee-saved registers for values live across calls. Floating-point values that are live across calls are kept on the stack.
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
-`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, string operations, DWARF variable and type information, and several threads are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.
+`fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, searching and formatting strings, and DWARF variable and type information are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

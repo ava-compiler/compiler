@@ -13,6 +13,8 @@ internal sealed class X86AssemblyEmitter
     private static readonly FixedRegister CycleBreaker = new(PhysicalRegister.Rax);
     private static readonly FixedRegister SpilledIndex = new(PhysicalRegister.Rax);
     private static readonly FixedRegister SpilledValue = new(PhysicalRegister.Rdx);
+    private static readonly FixedRegister FloatScratch = new(PhysicalRegister.Xmm15);
+    private static readonly FixedRegister OtherFloatScratch = new(PhysicalRegister.Xmm14);
 
     private readonly StringBuilder output;
     private readonly MachineFunction function;
@@ -211,6 +213,11 @@ internal sealed class X86AssemblyEmitter
             case MachineExtend extend:
                 WithRegisterDestination(Locate(extend.Destination), is64Bit: true, load: false, destination =>
                 {
+                    if (IsFloat(Locate(extend.Source))) // The bits of a float, which clear the upper half as below.
+                    {
+                        EmitMove(destination, Locate(extend.Source), is64Bit: false);
+                        return;
+                    }
                     var source = SizedText(Locate(extend.Source), extend.SourceSize);
                     if (extend.IsSigned)
                         Line($"{(extend.SourceSize == 4 ? "movsxd" : "movsx")} {Text(destination, true)}, {source}");
@@ -234,6 +241,34 @@ internal sealed class X86AssemblyEmitter
                 break;
             case MachineBinary binary:
                 EmitBinary(binary);
+                break;
+            case MachineFloatBinary binary:
+                WithFloatDestination(Locate(binary.Destination), binary.Type, load: true, destination =>
+                    Line($"{FloatOperation(binary.Operator)}{FloatSuffix(binary.Type)} {FloatName(destination)}, {FloatText(Locate(binary.Right), binary.Type)}"));
+                break;
+            case MachineFloatNegate negate:
+                WithFloatDestination(Locate(negate.Destination), negate.Type, load: true, destination =>
+                {
+                    var is64Bit = negate.Type.Is64Bit();
+                    Line($"mov {Text(Scratch, is64Bit)}, {(is64Bit ? "0x8000000000000000" : "0x80000000")}");
+                    EmitMove(OtherFloatScratch, Scratch, is64Bit);
+                    Line($"xorps {FloatName(destination)}, {FloatName(OtherFloatScratch)}");
+                });
+                break;
+            case MachineFloatCompare compare:
+                Line($"ucomi{FloatSuffix(compare.Type)} {FloatName(InFloatRegister(compare.Left, compare.Type))}, {FloatText(Locate(compare.Right), compare.Type)}");
+                break;
+            case MachineFloatEqual equal:
+                EmitMove(FloatScratch, Locate(equal.Left), equal.Type.Is64Bit());
+                Line($"cmp{(equal.IsNegated ? "neq" : "eq")}{FloatSuffix(equal.Type)} {FloatName(FloatScratch)}, {FloatText(Locate(equal.Right), equal.Type)}");
+                WithRegisterDestination(Locate(equal.Destination), is64Bit: false, load: false, destination =>
+                {
+                    Line($"movd {Text(destination, false)}, {FloatName(FloatScratch)}");
+                    Line($"and {Text(destination, false)}, 1");
+                });
+                break;
+            case MachineFloatConvert convert:
+                EmitFloatConvert(convert);
                 break;
             case MachineNegate negate:
                 Line($"neg {Text(Locate(negate.Destination), negate.Is64Bit)}");
@@ -278,9 +313,9 @@ internal sealed class X86AssemblyEmitter
                 Line("mov QWORD PTR fs:ava_thread@tpoff+16, r11");
                 break;
             case MachineForeignCall call:
-                // A function with variable arguments expects the number of vector registers in al. The
+                // A function with variable arguments expects at least the number of vector registers used in al. The
                 // quotes keep names such as 'add' from being taken for something else.
-                Line("xor eax, eax");
+                Line("mov eax, 8");
                 Line($"call \"{call.Symbol}\"");
                 output.AppendLine($"{ForeignReturnLabel}:");
                 RecordSafepoint(call);
@@ -374,6 +409,11 @@ internal sealed class X86AssemblyEmitter
     {
         if (destination == source)
             return;
+        if (IsFloat(destination) || IsFloat(source))
+        {
+            EmitFloatMove(destination, source, is64Bit);
+            return;
+        }
         var needsScratch = destination is not FixedRegister && source switch
         {
             FixedRegister => false,
@@ -388,10 +428,98 @@ internal sealed class X86AssemblyEmitter
         Line($"mov {Text(destination, is64Bit)}, {Text(source, is64Bit)}");
     }
 
+    /// <summary>Moves bits to or from a floating-point register, whatever they mean.</summary>
+    private void EmitFloatMove(MachineOperand destination, MachineOperand source, bool is64Bit)
+    {
+        if (source is Immediate { Value: 0 })
+        {
+            Line($"xorps {FloatName(destination)}, {FloatName(destination)}");
+            return;
+        }
+        if (source is Immediate)
+        {
+            Line($"mov {Text(Scratch, is64Bit)}, {Text(source, is64Bit)}");
+            source = Scratch;
+        }
+        var name = IsFloat(destination) && IsFloat(source) ? "movaps"
+            : destination is SpillSlot || source is SpillSlot ? is64Bit ? "movsd" : "movss"
+            : is64Bit ? "movq" : "movd";
+        Line($"{name} {AnyText(destination)}, {AnyText(source)}");
+
+        string AnyText(MachineOperand operand) => IsFloat(operand) ? FloatName(operand) : Text(operand, is64Bit);
+    }
+
+    private static bool IsFloat(MachineOperand operand) => operand is FixedRegister { Register: var register } && RegisterAllocator.IsFloat(register);
+
+    private static string FloatName(MachineOperand register) => ((FixedRegister)register).Register.ToString().ToLowerInvariant();
+
+    private static string FloatSuffix(ScalarType type) => type == ScalarType.Double ? "sd" : "ss";
+
+    private static string FloatOperation(MachineFloatOperator operation) => operation switch
+    {
+        MachineFloatOperator.Add => "add",
+        MachineFloatOperator.Subtract => "sub",
+        MachineFloatOperator.Multiply => "mul",
+        _ => "div",
+    };
+
+    /// <summary>Formats a floating-point register or a spill slot.</summary>
+    private string FloatText(MachineOperand operand, ScalarType type) => IsFloat(operand) ? FloatName(operand) : Text(operand, type.Is64Bit());
+
+    private FixedRegister InFloatRegister(MachineOperand operand, ScalarType type)
+    {
+        var location = Locate(operand);
+        if (IsFloat(location))
+            return (FixedRegister)location;
+        EmitMove(FloatScratch, location, type.Is64Bit());
+        return FloatScratch;
+    }
+
+    private void WithFloatDestination(MachineOperand destination, ScalarType type, bool load, Action<FixedRegister> emit)
+    {
+        if (IsFloat(destination))
+        {
+            emit((FixedRegister)destination);
+            return;
+        }
+        if (load)
+            EmitMove(FloatScratch, destination, type.Is64Bit());
+        emit(FloatScratch);
+        EmitMove(destination, FloatScratch, type.Is64Bit());
+    }
+
+    private void EmitFloatConvert(MachineFloatConvert convert)
+    {
+        var source = Locate(convert.Source);
+        if (!convert.TargetType.IsFloat())
+        {
+            WithRegisterDestination(Locate(convert.Destination), is64Bit: true, load: false, destination =>
+                Line($"cvtt{FloatSuffix(convert.SourceType)}2si {Text(destination, true)}, {FloatText(source, convert.SourceType)}"));
+            return;
+        }
+        WithFloatDestination(Locate(convert.Destination), convert.TargetType, load: false, destination =>
+        {
+            if (convert.SourceType.IsFloat())
+            {
+                Line($"cvt{FloatSuffix(convert.SourceType)}2{FloatSuffix(convert.TargetType)} {FloatName(destination)}, {FloatText(source, convert.SourceType)}");
+                return;
+            }
+
+            // The conversion keeps the upper half of the register, and so would wait for whatever was in it.
+            Line($"xorps {FloatName(destination)}, {FloatName(destination)}");
+            Line($"cvtsi2{FloatSuffix(convert.TargetType)} {FloatName(destination)}, {Text(source, true)}");
+        });
+    }
+
     private void EmitLoad(MachineLoad load)
     {
         var is64Bit = load.Type.Is64Bit();
         var address = AddressText(load.Address);
+        if (IsFloat(Locate(load.Destination)))
+        {
+            Line($"mov{FloatSuffix(load.Type)} {FloatName(Locate(load.Destination))}, {SizeKeyword(load.Type.Size())} {address}");
+            return;
+        }
         WithRegisterDestination(Locate(load.Destination), is64Bit, load: false, destination =>
         {
             var name = load.Type.Size() >= 4 ? "mov" : load.Type.IsUnsigned() ? "movzx" : "movsx";
@@ -403,6 +531,11 @@ internal sealed class X86AssemblyEmitter
     {
         var size = store.Type.Size();
         var source = Locate(store.Source);
+        if (IsFloat(source))
+        {
+            Line($"mov{FloatSuffix(store.Type)} {SizeKeyword(size)} {AddressText(store.Address)}, {FloatName(source)}");
+            return;
+        }
         var isEncodable = source is FixedRegister or Immediate { Value: >= int.MinValue and <= int.MaxValue };
         if (!isEncodable)
         {
@@ -488,9 +621,31 @@ internal sealed class X86AssemblyEmitter
             MachineBinaryOperator.Xor => "xor",
             MachineBinaryOperator.ShiftLeft => "shl",
             MachineBinaryOperator.ShiftRightLogical => "shr",
+            MachineBinaryOperator.ShiftRightArithmetic => "sar",
             _ => throw new InvalidOperationException($"Unknown machine operator {binary.Operator}."),
         };
+        if (right is not Immediate && binary.Operator
+            is MachineBinaryOperator.ShiftLeft or MachineBinaryOperator.ShiftRightLogical or MachineBinaryOperator.ShiftRightArithmetic)
+        {
+            EmitShift(name, destination, right, is64Bit);
+            return;
+        }
         Line($"{name} {Text(destination, is64Bit)}, {Text(AvoidTwoMemoryOperands(destination, right, is64Bit), is64Bit)}");
+    }
+
+    /// <summary>The processor takes the count only in cl, whose register may hold something else.</summary>
+    private void EmitShift(string name, MachineOperand destination, MachineOperand count, bool is64Bit)
+    {
+        var counter = new FixedRegister(PhysicalRegister.Rcx);
+        if (count == counter)
+        {
+            Line($"{name} {Text(destination, is64Bit)}, cl");
+            return;
+        }
+        Line($"mov {Text(Scratch, true)}, {Text(counter, true)}");
+        Line($"mov {Text(counter, false)}, {Text(count, false)}");
+        Line($"{name} {Text(destination == counter ? Scratch : destination, is64Bit)}, cl");
+        Line($"mov {Text(counter, true)}, {Text(Scratch, true)}");
     }
 
     private void EmitCompare(MachineCompare compare)
@@ -577,6 +732,7 @@ internal sealed class X86AssemblyEmitter
         PanicKind.RemainderByZero => "ava_panic_remainder_by_zero",
         PanicKind.IndexOutOfRange => "ava_panic_index_out_of_range",
         PanicKind.NoEnumMember => "ava_panic_no_enum_member",
+        PanicKind.ShiftCount => "ava_panic_shift_count",
         _ => throw new InvalidOperationException($"Unknown panic kind {kind}."),
     };
 

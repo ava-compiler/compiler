@@ -70,7 +70,8 @@ internal sealed record HirIf(
     IReadOnlyList<HirStatement> ElseBody,
     int Position) : HirStatement(Position);
 
-internal sealed record HirWhile(HirExpression Condition, IReadOnlyList<HirStatement> Body, int Position)
+/// <param name="Steps">What runs after the body, also if a 'continue' ended that.</param>
+internal sealed record HirWhile(HirExpression Condition, IReadOnlyList<HirStatement> Body, IReadOnlyList<HirStatement> Steps, int Position)
     : HirStatement(Position);
 
 /// <summary>Runs the body, and then the cleanup however the body is left, other than by a panic.</summary>
@@ -176,6 +177,13 @@ internal enum HirBinaryOperator
     GreaterEqual,
     And,
     Or,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+
+    /// <summary>The right side of a shift is an int, whatever the type of the left one.</summary>
+    ShiftLeft,
+    ShiftRight,
 }
 
 /// <param name="IsUnchecked">Whether a sum, difference, or product wraps around instead of panicking.</param>

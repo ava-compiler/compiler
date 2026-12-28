@@ -327,8 +327,10 @@ The library's own namespaces are these. A program cannot declare types in them.
 
 - Comments are `// to the end of the line` or `/* between markers */`. Block comments do not nest.
 - Names consist of ASCII letters, digits, and `_`, and do not start with a digit.
-- Integer literals are decimal. Without a suffix they are `int`; `U`, `L`, and `UL` (in any case and order) make them `uint`, `long`, and `ulong`.
-- String literals are written in double quotes, with the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`.
+- Integer literals are decimal, hexadecimal as in `0xFF`, or binary as in `0b1010`. Without a suffix they are `int`; `U`, `L`, and `UL` (in any case and order) make them `uint`, `long`, and `ulong`. Those that do not fit are errors, also hexadecimal ones: `0xFFFFFFFF` needs a `U`.
+- Numbers with a point, an exponent, or the suffix `d` are `double`, as in `1.5`, `1e9`, and `2d`. With the suffix `f` they are `float`. The point needs digits on both sides.
+- `_` can separate digits, as in `1_000_000`.
+- Character literals are written in single quotes, as in `'a'`, and string literals in double quotes. Both have the escapes `\n`, `\r`, `\t`, `\0`, `\"`, `\'`, `\\`, and `\u{1F600}` with the number of any character.
 - `true`, `false`, and `null` are literals.
 
 ## Types
@@ -337,14 +339,16 @@ The library's own namespaces are these. A program cannot declare types in them.
 |---|---|---|
 | `sbyte`, `short`, `int`, `long` | value | Signed integers of 8, 16, 32, and 64 bits |
 | `byte`, `ushort`, `uint`, `ulong` | value | Unsigned integers of 8, 16, 32, and 64 bits |
+| `float`, `double` | value | [Floating-point numbers](#floating-point-numbers) of 32 and 64 bits |
 | `bool` | value | `true` or `false` |
+| `char` | value | One [character](#characters-and-strings), of 32 bits |
 | `()` or `void` | value | The unit type, whose only value is `()` |
 | `(A, B)` | value | [Tuple](#tuples) |
 | `struct` types | value | [Structs](#structs) |
 | `enum` types | value | [Enums](#enums) |
 | `union` types | value | [Unions](#unions), such as [`Option<T>` and `Result<T, E>`](#option-result-and-errors) |
 | `Slice<T>` | value | A [view of part of an array](#arrays-and-slices) |
-| `string` | reference | Immutable UTF-8 text |
+| `string` | reference | [Text](#characters-and-strings) in UTF-8, which cannot be changed |
 | `T[]` | reference | [Array](#arrays-and-slices) |
 | `class` and `interface` types | reference | [Classes](#classes) and [interfaces](#interfaces) |
 | `(A, B) -> R` | reference | [Function](#function-types-and-lambdas) |
@@ -356,13 +360,13 @@ Assigning a value type copies it. Assigning a reference type copies the referenc
 
 ### Zero values
 
-Numbers, `bool`, nullable references, and pointers have a zero value: `0`, `false`, and `null`. The zero value of a `Slice` is empty. That of a [union](#unions) is its first case without values, such as `None`. An enum has one if a member has the value 0. A union in which every case has values, such as `Result`, has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
+Numbers, `bool`, `char`, nullable references, and pointers have a zero value: `0`, `false`, and `null`. The zero value of a `Slice` is empty. That of a [union](#unions) is its first case without values, such as `None`. An enum has one if a member has the value 0. A union in which every case has values, such as `Result`, has none. Structs and tuples made only of such types have one too. Other references have none, because they are never null. Whatever has a zero value may be left out in fields, `new S()`, and `new T[n]`.
 
 ### Equality and hashing
 
 `==`, `!=`, and `value.GetHashCode()` compare or hash:
 
-- numbers, `bool`, enums, strings, and pointers by value;
+- numbers, `bool`, `char`, enums, strings, and pointers by value;
 - structs and tuples field by field;
 - unions by their case and its values;
 - classes, interfaces, and arrays by identity.
@@ -374,12 +378,14 @@ Slices and functions have neither. Neither does a struct, tuple, or union that c
 These happen implicitly:
 
 - An integer widens to a type that can hold all its values, such as `int` to `long` or `byte` to `int`.
-- An `int` literal becomes any integer type that can hold it, so `byte b = 200;` compiles and `byte b = 256;` does not.
+- An `int` literal becomes any integer type that can hold it, so `byte b = 200;` and `sbyte s = -5;` compile, and `byte b = 256;` does not.
+- Every integer converts to `float` and `double`, which round it to the nearest number that they have. `float` converts to `double`.
+- A `char` converts to the integer types from 32 bits, and to `float` and `double`, as its number.
 - A class converts to its base classes and to the interfaces it implements.
 - `T` converts to `T?`.
 - A tuple converts element by element.
 
-A cast such as `(byte)x` converts between any two integer types and panics if the value does not fit. Casts also convert between integers and [enums](#enums). A struct needs a cast to become an interface, as in `(IShape)rectangle`, because that copies it into a new object.
+A cast such as `(byte)x` converts between any two number types, and `char`. It panics if the value does not fit, or is not the number of a character. A cast from a floating-point number to an integer drops what comes after the point, and panics for infinity and for what is not a number. Casts also convert between integers and [enums](#enums). A struct needs a cast to become an interface, as in `(IShape)rectangle`, because that copies it into a new object.
 
 ## Variables and statements
 
@@ -395,7 +401,17 @@ later = count + 1;
 
 `var` takes the type of the value. A variable must be assigned on every path before it is read. A name cannot be declared again in the same function while an earlier declaration is in scope. `_` discards a value, also on its own: `_ = F();`.
 
-Assignment is a statement, not an expression.
+Assignment is a statement, not an expression. `x += 2` is short for `x = x + 2`, except that everything in `x` is evaluated only once, and that the result is converted back to the type of `x`, which panics if it does not fit. The other operators for this are `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=`. `x++` and `x--` add and subtract 1. They are statements too, and there is no `++x`.
+
+```csharp
+var total = 40;
+var items = new byte[] { 1, 2 };
+total += items[1];
+items[0]++;
+items[1] <<= 3;
+```
+
+`while` repeats its block as long as the condition is true. `break` leaves the loop, and `continue` goes on with the next round:
 
 ```csharp
 var i = 0;
@@ -418,6 +434,72 @@ while (true)
 return;
 ```
 
+`for` has a start, a condition, and steps that run after each round, also after `continue`. All three can be left out, and there can be several steps:
+
+```csharp
+var sum = 0;
+for (var i = 0; i < 10; i++)
+{
+    sum += i;
+}
+int low;
+var high = 9;
+for (low = 0; low < high; low++, high--)
+{
+}
+```
+
+`foreach` goes through an array, a slice, or the characters of a string. It evaluates what it goes through once. The variable is a new one in each round, so lambdas that capture it do not share it, and it cannot be assigned. The one variable of a `for` is shared.
+
+```csharp
+var sum = 0;
+foreach (var number in new int[] { 1, 2, 3 })
+{
+    sum += number;
+}
+foreach (var (index, name) in new (int, string)[] { (0, "a"), (1, "b") })
+{
+    sum += index * name.Length;
+}
+```
+
+For other types it needs a method `GetEnumerator()`. What that returns needs a method `bool MoveNext()` and a property `Current`. If it implements `IDisposable`, `foreach` disposes of it at the end:
+
+```csharp
+class Countdown(int from)
+{
+    private int from = from;
+
+    public CountdownEnumerator GetEnumerator() => new CountdownEnumerator(from);
+}
+
+class CountdownEnumerator(int next)
+{
+    private int next = next + 1;
+
+    public int Current => next;
+
+    public bool MoveNext()
+    {
+        next--;
+        return next > 0;
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var product = 7;
+        foreach (var number in new Countdown(3))
+        {
+            product *= number;
+        }
+        return product;
+    }
+}
+```
+
 Braces are always required, and conditions must be `bool`. A call, `new`, `value?`, `await task`, or `panic()` can be a statement of its own.
 
 ## Expressions
@@ -427,23 +509,73 @@ From the tightest binding to the loosest:
 | Operators | Meaning |
 |---|---|
 | `x.M`, `p->M`, `f(x)`, `a[i]`, `a[i..j]`, `x?` | Member, [member through a pointer](#unsafe-code), call, element, slice, propagation |
-| `-x`, `!x`, `(T)x`, `*p`, `await x` | Negation, logical not, cast, [dereference](#unsafe-code), [waiting for a task](#async-functions-and-tasks) |
+| `-x`, `!x`, `~x`, `(T)x`, `*p`, `await x` | Negation, logical not, inverting all bits, cast, [dereference](#unsafe-code), [waiting for a task](#async-functions-and-tasks) |
 | `x switch { ... }` | [Switch](#patterns-and-switch) |
 | `*`, `/`, `%` | Multiplication, division, remainder |
-| `+`, `-` | Addition, subtraction |
+| `+`, `-` | Addition, subtraction, and joining strings |
+| `<<`, `>>` | Shifting bits |
 | `<`, `<=`, `>`, `>=`, `is` | Comparison, [type and pattern tests](#patterns-and-switch) |
 | `==`, `!=` | Equality |
+| `&` | Bits that both have, or logical and |
+| `^` | Bits that only one has, or logical exclusive or |
+| <code>&#124;</code> | Bits that at least one has, or logical or |
 | `&&` | Logical and, evaluating the right side only if needed |
 | <code>&#124;&#124;</code> | Logical or, evaluating the right side only if needed |
 | `x => e`, `async x => e` | [Lambda](#function-types-and-lambdas) |
 
-Arithmetic on types smaller than `int` gives an `int`. Mixed operands use the type that fits both: `int` with `long` gives `long`, and `int` with `uint` gives `long`. `ulong` does not mix with signed types, except for literals.
+Arithmetic on types smaller than `int` gives an `int`. Mixed operands use the type that fits both: `int` with `long` gives `long`, and `int` with `uint` gives `long`. An `int` literal that is not negative does not change `uint`, so `u & 1` is a `uint`. `ulong` does not mix with signed types, except for literals. If one operand is a `double`, both become one, and otherwise the same goes for `float`.
 
-Arithmetic never wraps around, except in [`unchecked`](#unsafe-code):
+Integer arithmetic never wraps around, except in [`unchecked`](#unsafe-code):
 
 - A result that does not fit its type panics.
 - `x / 0` is `0`.
 - `x % 0` panics.
+
+`&`, `|`, `^`, and `~` work on the bits of integers. The first three also take two `bool`s, and then always evaluate both sides. As in C#, they bind less tightly than `==`, so `(x & 1) == 0` needs the parentheses.
+
+A shift gives the type of its left side, or `int` if that is smaller. Bits that are shifted out are lost without a panic. `>>` fills up with zeros for unsigned types, and otherwise with copies of the sign. Shifting by a negative number, or by as many bits as the type has or more, panics.
+
+### Floating-point numbers
+
+`float` and `double` follow IEEE 754, so nothing about them panics: `1 / 0.0` is infinite, and `0.0 / 0.0` is not a number. Such a value equals nothing, not even itself, and all other comparisons with it are false. `0.0` and `-0.0` are equal and have the same hash. `%` gives the remainder with the sign of its left side.
+
+Patterns cannot test for floating-point numbers. Use `when` instead, as in `var x when x < 0.5 => 1`.
+
+### Characters and strings
+
+A `char` is a whole Unicode character, not half of one as in C#. More precisely it is a scalar value: a number up to `0x10FFFF` that is not from `0xD800` to `0xDFFF`. Arithmetic on characters gives an `int`, so `'7' - '0'` is `7`, and `(char)('a' + 1)` is `'b'`. `c++` works too.
+
+A string contains its text as bytes in UTF-8. Counting and indexing use these bytes, because that is fast:
+
+```csharp
+class Program
+{
+    static int Main()
+    {
+        var text = "né" + '!' + 10;   // Joins strings and other values.
+        var characters = 0;
+        foreach (var c in text)       // 'n', 'é', '!', '1', '0'
+        {
+            characters++;
+        }
+        if (text.Length != 6 || text[0] != 'n' || text[1..3] != "é")
+        {
+            return 1;
+        }
+        return characters * 8 + 2;
+    }
+}
+```
+
+| Expression | Result |
+|---|---|
+| `s.Length` | The number of bytes |
+| `s[i]` | A `byte`, which cannot be assigned |
+| `s[i..j]`, `s[i..]`, `s[..j]` | A new string. It panics if a character would be cut apart |
+| `s + x`, `x + s` | A new string of both |
+| `foreach (var c in s)` | Each `char` |
+
+If one side of `+` is a string, the other can be a number, a `bool`, a `char`, or a value of any type with a method `string ToString()`, but nothing that may be null. Numbers, `bool`, `char`, and strings have `ToString()` too. For floating-point numbers it gives the shortest text that stands for the same number, with an exponent if they are very large or small: `0.1`, `100`, `1E+16`, `NaN`, `Infinity`.
 
 ## Functions
 
@@ -1175,7 +1307,7 @@ unsafe
 }
 ```
 
-In `unchecked(...)`, `+`, `-`, and `*` wrap around and casts between integers keep the low bits. It does not affect `/` and `%`, or the bodies of called functions and lambdas.
+In `unchecked(...)`, `+`, `-`, and `*` wrap around, casts between integers keep the low bits, and shifts use only the low 5 bits of their count, or 6 for 64-bit types. A cast to `char` may give a number that is no character, and one from a floating-point number that does not fit gives any number. It does not affect `/` and `%`, or the bodies of called functions and lambdas.
 
 ### Memory and arenas
 
@@ -1274,6 +1406,8 @@ A `static extern` function with `[Import("name")]` stands for the C function of 
 | Ava type | C type |
 |---|---|
 | `sbyte`, `short`, `int`, `long`, `byte`, `ushort`, `uint`, `ulong` | `int8_t` to `int64_t`, `uint8_t` to `uint64_t` |
+| `float`, `double` | `float`, `double` |
+| `char` | `char32_t`, which must be a valid character |
 | `bool` | `bool` |
 | `T*`, `void*` | `T *`, `void *` |
 | Enums | Their integer type |
@@ -1781,7 +1915,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 
 | Package | Contents |
 |---|---|
-| `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, and `Ava.Memory` |
+| `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, and what strings need |
 | `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
 | `ava/std` | `Ava.Testing` |
 
@@ -1797,19 +1931,21 @@ Some syntax needs a type from the library. An attribute tells the compiler which
 | `[Language("Disposable")]` | An interface with `void Dispose();` | `using` |
 | `[Language("Task")]` | A sealed class with one type parameter | `async` and `await` |
 | `[Language("Scheduler")]` | A class | Running tasks |
+| `[Language("Text")]` | A class | Joining and slicing strings, `foreach` over them, and `ToString()` |
 
-A program can have only one type for each of these, and the compiler checks that it has what is needed. The best examples of what `Task` and `Scheduler` must have are those in `library/tasks`.
+A program can have only one type for each of these, and the compiler checks that it has what is needed. The best examples of what `Task`, `Scheduler`, and `Text` must have are those in `library/tasks` and `library/core`.
 
 C functions whose names start with `ava_` belong to Ava's runtime. Unlike others, they can take and return objects. `[Direct]` calls one without preparing for a garbage collection, so it is only for those that return at once and never call back. They cannot return numbers of less than 32 bits.
 
 ## Not available yet
 
 - Input and output without calling C, and more of a standard library
-- String operations other than `==`, `!=`, and `GetHashCode()`
-- `char`, floating-point numbers, and constants
-- `for`, `foreach`, `do`, and the `switch` statement
-- `?:`, `+=`, `++`, `??`, `?.`, and bitwise operators
-- Hexadecimal literals and digit separators
+- Searching, splitting, and formatting strings, and reading numbers from them
+- Functions such as square roots, and names for values such as infinity
+- Constants
+- `do` and the `switch` statement
+- `?:`, `??`, `?.`, and `++` within expressions
+- Text with values in it, as in `$"{x}"`
 - Default and named arguments, and `ref` and `out` parameters
 - Nested types and user-defined operators
 - Pointers to variables (`&x`)

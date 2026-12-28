@@ -35,7 +35,7 @@ internal static class Toolchain
             var objectPath = Path.Combine(directory, "program.o");
             await File.WriteAllTextAsync(assemblyPath, assembly);
             await RunTool("as", ["--64", "-o", objectPath, assemblyPath]);
-            await RunTool("cc", ["-pthread", objectPath, .. linkInputs, Program.RuntimePath, "-o", outputPath]);
+            await RunTool("cc", ["-pthread", objectPath, .. linkInputs, Program.RuntimePath, "-lm", "-o", outputPath]);
         }
         finally
         {

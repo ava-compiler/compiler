@@ -263,7 +263,11 @@ internal sealed record MembersPatternSyntax(
 
 /// <summary>Assigns to a variable, field, or element, or to several through a tuple expression.</summary>
 internal sealed record AssignmentStatement(ExpressionSyntax Target, ExpressionSyntax Value, int Position)
-    : StatementSyntax(Position);
+    : StatementSyntax(Position)
+{
+    /// <summary>What <c>target += value</c> and the like do with both, or null for <c>target = value</c>.</summary>
+    public BinaryOperator? Operator { get; init; }
+}
 
 internal sealed record ExpressionStatement(ExpressionSyntax Expression, int Position)
     : StatementSyntax(Position);
@@ -299,6 +303,22 @@ internal sealed record FixedStatement(
     IReadOnlyList<StatementSyntax> Body,
     int Position) : StatementSyntax(Position);
 
+/// <summary><c>for (initializers; condition; steps) { ... }</c>.</summary>
+/// <param name="Condition">Null to go on until something leaves the loop.</param>
+internal sealed record ForStatement(
+    IReadOnlyList<StatementSyntax> Initializers,
+    ExpressionSyntax? Condition,
+    IReadOnlyList<StatementSyntax> Steps,
+    IReadOnlyList<StatementSyntax> Body,
+    int Position) : StatementSyntax(Position);
+
+/// <summary><c>foreach (var name in collection) { ... }</c>.</summary>
+internal sealed record ForeachStatement(
+    PatternSyntax Pattern,
+    ExpressionSyntax Collection,
+    IReadOnlyList<StatementSyntax> Body,
+    int Position) : StatementSyntax(Position);
+
 internal sealed record BreakStatement(int Position) : StatementSyntax(Position);
 
 internal sealed record ContinueStatement(int Position) : StatementSyntax(Position);
@@ -315,6 +335,9 @@ internal sealed record UncheckedExpression(ExpressionSyntax Operand, int Positio
 internal sealed record SizeOfExpression(TypeSyntax Type, int Position) : ExpressionSyntax(Position);
 
 internal sealed record LiteralExpression(ulong Value, ScalarType Type, int Position) : ExpressionSyntax(Position);
+
+/// <summary>The character of a string at an index, and the index of the next one. Only 'foreach' makes these.</summary>
+internal sealed record NextCharacterExpression(ExpressionSyntax Text, ExpressionSyntax Index, int Position) : ExpressionSyntax(Position);
 
 internal sealed record StringExpression(string Text, int Position) : ExpressionSyntax(Position);
 
@@ -409,6 +432,7 @@ internal enum UnaryOperator
 {
     Negate,
     Not,
+    Complement,
     Dereference,
 }
 
@@ -433,6 +457,11 @@ internal enum BinaryOperator
     GreaterEqual,
     And,
     Or,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    ShiftLeft,
+    ShiftRight,
 }
 
 internal sealed record BinaryExpression(

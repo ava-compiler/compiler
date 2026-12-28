@@ -59,6 +59,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private sealed class LoopState
     {
         public List<FlowState> BreakStates { get; } = new();
+        public List<FlowState> ContinueStates { get; } = new();
     }
 
     // Stands for the fields of the object under construction in a class constructor's flow state.
@@ -72,6 +73,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
 
     // Variables that a 'using' declares. They must still refer to the same resource when it is cleaned up.
     private readonly HashSet<int> resourceVariables = [];
+
+    // Where the variables of 'foreach' loops are declared.
+    private readonly HashSet<int> elementVariables = [];
+
+    // Hold values that the compiler needs more than once. Their names cannot be written in a program.
+    private readonly HashSet<int> temporaries = [];
 
     private readonly IReadOnlyDictionary<string, TypeParameterType> typeScope =
         TypeResolver.CreateScope(callable.OwnParameters, owner.Scope);
@@ -695,7 +702,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 BindPatternAssignment(pattern, value, destructuring.Position, flow, output);
                 break;
             }
-            case AssignmentStatement { Target: NameExpression { Name: "_" } } discard when Resolve("_") is null && !HasField("_"):
+            case AssignmentStatement { Target: NameExpression { Name: "_" }, Operator: null } discard when Resolve("_") is null && !HasField("_"):
             {
                 var value = BindValue(discard.Value, flow);
                 if (ContainsUnresolved(value.Type))
@@ -705,6 +712,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 output.Add(new HirExpressionStatement(value, discard.Position));
                 break;
             }
+            case AssignmentStatement { Operator: { } operation } assignment:
+                scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+                BindCompoundAssignment(assignment, operation, flow, output);
+                scopes.RemoveAt(scopes.Count - 1);
+                break;
             case AssignmentStatement assignment:
             {
                 var pattern = BindTarget(assignment.Target, flow);
@@ -781,41 +793,21 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 output.Add(new HirIf(condition, thenBody, elseBody, ifStatement.Position));
                 break;
             }
-            case WhileStatement whileStatement:
-            {
-                // The condition and body also run after earlier iterations, which may have
-                // reassigned locals, so nothing known about those survives into the loop.
-                foreach (var name in AssignedNames(whileStatement.Body))
-                {
-                    if (Resolve(name) is { } reassigned)
-                        flow.ForgetNullState(reassigned.Id);
-                }
-
-                // Unlike those of an 'if', variables in the condition's patterns belong to the loop.
-                scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
-                var condition = BindExpression(whileStatement.Condition, flow);
-                RequireType(condition.Type, AvaType.Bool, whileStatement.Condition.Position);
-                if (Diverges(condition))
-                    flow.CanContinue = false;
-
-                var (whenTrue, whenFalse) = FindFacts(condition);
-                var bodyFlow = flow.Clone();
-                bodyFlow.Add(whenTrue);
-                var exitFlow = flow.Clone();
-                exitFlow.Add(whenFalse);
-                if (IsTrue(condition))
-                    exitFlow.CanContinue = false;
-
-                var loop = new LoopState();
-                loops.Push(loop);
-                var body = BindScopedStatements(whileStatement.Body, bodyFlow);
-                loops.Pop();
-                scopes.RemoveAt(scopes.Count - 1);
-
-                flow.ReplaceWithMerged(loop.BreakStates.Prepend(exitFlow));
-                output.Add(new HirWhile(condition, body, whileStatement.Position));
+            case WhileStatement loop:
+                BindLoop(loop.Condition, loop.Body, [], loop.Position, flow, output);
                 break;
-            }
+            case ForStatement loop:
+                scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+                output.AddRange(BindStatements(loop.Initializers, flow));
+                if (flow.CanContinue)
+                    BindLoop(loop.Condition ?? new LiteralExpression(1, ScalarType.Bool, loop.Position), loop.Body, loop.Steps, loop.Position, flow, output);
+                scopes.RemoveAt(scopes.Count - 1);
+                break;
+            case ForeachStatement loop:
+                scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+                BindForeach(loop, flow, output);
+                scopes.RemoveAt(scopes.Count - 1);
+                break;
             case UsingStatement usingStatement:
                 BindUsing(usingStatement, flow, output);
                 break;
@@ -840,12 +832,232 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             case ContinueStatement continueStatement:
                 if (loops.Count == 0)
                     throw new CompilationException("'continue' must be inside a loop.", continueStatement.Position);
+                loops.Peek().ContinueStates.Add(flow.Clone());
                 flow.CanContinue = false;
                 output.Add(new HirContinue(continueStatement.Position));
                 break;
             default:
                 throw new InvalidOperationException($"Unknown statement {statement.GetType().Name}.");
         }
+    }
+
+    /// <summary>Binds a loop that runs the body and then the steps while the condition is true.</summary>
+    private void BindLoop(
+        ExpressionSyntax conditionSyntax,
+        IReadOnlyList<StatementSyntax> bodySyntax,
+        IReadOnlyList<StatementSyntax> stepSyntax,
+        int position,
+        FlowState flow,
+        List<HirStatement> output)
+    {
+        // The condition and body also run after earlier iterations, which may have
+        // reassigned locals, so nothing known about those survives into the loop.
+        foreach (var name in AssignedNames([.. bodySyntax, .. stepSyntax]))
+        {
+            if (Resolve(name) is { } reassigned)
+                flow.ForgetNullState(reassigned.Id);
+        }
+
+        // Unlike those of an 'if', variables in the condition's patterns belong to the loop.
+        scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
+        var condition = BindExpression(conditionSyntax, flow);
+        RequireType(condition.Type, AvaType.Bool, conditionSyntax.Position);
+        if (Diverges(condition))
+            flow.CanContinue = false;
+
+        var (whenTrue, whenFalse) = FindFacts(condition);
+        var bodyFlow = flow.Clone();
+        bodyFlow.Add(whenTrue);
+        var exitFlow = flow.Clone();
+        exitFlow.Add(whenFalse);
+        if (IsTrue(condition))
+            exitFlow.CanContinue = false;
+
+        var loop = new LoopState();
+        loops.Push(loop);
+        var body = BindScopedStatements(bodySyntax, bodyFlow);
+        loops.Pop();
+        if (stepSyntax.Count != 0)
+            bodyFlow.ReplaceWithMerged([bodyFlow.Clone(), .. loop.ContinueStates]);
+        var steps = BindStatements(stepSyntax, bodyFlow);
+        scopes.RemoveAt(scopes.Count - 1);
+
+        flow.ReplaceWithMerged(loop.BreakStates.Prepend(exitFlow));
+        output.Add(new HirWhile(condition, body, steps, position));
+    }
+
+    /// <summary>
+    /// Goes through an array or slice by index. Anything else needs GetEnumerator(), whose result has
+    /// MoveNext() and Current, as in C#.
+    /// </summary>
+    private void BindForeach(ForeachStatement syntax, FlowState flow, List<HirStatement> output)
+    {
+        var position = syntax.Collection.Position;
+        var collection = BindValue(syntax.Collection, flow);
+        if (Diverges(collection))
+        {
+            flow.CanContinue = false;
+            output.Add(new HirExpressionStatement(collection, syntax.Position));
+            return;
+        }
+        RequireNonNull(collection, syntax.Collection);
+        var items = StoreTemporary(collection, position, flow, output);
+        foreach (var name in FindNames(syntax.Pattern))
+            elementVariables.Add(name.Position);
+
+        if (ElementType(collection.Type) is not null)
+        {
+            var index = StoreTemporary(new HirLiteral(0, ScalarType.Int), syntax.Position, flow, output);
+            BindLoop(
+                new BinaryExpression(BinaryOperator.Less, index, new MemberExpression(items, "Length", position), position),
+                [Declare(new IndexExpression(items, [index], position)), .. syntax.Body],
+                [new AssignmentStatement(index, new LiteralExpression(1, ScalarType.Int, position), position) { Operator = BinaryOperator.Add }],
+                syntax.Position, flow, output);
+            return;
+        }
+
+        if (collection.Type == AvaType.String)
+        {
+            var next = StoreTemporary(new HirLiteral(0, ScalarType.Int), syntax.Position, flow, output);
+            var character = StoreTemporary(new HirLiteral(0, ScalarType.Char), syntax.Position, flow, output);
+            BindLoop(
+                new BinaryExpression(BinaryOperator.Less, next, new MemberExpression(items, "Length", position), position),
+                [
+                    new AssignmentStatement(new TupleExpression([character, next], position), new NextCharacterExpression(items, next, position), position),
+                    Declare(character),
+                    .. syntax.Body,
+                ],
+                [], syntax.Position, flow, output);
+            return;
+        }
+
+        if (collection.Type.Primitive is not null || collection.Type is TupleType or EnumType or PointerType or FunctionType)
+            throw new CompilationException($"'foreach' cannot go through a value of type '{collection.Type}'.", position);
+        var enumerator = StoreTemporary(
+            BindValue(new MethodCallExpression(items, "GetEnumerator", [], [], position), flow), syntax.Position, flow, output);
+        var loop = new WhileStatement(
+            new MethodCallExpression(enumerator, "MoveNext", [], [], position),
+            [Declare(new MemberExpression(enumerator, "Current", position)), .. syntax.Body],
+            syntax.Position);
+        var disposable = symbols.Types.Names.FindMarked(LanguageTypes.Disposable, syntax.Position).Instantiate([]);
+        if (Resolve(enumerator.Name)!.Type.FindInterfaces().Contains(disposable))
+        {
+            var resource = new LocalDeclarationStatement("$resource", new VarTypeSyntax(syntax.Position), enumerator, syntax.Position);
+            BindUsing(new UsingStatement(resource, [loop], syntax.Position), flow, output);
+        }
+        else
+        {
+            BindStatement(loop, flow, output);
+        }
+
+        StatementSyntax Declare(ExpressionSyntax value) => syntax.Pattern switch
+        {
+            TuplePatternSyntax tuple => new DestructuringDeclarationStatement(tuple, value, tuple.Position),
+            NamePatternSyntax { Name: "_", Type: VarTypeSyntax } name =>
+                new AssignmentStatement(new NameExpression("_", name.Position), value, name.Position),
+            NamePatternSyntax name => new LocalDeclarationStatement(name.Name, name.Type, value, name.Position),
+            _ => throw new InvalidOperationException("Unknown pattern of a loop."),
+        };
+
+        static IEnumerable<NamePatternSyntax> FindNames(PatternSyntax pattern) => pattern switch
+        {
+            NamePatternSyntax name => [name],
+            TuplePatternSyntax tuple => tuple.Elements.SelectMany(FindNames),
+            _ => [],
+        };
+    }
+
+    /// <summary>Declares a variable that a program cannot name, and returns an expression for it.</summary>
+    private NameExpression StoreTemporary(HirExpression value, int position, FlowState flow, List<HirStatement> output)
+    {
+        var type = value is HirNonNull narrowed ? narrowed.Operand.Type : value.Type;
+        if (ContainsUnresolved(type))
+            throw new CompilationException($"Cannot tell the type of '{type}' here.", position);
+        var name = $"${temporaries.Count}";
+        var symbol = DeclareVariable(name, type, position);
+        temporaries.Add(symbol.Id);
+        MarkAssigned(new HirVariable(symbol), flow);
+        RecordNullState(new HirVariable(symbol), value.Type, flow);
+        if (Diverges(value))
+            flow.CanContinue = false;
+        output.Add(new HirLocalDeclaration(symbol, value is HirNonNull known ? known.Operand : value, position));
+        return new NameExpression(name, position);
+    }
+
+    /// <summary>
+    /// Binds <c>target op= value</c> as <c>target = target op value</c>, after storing what the target
+    /// consists of, so that each part is evaluated once.
+    /// </summary>
+    private void BindCompoundAssignment(AssignmentStatement syntax, BinaryOperator operation, FlowState flow, List<HirStatement> output)
+    {
+        if (syntax.Target is TupleExpression)
+            throw new CompilationException("Only '=' can assign several targets.", syntax.Position);
+        var targetSyntax = syntax.Target switch
+        {
+            MemberExpression { Target: not BaseExpression } member => member with { Target = StoreParts(member.Target, flow, output) },
+            IndexExpression index => StoreIndexParts(index, flow, output),
+            UnaryExpression { Operator: UnaryOperator.Dereference } pointer => pointer with { Operand = StoreParts(pointer.Operand, flow, output) },
+            var other => other,
+        };
+        if (!flow.CanContinue)
+            return;
+        var target = BindTarget(targetSyntax, flow);
+        var left = BindExpression(targetSyntax, flow);
+        var right = BindExpression(syntax.Value, flow);
+        var isShift = operation is BinaryOperator.ShiftLeft or BinaryOperator.ShiftRight;
+        var isNumeric = left.Type.IsNumeric && right.Type.IsNumeric;
+        if (isNumeric && !isShift)
+            RequireConvertible(right, left.Type == AvaType.Char ? AvaType.Int : left.Type, syntax.Value.Position);
+        var result = BindBinary(new BinaryExpression(operation, syntax.Target, syntax.Value, syntax.Position), left, right, flow);
+        if (isNumeric && result.Type != left.Type)
+            result = new HirConversion(result, left.Type, isUnchecked);
+        BindPatternAssignment(target, result, syntax.Position, flow, output);
+    }
+
+    private static void RequireConvertible(HirExpression value, AvaType type, int position)
+    {
+        if (!CanConvert(value, type))
+            throw new CompilationException($"Expected '{type}', found '{value.Type}'.", position);
+    }
+
+    /// <summary>Stores everything in an expression that could do or give something else if evaluated again.</summary>
+    private ExpressionSyntax StoreParts(ExpressionSyntax syntax, FlowState flow, List<HirStatement> output)
+    {
+        switch (syntax)
+        {
+            case ThisExpression or LiteralExpression or StringExpression or NullExpression or LambdaExpression or TypeExpression or BaseExpression:
+                return syntax;
+            case NameExpression name when Resolve(name.Name) is not null || HasOwnField(name.Name) || FindType(name) is not null ||
+                FindProperty(owner.Type, name.Name, name.Position) is (null, null):
+                return syntax;
+            case MemberExpression { Target: not BaseExpression } member when FindType(member) is null:
+                if (FindType(member.Target) is null)
+                    syntax = member with { Target = StoreParts(member.Target, flow, output) };
+                break;
+            case MemberExpression { Target: not BaseExpression }:
+                return syntax;
+            case IndexExpression index:
+                syntax = StoreIndexParts(index, flow, output);
+                break;
+            case UnaryExpression { Operator: UnaryOperator.Dereference } pointer:
+                syntax = pointer with { Operand = StoreParts(pointer.Operand, flow, output) };
+                break;
+        }
+        if (!flow.CanContinue)
+            return syntax;
+
+        var value = BindUnchecked(syntax, flow);
+        var place = value is HirNonNull narrowed ? narrowed.Operand : value;
+        return place is HirVariable or HirFieldAccess or HirObjectField or HirElementAccess or HirDereference or HirStaticField ||
+            ContainsUnresolved(value.Type)
+            ? syntax
+            : StoreTemporary(value, syntax.Position, flow, output);
+    }
+
+    private IndexExpression StoreIndexParts(IndexExpression syntax, FlowState flow, List<HirStatement> output)
+    {
+        var target = syntax.Target is BaseExpression ? syntax.Target : StoreParts(syntax.Target, flow, output);
+        return syntax with { Target = target, Indexes = syntax.Indexes.Select(index => StoreParts(index, flow, output)).ToArray() };
     }
 
     private void BindUsing(UsingStatement syntax, FlowState flow, List<HirStatement> output)
@@ -919,6 +1131,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             AssignmentStatement assignment => TargetNames(assignment.Target),
             IfStatement branch => AssignedNames(branch.ThenBody.Concat(branch.ElseBody ?? [])),
             WhileStatement loop => AssignedNames(loop.Body),
+            ForStatement loop => AssignedNames([.. loop.Initializers, .. loop.Steps, .. loop.Body]),
+            ForeachStatement loop => AssignedNames(loop.Body),
             UsingStatement use => AssignedNames(use.Body),
             UnsafeStatement block => AssignedNames(block.Body),
             FixedStatement pin => AssignedNames(pin.Body),
@@ -1168,6 +1382,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 if (target.Type == AvaType.Never)
                     return target;
                 RequireNonNull(target, slice.Target);
+                if (target.Type == AvaType.String)
+                {
+                    var first = slice.Start is null ? new HirLiteral(0, ScalarType.Int) : BindTextIndex(slice.Start, flow);
+                    return slice.End is null
+                        ? CallText("SliceFrom", slice.Position, target, first)
+                        : CallText("Slice", slice.Position, target, first, BindTextIndex(slice.End, flow));
+                }
                 var elementType = ElementType(target.Type) ?? throw new CompilationException(
                     $"Type '{target.Type}' cannot be sliced.", slice.Position);
                 var start = slice.Start is null ? null : BindIndex(slice.Start, flow);
@@ -1224,11 +1445,19 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                         throw new CompilationException("Unary negation is not defined for 'ulong'.", unary.Position);
                     var resultType = operand.Type.Primitive switch
                     {
-                        null or ScalarType.Long => operand.Type,
+                        null or ScalarType.Long or ScalarType.Float or ScalarType.Double => operand.Type,
                         ScalarType.UInt => AvaType.Long,
                         _ => AvaType.Int,
                     };
                     operand = ConvertTo(operand, resultType, unary.Position);
+                }
+                else if (unary.Operator == UnaryOperator.Complement)
+                {
+                    RequireInteger(operand.Type, unary.Position);
+                    if (operand.Type == AvaType.Never)
+                        return operand;
+                    var type = PromotedType(operand.Type.Primitive, operand.Type.Primitive);
+                    return new HirBinary(HirBinaryOperator.BitwiseXor, ConvertTo(operand, type, unary.Position), new HirLiteral(ulong.MaxValue, type.Primitive!.Value), type);
                 }
                 else
                 {
@@ -1241,6 +1470,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             }
             case CastExpression cast:
                 return BindCast(cast, flow);
+            case NextCharacterExpression next:
+                return CallText("Next", next.Position, BindExpression(next.Text, flow), BindExpression(next.Index, flow));
             case BinaryExpression { Operator: BinaryOperator.Equal or BinaryOperator.NotEqual } equality
                 when equality.Left is NullExpression || equality.Right is NullExpression:
             {
@@ -1268,7 +1499,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                     rightFlow = flow.Clone();
                     rightFlow.Add(binary.Operator == BinaryOperator.And ? whenTrue : whenFalse);
                 }
-                return BindBinary(binary, left, BindExpression(binary.Right, rightFlow));
+                return BindBinary(binary, left, BindExpression(binary.Right, rightFlow), rightFlow);
             }
             case CallExpression call:
             {
@@ -1306,7 +1537,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException($"Type '{operand.Type}' does not implement '{target}'.", cast.Position);
             return new HirBox(operand, targetInterface);
         }
-        if (operand.Type is EnumType operandEnum && target.IsNumeric)
+        if (operand.Type is EnumType operandEnum && target.IsInteger)
             operand = new HirConversion(operand, AvaType.FromScalar(operandEnum.Underlying));
         if (target is PointerType || operand.Type is PointerType)
             return BindPointerCast(operand, target, cast.Position);
@@ -1325,7 +1556,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         if (CanConvert(operand, target))
             return ConvertPointer(operand, target);
-        if (target is PointerType && operand.Type.IsNumeric)
+        if (target is PointerType && operand.Type.IsInteger)
             return new HirConversion(ConvertToOffset(operand, position), target, IsUnchecked: true);
         if (operand.Type is PointerType && (target is PointerType || target == AvaType.Long || target == AvaType.ULong))
             return new HirConversion(operand, target, IsUnchecked: true);
@@ -1345,7 +1576,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// <summary>Converts a number to a long, keeping the bits of a ulong.</summary>
     private static HirExpression ConvertToOffset(HirExpression number, int position)
     {
-        RequireNumeric(number.Type, position);
+        RequireInteger(number.Type, position);
         return number.Type == AvaType.Long || number.Type == AvaType.Never ? number : new HirConversion(number, AvaType.Long, IsUnchecked: true);
     }
 
@@ -1394,7 +1625,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// <summary>Converts a number to the member with that value, and panics if there is none.</summary>
     private HirSwitch BindEnumCast(HirExpression operand, EnumType type, int position)
     {
-        RequireNumeric(operand.Type, position);
+        RequireInteger(operand.Type, position);
         return ConvertToEnum(operand, type, CreateVariable("number", AvaType.FromScalar(type.Underlying), position));
     }
 
@@ -1791,12 +2022,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         Int128 number = literal.Value;
         if (syntax.IsNegative)
             number = -number;
+        if (valueType.IsFloat)
+            throw new CompilationException("Patterns cannot test for a floating-point number. Use 'when' and a comparison.", syntax.Position);
         var isMatch = literal.Type == ScalarType.Bool
             ? valueType == AvaType.Bool
-            : valueType.IsNumeric && (literal.Type == ScalarType.Int || CanConvert(AvaType.FromScalar(literal.Type), valueType));
+            : valueType.IsNumeric && ((literal.Type == ScalarType.Int && valueType != AvaType.Char) || CanConvert(AvaType.FromScalar(literal.Type), valueType));
         if (!isMatch)
         {
-            var found = literal.Type == ScalarType.Bool ? "'bool'" : "a number";
+            var found = literal.Type == ScalarType.Bool ? "'bool'" : literal.Type == ScalarType.Char ? "a character" : "a number";
             throw new CompilationException(
                 valueType.IsNumeric && literal.Type != ScalarType.Bool
                     ? $"Expected '{valueType}', found '{AvaType.FromScalar(literal.Type)}'."
@@ -1966,6 +2199,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var target = BindExpression(call.Target, flow);
         if (target.Type == AvaType.Never)
             return target;
+        if (call.Name == "ToString" && (target.Type.Primitive is not null || target.Type.WithoutNull() == AvaType.String))
+        {
+            if (call.Arguments.Count != 0)
+                throw new CompilationException("ToString() does not take arguments.", call.Position);
+            return ConvertToText(target, call.Target, flow);
+        }
         if (call.Name == "GetHashCode")
         {
             if (call.Arguments.Count != 0)
@@ -2121,7 +2360,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             RequirePointee(pointer, syntax.Position);
             return new HirDereference(target, ConvertToOffset(BindExpression(offset, flow), offset.Position), pointer.Element);
         }
-        var elementType = ElementType(target.Type.WithoutNull());
+        var elementType = target.Type.WithoutNull() == AvaType.String ? AvaType.Byte : ElementType(target.Type.WithoutNull());
         if (elementType is not null && syntax.Indexes is [var element])
         {
             RequireNonNull(target, syntax.Target);
@@ -2665,14 +2904,38 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
     }
 
-    private HirExpression BindBinary(BinaryExpression syntax, HirExpression left, HirExpression right)
+    private HirExpression BindBinary(BinaryExpression syntax, HirExpression left, HirExpression right, FlowState flow)
     {
         var operation = syntax.Operator;
+        if (operation == BinaryOperator.Add && (IsText(left.Type) || IsText(right.Type)))
+            return CallText("Concat", syntax.Position, ConvertToText(left, syntax.Left, flow), ConvertToText(right, syntax.Right, flow));
+
+        static bool IsText(AvaType type) => type.WithoutNull() == AvaType.String;
+
         if (operation is BinaryOperator.And or BinaryOperator.Or)
         {
             RequireType(left.Type, AvaType.Bool, syntax.Position);
             RequireType(right.Type, AvaType.Bool, syntax.Position);
             return new HirBinary(ConvertOperator(operation), left, right, AvaType.Bool);
+        }
+
+        if (operation is BinaryOperator.BitwiseAnd or BinaryOperator.BitwiseOr or BinaryOperator.BitwiseXor &&
+            (left.Type == AvaType.Bool || right.Type == AvaType.Bool))
+        {
+            RequireType(left.Type, AvaType.Bool, syntax.Position);
+            RequireType(right.Type, AvaType.Bool, syntax.Position);
+            return new HirBinary(ConvertOperator(operation), left, right, AvaType.Bool);
+        }
+
+        if (operation is BinaryOperator.ShiftLeft or BinaryOperator.ShiftRight)
+        {
+            RequireInteger(left.Type, syntax.Position);
+            RequireInteger(right.Type, syntax.Position);
+            if (left.Type == AvaType.Never)
+                return left;
+            var shifted = PromotedType(left.Type.Primitive, left.Type.Primitive);
+            return new HirBinary(
+                ConvertOperator(operation), ConvertTo(left, shifted, syntax.Position), ConvertTo(right, AvaType.Int, syntax.Position), shifted, isUnchecked);
         }
 
         if (operation is BinaryOperator.Equal or BinaryOperator.NotEqual &&
@@ -2705,6 +2968,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (left.Type is PointerType || right.Type is PointerType)
             return BindPointerArithmetic(operation, left, right, syntax.Position);
 
+        if (operation is BinaryOperator.BitwiseAnd or BinaryOperator.BitwiseOr or BinaryOperator.BitwiseXor)
+        {
+            RequireInteger(left.Type, syntax.Position);
+            RequireInteger(right.Type, syntax.Position);
+        }
         var numericType = PromoteNumeric(ref left, ref right, syntax.Position);
         var resultType = operation is BinaryOperator.Equal or BinaryOperator.NotEqual
             or BinaryOperator.Less or BinaryOperator.LessEqual
@@ -2712,6 +2980,37 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             ? AvaType.Bool
             : numericType;
         return new HirBinary(ConvertOperator(operation), left, right, resultType, isUnchecked);
+    }
+
+    /// <summary>Calls a function that the library has for strings.</summary>
+    private HirCall CallText(string function, int position, params HirExpression[] arguments) =>
+        symbols.CallLibrary(symbols.Types.Names.FindMarked(LanguageTypes.Text, position).Instantiate([]), function, arguments);
+
+    /// <summary>Binds value.ToString(), which the language has for numbers, bool, char, and strings.</summary>
+    private HirExpression ConvertToText(HirExpression value, ExpressionSyntax syntax, FlowState flow)
+    {
+        if (value.Type == AvaType.Never)
+            return value;
+        RequireNonNull(value, syntax);
+        if (value.Type == AvaType.String)
+            return value;
+        if (value.Type.Primitive is { } scalar)
+        {
+            var (function, type) = scalar switch
+            {
+                ScalarType.Bool => ("FromBool", AvaType.Bool),
+                ScalarType.Char => ("FromChar", AvaType.Char),
+                ScalarType.ULong => ("FromULong", AvaType.ULong),
+                ScalarType.Float => ("FromFloat", AvaType.Float),
+                ScalarType.Double => ("FromDouble", AvaType.Double),
+                _ => ("FromLong", AvaType.Long),
+            };
+            return CallText(function, syntax.Position, ConvertTo(value, type, syntax.Position));
+        }
+        if (TryFindMethod(value.Type, "ToString", syntax.Position) is var (method, methodOwner) && !method.Syntax.IsStatic &&
+            method.ParameterTypes.Count == 0 && method.ReturnType == AvaType.String)
+            return BindCall(method, methodOwner, value, [], [], syntax.Position, flow);
+        throw new CompilationException($"A value of type '{value.Type}' cannot be added to a string, because it has no function 'string ToString()'.", syntax.Position);
     }
 
     private AvaType PromoteNumeric(
@@ -2722,6 +3021,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         RequireNumeric(left.Type, position);
         RequireNumeric(right.Type, position);
         var resultType = PromotedType(left.Type.Primitive, right.Type.Primitive);
+
+        // As in C#, a literal does not make the other operand wider if it fits.
+        if (resultType == AvaType.Long && ((left.Type == AvaType.UInt && right is HirLiteral { Scalar: ScalarType.Int } && CanConvert(right, AvaType.UInt)) ||
+                (right.Type == AvaType.UInt && left is HirLiteral { Scalar: ScalarType.Int } && CanConvert(left, AvaType.UInt))))
+            resultType = AvaType.UInt;
         left = ConvertTo(left, resultType, position);
         right = ConvertTo(right, resultType, position);
         return resultType;
@@ -2732,6 +3036,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         left ??= right;
         right ??= left;
+        if (left == ScalarType.Double || right == ScalarType.Double)
+            return AvaType.Double;
+        if (left == ScalarType.Float || right == ScalarType.Float)
+            return AvaType.Float;
         if (left == ScalarType.ULong || right == ScalarType.ULong)
             return AvaType.ULong;
         if (left == ScalarType.Long || right == ScalarType.Long)
@@ -2824,8 +3132,16 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (expression is HirSwitch choice)
             return choice.OriginalArms.All(arm => CanConvert(arm.Value, targetType));
         return CanConvert(expression.Type, targetType) ||
-            (expression is HirLiteral { Scalar: ScalarType.Int } literal && targetType.IsNumeric &&
-                literal.Value <= targetType.Primitive!.Value.IntegerRange().Maximum);
+            (FindLiteral(expression) is { } number && targetType.IsInteger && targetType != AvaType.Char &&
+                targetType.Primitive!.Value.IntegerRange() is var (minimum, maximum) && number >= minimum && number <= maximum);
+
+        // The value of an int literal, which may have a minus before it.
+        static Int128? FindLiteral(HirExpression expression) => expression switch
+        {
+            HirLiteral { Scalar: ScalarType.Int } literal => unchecked((int)literal.Value),
+            HirUnary { Operator: HirUnaryOperator.Negate, Operand: HirLiteral { Scalar: ScalarType.Int } literal } => -(Int128)unchecked((int)literal.Value),
+            _ => null,
+        };
     }
 
     private static bool CanConvert(AvaType source, AvaType target)
@@ -2854,7 +3170,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         // Converting a struct to an interface allocates, so that takes a cast.
         if (target is InterfaceType)
             return source is ClassType or InterfaceType && source.FindInterfaces().Contains(target);
-        if (!source.IsNumeric || !target.IsNumeric)
+        if (!source.IsNumeric || !target.IsNumeric || target == AvaType.Char)
+            return false;
+        if (target.IsFloat)
+            return target == AvaType.Double || source != AvaType.Double;
+        if (source.IsFloat)
             return false;
         var (sourceMinimum, sourceMaximum) = source.Primitive!.Value.IntegerRange();
         var (targetMinimum, targetMaximum) = target.Primitive!.Value.IntegerRange();
@@ -2867,6 +3187,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     {
         if (!IsNumericOrNever(type))
             throw new CompilationException($"Expected a numeric type, found '{type}'.", position);
+    }
+
+    private static void RequireInteger(AvaType type, int position)
+    {
+        if (!type.IsInteger && type != AvaType.Never)
+            throw new CompilationException($"Expected {(type.IsFloat ? "an integer" : "a numeric")} type, found '{type}'.", position);
     }
 
     private static void RequireType(AvaType actual, AvaType expected, int position)
@@ -2897,6 +3223,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         _ => null,
     };
 
+    private static bool HasLength(AvaType type) => ElementType(type) is not null || type == AvaType.String;
+
     private static AvaType? ElementType(AvaType type) => type switch
     {
         ArrayType array => array.Element,
@@ -2911,6 +3239,12 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         if (IsVoidCall(expression))
             throw new CompilationException("A void call does not produce a value.", syntax.Position);
         return expression;
+    }
+
+    private HirExpression BindTextIndex(ExpressionSyntax syntax, FlowState flow)
+    {
+        var index = BindIndex(syntax, flow);
+        return index.Type == AvaType.Long ? new HirConversion(index, AvaType.Int) : index;
     }
 
     /// <summary>Binds an index, slice bound, or array length as an int or, failing that, a long.</summary>
@@ -3000,11 +3334,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         var isThis = target is HirVariable self && self.Variable == thisSymbol;
         if (!isThis && target.Type is not AggregateType)
             RequireAssigned(target, member.Target, flow);
-        if (!HasMember(target.Type, member.Name, member.Position) && !(member.Name == "Length" && ElementType(target.Type.WithoutNull()) is not null) &&
+        if (!HasMember(target.Type, member.Name, member.Position) && !(member.Name == "Length" && HasLength(target.Type.WithoutNull())) &&
             BindExtensionProperty(target, member.Target, member.Name, [], isTarget, member.Position, flow) is { } extension)
             return extension;
         RequireNonNull(target, member.Target);
-        if (member.Name == "Length" && ElementType(target.Type) is not null)
+        if (member.Name == "Length" && HasLength(target.Type))
             return new HirLength(target);
 
         var field = FindField(target.Type, member.Name);
@@ -3179,6 +3513,10 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         }
         if (container is HirVariable { Variable: var assigned })
         {
+            if (elementVariables.Contains(assigned.Position))
+                throw new CompilationException($"Variable '{assigned.Name}' belongs to a 'foreach', so it cannot be changed.", syntax.Position);
+            if (temporaries.Contains(assigned.Id) && syntax is not NameExpression)
+                throw new CompilationException("Only variables, fields, and elements can be assigned.", syntax.Position);
             if (resourceVariables.Contains(assigned.Id))
                 throw new CompilationException($"Variable '{assigned.Name}' belongs to a 'using', so it cannot be changed.", syntax.Position);
             Uses.Reassigned.Add(assigned.Position);
@@ -3209,6 +3547,8 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 throw new CompilationException("A struct's methods cannot change it. Return a changed copy instead.", position);
             if (place is HirStaticField)
                 throw new CompilationException("Static fields are readonly.", position);
+            if (place is HirElementAccess { Target.Type: StringType })
+                throw new CompilationException("Strings cannot be changed.", position);
             if (place is HirVariable or HirElementAccess or HirObjectField or HirProperty or HirDereference)
                 return;
             place = target ?? throw new CompilationException(
@@ -3324,6 +3664,11 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         BinaryOperator.GreaterEqual => HirBinaryOperator.GreaterEqual,
         BinaryOperator.And => HirBinaryOperator.And,
         BinaryOperator.Or => HirBinaryOperator.Or,
+        BinaryOperator.BitwiseAnd => HirBinaryOperator.BitwiseAnd,
+        BinaryOperator.BitwiseOr => HirBinaryOperator.BitwiseOr,
+        BinaryOperator.BitwiseXor => HirBinaryOperator.BitwiseXor,
+        BinaryOperator.ShiftLeft => HirBinaryOperator.ShiftLeft,
+        BinaryOperator.ShiftRight => HirBinaryOperator.ShiftRight,
         _ => throw new InvalidOperationException("Unknown binary operator."),
     };
 

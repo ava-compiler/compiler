@@ -9,7 +9,8 @@ public sealed record RegisterAllocation(
 /// <summary>
 /// Linear scan over one live interval per virtual register. A value lives in one register or one
 /// spill slot for its whole life, and values live across a call use only callee-saved registers.
-/// rax and rdx are left to the instruction selector, r11 to the emitter.
+/// rax and rdx are left to the instruction selector, r11, xmm14, and xmm15 to the emitter. Calls
+/// change every register for floating-point numbers.
 /// </summary>
 public static class RegisterAllocator
 {
@@ -26,6 +27,20 @@ public static class RegisterAllocator
         PhysicalRegister.R13,
         PhysicalRegister.R14,
         PhysicalRegister.R15,
+        PhysicalRegister.Xmm0,
+        PhysicalRegister.Xmm1,
+        PhysicalRegister.Xmm2,
+        PhysicalRegister.Xmm3,
+        PhysicalRegister.Xmm4,
+        PhysicalRegister.Xmm5,
+        PhysicalRegister.Xmm6,
+        PhysicalRegister.Xmm7,
+        PhysicalRegister.Xmm8,
+        PhysicalRegister.Xmm9,
+        PhysicalRegister.Xmm10,
+        PhysicalRegister.Xmm11,
+        PhysicalRegister.Xmm12,
+        PhysicalRegister.Xmm13,
     ];
 
     private sealed class Interval(int register)
@@ -55,7 +70,8 @@ public static class RegisterAllocator
         foreach (var current in intervals.Where(interval => interval.End >= 0).OrderBy(interval => interval.Start))
         {
             active.RemoveAll(interval => interval.End < current.Start);
-            var allowed = registers.Where(register => !current.CrossesCall || IsCalleeSaved(register)).ToArray();
+            var isFloat = function.RegisterTypes[current.Register].IsFloat();
+            var allowed = registers.Where(register => IsFloat(register) == isFloat && (!current.CrossesCall || IsCalleeSaved(register))).ToArray();
             var free = allowed.Where(register => active.All(interval => interval.Assigned != register)).ToArray();
             if (free.Length != 0)
             {
@@ -207,5 +223,7 @@ public static class RegisterAllocator
     }
 
     private static bool IsCalleeSaved(PhysicalRegister register) =>
-        register is PhysicalRegister.Rbx or >= PhysicalRegister.R12;
+        register is PhysicalRegister.Rbx or >= PhysicalRegister.R12 and <= PhysicalRegister.R15;
+
+    public static bool IsFloat(PhysicalRegister register) => register >= PhysicalRegister.Xmm0;
 }

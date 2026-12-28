@@ -2,6 +2,7 @@
 #include "internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <link.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,14 @@ __attribute__((noreturn)) void ava_panic_no_enum_member(void) {
     PANIC("Ava panic: the number is not a member of the enum\n");
 }
 
+__attribute__((noreturn)) void ava_panic_shift_count(void) {
+    PANIC("Ava panic: shift by a negative count, or by all bits or more\n");
+}
+
+__attribute__((noreturn)) void ava_panic_inside_character(void) {
+    PANIC("Ava panic: the index is inside a character of the string\n");
+}
+
 /* Stored in the object rather than derived from its address, because objects move. */
 uint32_t ava_identity_hash(struct ava_object *object) {
     static uint32_t last;
@@ -101,6 +110,16 @@ uint32_t ava_reference_hash(struct ava_object *object) {
     for (int32_t index = 0; index < object->length; index++)
         hash = (hash ^ object->contents[index]) * 0x01000193u;
     return hash;
+}
+
+/* Turns an array of bytes into a string, which has the same layout. Nothing else may use the array. */
+struct ava_object *ava_string_from_bytes(struct ava_object *bytes) {
+    bytes->header = (bytes->header & ~TYPE_MASK) | STRING_TYPE;
+    return bytes;
+}
+
+void ava_string_copy(const struct ava_object *source, int32_t start, struct ava_object *target, int32_t at, int32_t count) {
+    memcpy(target->contents + at, source->contents + start, (size_t)count);
 }
 
 /* Returns the text with a zero after it, or null for null. */
@@ -174,6 +193,79 @@ __attribute__((noreturn)) void ava_panic_not_true(void) {
 int32_t ava_chosen_test(void) {
     const char *text = getenv("AVA_TEST");
     return text == NULL || *text == '\0' ? -1 : atoi(text);
+}
+
+/* ---- Floating-point numbers ---- */
+
+double ava_ulong_to_double(uint64_t value) {
+    return (double)value;
+}
+
+float ava_ulong_to_float(uint64_t value) {
+    return (float)value;
+}
+
+uint64_t ava_double_to_ulong(double value) {
+    return (uint64_t)value;
+}
+
+double ava_double_remainder(double left, double right) {
+    return fmod(left, right);
+}
+
+float ava_float_remainder(float left, float right) {
+    return fmodf(left, right);
+}
+
+/* The same bits for equal numbers, and for everything that is not a number. */
+uint64_t ava_double_bits(double value) {
+    if (value == 0)
+        return 0;
+    if (isnan(value))
+        return 0x7FF8000000000000u;
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+/* Writes the shortest text that gives the same number when read again, and returns its length. The
+ * largest and smallest numbers have an exponent, as in 1.5E+20. */
+static int32_t write_number(double value, bool is_float, struct ava_object *target) {
+    char *text = (char *)target->contents;
+    size_t size = (size_t)target->length;
+    if (isnan(value))
+        return snprintf(text, size, "NaN");
+    if (isinf(value))
+        return snprintf(text, size, value < 0 ? "-Infinity" : "Infinity");
+    if (value == 0)
+        return snprintf(text, size, signbit(value) ? "-0" : "0");
+
+    char scientific[40]; /* d.ddde+xx */
+    int digits = 1;
+    for (;; digits++) {
+        snprintf(scientific, sizeof scientific, "%.*e", digits - 1, fabs(value));
+        if (digits == (is_float ? 9 : 17) || (is_float ? strtof(scientific, NULL) == (float)fabs(value) : strtod(scientific, NULL) == fabs(value)))
+            break;
+    }
+    int exponent = atoi(strchr(scientific, 'e') + 1);
+    const char *sign = value < 0 ? "-" : "";
+    if (digits > 1)
+        memmove(scientific + 1, scientific + 2, (size_t)digits - 1); /* Removes the point. */
+    if (exponent < -4 || exponent > 15)
+        return snprintf(text, size, "%s%c%s%.*sE%+03d", sign, scientific[0], digits > 1 ? "." : "", digits - 1, scientific + 1, exponent);
+    if (exponent < 0)
+        return snprintf(text, size, "%s0.%.*s%.*s", sign, -exponent - 1, "000", digits, scientific);
+    if (digits <= exponent + 1)
+        return snprintf(text, size, "%s%.*s%.*s", sign, digits, scientific, exponent + 1 - digits, "000000000000000");
+    return snprintf(text, size, "%s%.*s.%.*s", sign, exponent + 1, scientific, digits - exponent - 1, scientific + exponent + 1);
+}
+
+int32_t ava_double_to_text(double value, struct ava_object *target) {
+    return write_number(value, false, target);
+}
+
+int32_t ava_float_to_text(float value, struct ava_object *target) {
+    return write_number(value, true, target);
 }
 
 uint64_t ava_hash_64(uint64_t state, uint64_t value) {

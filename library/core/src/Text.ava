@@ -1,0 +1,163 @@
+namespace Ava.Text;
+
+// What the language needs for strings, which are arrays of bytes with text in UTF-8.
+[Language("Text")]
+internal unsafe sealed class TextOperations
+{
+    TextOperations() { }
+
+    // The array becomes the string, so nothing else may use it afterwards.
+    [Import("ava_string_from_bytes"), Direct]
+    static extern string Freeze(byte[] bytes);
+
+    [Import("ava_string_copy"), Direct]
+    static extern void Copy(string source, int start, byte[] target, int at, int count);
+
+    [Import("ava_panic_index_out_of_range"), Direct]
+    static extern void PanicOutOfRange();
+
+    [Import("ava_panic_inside_character"), Direct]
+    static extern void PanicInsideCharacter();
+
+    static string Concat(string left, string right)
+    {
+        if (left.Length == 0)
+        {
+            return right;
+        }
+        if (right.Length == 0)
+        {
+            return left;
+        }
+        var bytes = new byte[left.Length + right.Length];
+        Copy(left, 0, bytes, 0, left.Length);
+        Copy(right, 0, bytes, left.Length, right.Length);
+        return Freeze(bytes);
+    }
+
+    static string SliceFrom(string text, int start) => Slice(text, start, text.Length);
+
+    static string Slice(string text, int start, int end)
+    {
+        if (start < 0 || start > end || end > text.Length)
+        {
+            PanicOutOfRange();
+        }
+        if (IsInside(text, start) || IsInside(text, end))
+        {
+            PanicInsideCharacter();
+        }
+        if (end - start == text.Length)
+        {
+            return text;
+        }
+        var bytes = new byte[end - start];
+        Copy(text, start, bytes, 0, end - start);
+        return Freeze(bytes);
+    }
+
+    static bool IsInside(string text, int index) => index < text.Length && (text[index] & 0xC0) == 0x80;
+
+    // The character at an index, and the index of the one after it.
+    static (char, int) Next(string text, int index)
+    {
+        int first = text[index];
+        if (first < 0x80)
+        {
+            return ((char)first, index + 1);
+        }
+        if (first < 0xE0)
+        {
+            return ((char)((first & 0x1F) << 6 | Rest(text, index + 1)), index + 2);
+        }
+        if (first < 0xF0)
+        {
+            return ((char)((first & 0x0F) << 12 | Rest(text, index + 1) << 6 | Rest(text, index + 2)), index + 3);
+        }
+        return ((char)((first & 0x07) << 18 | Rest(text, index + 1) << 12 | Rest(text, index + 2) << 6 | Rest(text, index + 3)), index + 4);
+    }
+
+    static int Rest(string text, int index) => text[index] & 0x3F;
+
+    static string FromChar(char value)
+    {
+        int code = value;
+        if (code < 0x80)
+        {
+            return Freeze(new byte[] { (byte)code });
+        }
+        if (code < 0x800)
+        {
+            return Freeze(new byte[] { (byte)(0xC0 | code >> 6), Tail(code) });
+        }
+        if (code < 0x10000)
+        {
+            return Freeze(new byte[] { (byte)(0xE0 | code >> 12), Tail(code >> 6), Tail(code) });
+        }
+        return Freeze(new byte[] { (byte)(0xF0 | code >> 18), Tail(code >> 12), Tail(code >> 6), Tail(code) });
+    }
+
+    static byte Tail(int code) => (byte)(0x80 | code & 0x3F);
+
+    static string FromBool(bool value) => value switch { true => "true", false => "false" };
+
+    static string FromLong(long value) => (value < 0) switch
+    {
+        true => FromDigits(unchecked(0UL - (ulong)value), true),
+        false => FromDigits((ulong)value, false),
+    };
+
+    [Import("ava_double_to_text"), Direct]
+    static extern int WriteDouble(double value, byte[] target);
+
+    [Import("ava_float_to_text"), Direct]
+    static extern int WriteFloat(float value, byte[] target);
+
+    static string FromDouble(double value)
+    {
+        var bytes = new byte[32];
+        return Start(bytes, WriteDouble(value, bytes));
+    }
+
+    static string FromFloat(float value)
+    {
+        var bytes = new byte[32];
+        return Start(bytes, WriteFloat(value, bytes));
+    }
+
+    static string Start(byte[] bytes, int count)
+    {
+        var result = new byte[count];
+        for (var index = 0; index < count; index++)
+        {
+            result[index] = bytes[index];
+        }
+        return Freeze(result);
+    }
+
+    static string FromULong(ulong value) => FromDigits(value, false);
+
+    static string FromDigits(ulong value, bool isNegative)
+    {
+        var count = 1;
+        for (var rest = value; rest >= 10; rest /= 10)
+        {
+            count++;
+        }
+        if (isNegative)
+        {
+            count++;
+        }
+        var bytes = new byte[count];
+        for (var index = count - 1; index >= 0; index--)
+        {
+            bytes[index] = (byte)(value % 10 + 48);
+            value /= 10;
+        }
+        if (isNegative)
+        {
+            bytes[0] = 45;
+        }
+        return Freeze(bytes);
+    }
+}

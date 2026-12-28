@@ -16,6 +16,22 @@ public enum PhysicalRegister
     R13,
     R14,
     R15,
+    Xmm0,
+    Xmm1,
+    Xmm2,
+    Xmm3,
+    Xmm4,
+    Xmm5,
+    Xmm6,
+    Xmm7,
+    Xmm8,
+    Xmm9,
+    Xmm10,
+    Xmm11,
+    Xmm12,
+    Xmm13,
+    Xmm14,
+    Xmm15,
 }
 
 public abstract record MachineOperand;
@@ -77,6 +93,7 @@ public enum PanicKind
     RemainderByZero,
     IndexOutOfRange,
     NoEnumMember,
+    ShiftCount,
 }
 
 public enum MachineBinaryOperator
@@ -89,6 +106,15 @@ public enum MachineBinaryOperator
     Xor,
     ShiftLeft,
     ShiftRightLogical,
+    ShiftRightArithmetic,
+}
+
+public enum MachineFloatOperator
+{
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
 }
 
 public abstract record MachineInstruction
@@ -174,6 +200,42 @@ public sealed record MachineDivide(MachineOperand Right, bool IsSigned, bool Is6
 public sealed record MachineCompare(MachineOperand Left, MachineOperand Right, bool Is64Bit) : MachineInstruction
 {
     public override IEnumerable<MachineOperand> Uses => [Left, Right];
+}
+
+/// <summary>Two-address form on floating-point numbers: the destination is also the left operand.</summary>
+public sealed record MachineFloatBinary(MachineFloatOperator Operator, MachineOperand Destination, MachineOperand Right, ScalarType Type)
+    : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Uses => [Destination, Right];
+    public override IEnumerable<MachineOperand> Definitions => [Destination];
+}
+
+public sealed record MachineFloatNegate(MachineOperand Destination, ScalarType Type) : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Uses => [Destination];
+    public override IEnumerable<MachineOperand> Definitions => [Destination];
+}
+
+/// <summary>Sets the flags for Above and AboveEqual, neither of which holds if an operand is not a number.</summary>
+public sealed record MachineFloatCompare(MachineOperand Left, MachineOperand Right, ScalarType Type) : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Uses => [Left, Right];
+}
+
+/// <summary>Sets an integer to 1 if the operands are equal, or if they are not, and to 0 otherwise.</summary>
+public sealed record MachineFloatEqual(MachineOperand Destination, MachineOperand Left, MachineOperand Right, ScalarType Type, bool IsNegated)
+    : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Uses => [Left, Right];
+    public override IEnumerable<MachineOperand> Definitions => [Destination];
+}
+
+/// <summary>Between the two floating-point types, or between one of them and long. Numbers lose what comes after the point.</summary>
+public sealed record MachineFloatConvert(MachineOperand Destination, MachineOperand Source, ScalarType TargetType, ScalarType SourceType)
+    : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Uses => [Source];
+    public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
 public sealed record MachineSet(MachineCondition Condition, MachineOperand Destination) : MachineInstruction

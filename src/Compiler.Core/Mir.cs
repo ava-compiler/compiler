@@ -93,8 +93,14 @@ internal enum MirBinaryOperator
     Greater,
     GreaterEqual,
 
-    /// <summary>Logical and of two bools that are both already evaluated.</summary>
+    /// <summary>These work on the bits of integers, and on two bools that are both already evaluated.</summary>
     And,
+    Or,
+    Xor,
+
+    /// <summary>The right side of a shift is an int, whatever the type of the left one.</summary>
+    ShiftLeft,
+    ShiftRight,
 }
 
 internal sealed record MirBinary(
@@ -106,7 +112,8 @@ internal sealed record MirBinary(
     bool IsUnchecked = false) : MirInstruction;
 
 /// <summary>Panics unless Index is below Limit, or at most Limit if inclusive. Negative indexes fail.</summary>
-internal sealed record MirBoundsCheck(int Index, int Limit, ScalarType Type, bool IsInclusive) : MirInstruction;
+internal sealed record MirBoundsCheck(
+    int Index, int Limit, ScalarType Type, bool IsInclusive, PanicKind Kind = PanicKind.IndexOutOfRange) : MirInstruction;
 
 /// <summary>Multiplies an element index by the element size. It is either checked, so this cannot overflow, or may wrap around.</summary>
 internal sealed record MirScale(int Destination, int Index, int Factor) : MirInstruction;
@@ -193,11 +200,13 @@ internal static class MirBuilder
         new FunctionBuilder(function, symbol, needsDictionary, program).Build();
 
     /// <param name="cleanupCount">How many cleanups there were outside the loop.</param>
-    private sealed class LoopBlocks(int header, int exit, int cleanupCount)
+    private sealed class LoopBlocks(int next, int exit, int cleanupCount)
     {
         /// <summary>How many cleanups were pending when the loop started, which leaving it does not run.</summary>
         public int CleanupCount { get; } = cleanupCount;
-        public int Header { get; } = header;
+
+        /// <summary>Where 'continue' goes.</summary>
+        public int Next { get; } = next;
         public int Exit { get; } = exit;
     }
 
@@ -416,7 +425,7 @@ internal static class MirBuilder
                     break;
                 case HirContinue:
                     EmitCleanups(loops.Peek().CleanupCount);
-                    EmitGoto(current!, blocks[loops.Peek().Header]);
+                    EmitGoto(current!, blocks[loops.Peek().Next]);
                     current = null;
                     break;
                 default:
@@ -584,12 +593,21 @@ internal static class MirBuilder
             }
             SealBlock(body);
 
-            loops.Push(new LoopBlocks(header.Id, exit.Id, cleanups.Count));
+            var next = statement.Steps.Count == 0 ? header : CreateBlock();
+            loops.Push(new LoopBlocks(next.Id, exit.Id, cleanups.Count));
             current = body;
             BuildStatements(statement.Body);
             if (current is not null)
-                EmitGoto(current, header);
+                EmitGoto(current, next);
             loops.Pop();
+            if (next != header)
+            {
+                SealBlock(next);
+                current = next.Predecessors.Count == 0 ? null : next;
+                BuildStatements(statement.Steps);
+                if (current is not null)
+                    EmitGoto(current, header);
+            }
 
             SealBlock(header);
             SealBlock(exit);
@@ -675,6 +693,14 @@ internal static class MirBuilder
                     var type = ScalarOf(binary.Left.Type == AvaType.Never ? binary.Right.Type : binary.Left.Type);
                     var left = BuildScalar(binary.Left);
                     var right = BuildScalar(binary.Right);
+                    if (type.IsFloat() && binary.Operator == HirBinaryOperator.Remainder)
+                        return [EmitRuntimeCall(type == ScalarType.Double ? "ava_double_remainder" : "ava_float_remainder", type, (left, type), (right, type))];
+                    if (binary.Operator is HirBinaryOperator.ShiftLeft or HirBinaryOperator.ShiftRight && !binary.IsUnchecked &&
+                        !(binary.Right is HirLiteral { Value: var count } && count < (ulong)type.Size() * 8))
+                    {
+                        var limit = EmitConstant((ulong)type.Size() * 8, ScalarType.Int);
+                        Emit(new MirBoundsCheck(right, limit, ScalarType.Int, IsInclusive: false, PanicKind.ShiftCount));
+                    }
                     return [EmitBinary(ConvertOperator(binary.Operator), left, right, type, binary.IsUnchecked)];
                 }
                 case HirCall or HirDispatchedCall:
@@ -1470,6 +1496,12 @@ internal static class MirBuilder
             {
                 var part = value;
                 var type = leaf.Type;
+                if (type.IsFloat())
+                {
+                    // Equal numbers must have equal hashes, although 0 and -0 have different bits.
+                    part = EmitRuntimeCall("ava_double_bits", ScalarType.ULong, (Convert(value, type, ScalarType.Double), ScalarType.Double));
+                    type = ScalarType.ULong;
+                }
                 if (type == ScalarType.Reference)
                 {
                     part = EmitRuntimeCall(
@@ -1497,9 +1529,57 @@ internal static class MirBuilder
         private static ScalarType IndexTypeOf(HirExpression index) =>
             index.Type.Primitive == ScalarType.Long ? ScalarType.Long : ScalarType.Int;
 
-        private int Convert(int value, ScalarType source, ScalarType target, bool isUnchecked = false) => source == target
-            ? value
-            : Emit(new MirConversion(NextRegister(), value, source, target, isUnchecked)).Destination;
+        private int Convert(int value, ScalarType source, ScalarType target, bool isUnchecked = false)
+        {
+            if (source == target)
+                return value;
+            if (source.IsFloat() || target.IsFloat())
+                return ConvertFloat(value, source, target, isUnchecked);
+            var result = Emit(new MirConversion(NextRegister(), value, source, target, isUnchecked)).Destination;
+            if (target == ScalarType.Char && !isUnchecked)
+            {
+                // Without the 0x800 surrogates, the numbers are those below this limit after moving them
+                // so that the surrogates come last.
+                var moved = EmitBinary(MirBinaryOperator.Subtract, result, EmitConstant(0xE000, ScalarType.UInt), ScalarType.UInt, isUnchecked: true);
+                Emit(new MirBoundsCheck(moved, EmitConstant(uint.MaxValue - 0x7FF, ScalarType.UInt), ScalarType.UInt, IsInclusive: false, PanicKind.Overflow));
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Converts by way of long, because the processor has no other conversions between integers and
+        /// floating-point numbers, except that ulong needs the runtime.
+        /// </summary>
+        private int ConvertFloat(int value, ScalarType source, ScalarType target, bool isUnchecked)
+        {
+            if (source.IsFloat() && target.IsFloat())
+                return Emit(new MirConversion(NextRegister(), value, source, target)).Destination;
+            if (source == ScalarType.ULong)
+                return EmitRuntimeCall(target == ScalarType.Double ? "ava_ulong_to_double" : "ava_ulong_to_float", target, (value, source));
+            if (target.IsFloat())
+                return Emit(new MirConversion(NextRegister(), Convert(value, source, ScalarType.Long), ScalarType.Long, target)).Destination;
+
+            var number = Convert(value, source, ScalarType.Double);
+            if (!isUnchecked)
+            {
+                // What comes after the point is dropped, so numbers fit if they are less than 1 outside the range.
+                // The limits of long and ulong are exact, because these numbers have no digits after the point.
+                var (minimum, maximum) = target.IntegerRange();
+                var isAbove = target == ScalarType.Long
+                    ? EmitBinary(MirBinaryOperator.GreaterEqual, number, EmitDouble((double)minimum), ScalarType.Double)
+                    : EmitBinary(MirBinaryOperator.Greater, number, EmitDouble((double)(minimum - 1)), ScalarType.Double);
+                var isBelow = EmitBinary(MirBinaryOperator.Less, number, EmitDouble((double)(maximum + 1)), ScalarType.Double);
+                var fits = EmitBinary(MirBinaryOperator.And, isAbove, isBelow, ScalarType.Bool);
+                var isOutside = Emit(new MirUnary(NextRegister(), MirUnaryOperator.Not, fits, ScalarType.Bool)).Destination;
+                Emit(new MirBoundsCheck(isOutside, EmitConstant(1, ScalarType.Bool), ScalarType.Bool, IsInclusive: false, PanicKind.Overflow));
+            }
+            if (target == ScalarType.ULong)
+                return EmitRuntimeCall("ava_double_to_ulong", target, (number, ScalarType.Double));
+            var whole = Emit(new MirConversion(NextRegister(), number, ScalarType.Double, ScalarType.Long)).Destination;
+            return Convert(whole, ScalarType.Long, target, isUnchecked);
+        }
+
+        private int EmitDouble(double value) => EmitConstant(BitConverter.DoubleToUInt64Bits(value), ScalarType.Double);
 
         private int EmitConstant(ulong value, ScalarType type) =>
             Emit(new MirConstant(NextRegister(), value, type)).Destination;
@@ -1690,6 +1770,11 @@ internal static class MirBuilder
             HirBinaryOperator.LessEqual => MirBinaryOperator.LessEqual,
             HirBinaryOperator.Greater => MirBinaryOperator.Greater,
             HirBinaryOperator.GreaterEqual => MirBinaryOperator.GreaterEqual,
+            HirBinaryOperator.BitwiseAnd => MirBinaryOperator.And,
+            HirBinaryOperator.BitwiseOr => MirBinaryOperator.Or,
+            HirBinaryOperator.BitwiseXor => MirBinaryOperator.Xor,
+            HirBinaryOperator.ShiftLeft => MirBinaryOperator.ShiftLeft,
+            HirBinaryOperator.ShiftRight => MirBinaryOperator.ShiftRight,
             _ => throw new InvalidOperationException("Logical operators require branch lowering."),
         };
     }
