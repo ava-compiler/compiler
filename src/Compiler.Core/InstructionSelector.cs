@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Ava.Compiler;
 
 /// <summary>
@@ -25,6 +27,9 @@ internal sealed class InstructionSelector
     private readonly Dictionary<int, MirConversion> widenedLoads = new();
     private readonly Dictionary<int, int> narrowIndexes = new();
     private readonly List<ScalarType> registerTypes = new();
+
+    // Quotients in the current block, because a remainder by the same constant often comes next.
+    private readonly Dictionary<(int Value, long Divisor, ScalarType Type), VirtualRegister> quotients = new();
     private MachineBlock current;
     private int sourceOffset;
     private int outgoingArgumentSize;
@@ -238,6 +243,7 @@ internal sealed class InstructionSelector
                 : null;
 
         FindWidenings(block);
+        quotients.Clear();
         foreach (var located in block.Instructions)
         {
             sourceOffset = located.SourceOffset;
@@ -389,11 +395,7 @@ internal sealed class InstructionSelector
                 break;
             case MirScale scale:
                 Emit(new MachineMove(registers[scale.Destination], Use(scale.Index), Is64Bit: true));
-                Emit(new MachineBinary(
-                    MachineBinaryOperator.SignedMultiply,
-                    registers[scale.Destination],
-                    new Immediate(scale.Factor),
-                    Is64Bit: true));
+                EmitMultiply(registers[scale.Destination], new Immediate(scale.Factor), is64Bit: true);
                 break;
             case MirLoad load when widenedLoads.TryGetValue(load.Destination, out var widening):
                 Emit(new MachineLoad(
@@ -538,6 +540,11 @@ internal sealed class InstructionSelector
         if (isShift && operand is Immediate count) // The processor also ignores the upper bits of a count.
             operand = new Immediate(count.Value & (is64Bit ? 63 : 31));
         Emit(new MachineMove(destination, Use(binary.Left), is64Bit));
+        if (operation == MachineBinaryOperator.SignedMultiply && binary.IsUnchecked)
+        {
+            EmitMultiply(destination, operand, is64Bit);
+            return;
+        }
         Emit(new MachineBinary(operation, destination, operand, is64Bit));
         if (binary.IsUnchecked || binary.Operator is not (MirBinaryOperator.Add or MirBinaryOperator.Subtract or MirBinaryOperator.Multiply))
             return;
@@ -546,10 +553,148 @@ internal sealed class InstructionSelector
             PanicKind.Overflow));
     }
 
+    /// <summary>Without regard to overflow, of which a shift does not tell.</summary>
+    private void EmitMultiply(VirtualRegister destination, MachineOperand factor, bool is64Bit)
+    {
+        if (factor is Immediate { Value: > 0 and var value } && BitOperations.IsPow2(value))
+            Emit(new MachineBinary(MachineBinaryOperator.ShiftLeft, destination, new Immediate(BitOperations.Log2((ulong)value)), is64Bit));
+        else
+            Emit(new MachineBinary(MachineBinaryOperator.SignedMultiply, destination, factor, is64Bit));
+    }
+
+    /// <summary>Divides by a constant that is larger than 1.</summary>
+    private void SelectConstantDivision(MirBinary division, long divisor)
+    {
+        var type = division.OperandType;
+        var is64Bit = type.Is64Bit();
+        var destination = registers[division.Destination];
+        var isPowerOfTwo = BitOperations.IsPow2(divisor);
+        if (division.Operator == MirBinaryOperator.Remainder && isPowerOfTwo && type.IsUnsigned())
+        {
+            var mask = AsRegisterOrImmediate32(new Immediate(divisor - 1), type);
+            Emit(new MachineMove(destination, Use(division.Left), is64Bit));
+            Emit(new MachineBinary(MachineBinaryOperator.And, destination, mask, is64Bit));
+            return;
+        }
+
+        if (!quotients.TryGetValue((division.Left, divisor, type), out var quotient))
+        {
+            quotient = isPowerOfTwo ? DivideByPowerOfTwo(division.Left, BitOperations.Log2((ulong)divisor), type)
+                : type.IsUnsigned() ? is64Bit ? DivideULong(registers[division.Left], (ulong)divisor, ulong.MaxValue) : DivideUInt(registers[division.Left], (uint)divisor)
+                : is64Bit ? DivideLong(registers[division.Left], (ulong)divisor) : DivideInt(registers[division.Left], (int)divisor);
+            quotients.Add((division.Left, divisor, type), quotient);
+        }
+        if (division.Operator == MirBinaryOperator.Divide)
+        {
+            Emit(new MachineMove(destination, quotient, is64Bit));
+            return;
+        }
+        var product = Copy(quotient, type);
+        EmitMultiply(product, AsRegisterOrImmediate32(new Immediate(divisor), type), is64Bit);
+        Emit(new MachineMove(destination, registers[division.Left], is64Bit));
+        Emit(new MachineBinary(MachineBinaryOperator.Subtract, destination, product, is64Bit));
+    }
+
+    private VirtualRegister DivideByPowerOfTwo(int value, int shift, ScalarType type)
+    {
+        var is64Bit = type.Is64Bit();
+        var result = Copy(registers[value], type);
+        if (type.IsUnsigned())
+        {
+            Emit(new MachineBinary(MachineBinaryOperator.ShiftRightLogical, result, new Immediate(shift), is64Bit));
+            return result;
+        }
+
+        // Shifting rounds down. Adding the divisor minus one to negative numbers first makes that up.
+        var width = is64Bit ? 64 : 32;
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightArithmetic, result, new Immediate(width - 1), is64Bit));
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightLogical, result, new Immediate(width - shift), is64Bit));
+        Emit(new MachineBinary(MachineBinaryOperator.Add, result, registers[value], is64Bit));
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightArithmetic, result, new Immediate(shift), is64Bit));
+        return result;
+    }
+
+    private VirtualRegister DivideInt(VirtualRegister value, int divisor)
+    {
+        var (factor, shift) = ConstantDivision.ForInt(divisor);
+        var product = CreateRegister(ScalarType.Long);
+        var multiplier = AsRegisterOrImmediate32(new Immediate(factor), ScalarType.Long);
+        Emit(new MachineExtend(product, value, SourceSize: 4, IsSigned: true));
+        Emit(new MachineBinary(MachineBinaryOperator.SignedMultiply, product, multiplier, Is64Bit: true));
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightArithmetic, product, new Immediate(shift), Is64Bit: true));
+        var result = CreateRegister(ScalarType.Int);
+        Emit(new MachineMove(result, product, Is64Bit: false));
+        var sign = Copy(value, ScalarType.Int);
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightLogical, sign, new Immediate(31), Is64Bit: false));
+        Emit(new MachineBinary(MachineBinaryOperator.Add, result, sign, Is64Bit: false));
+        return result;
+    }
+
+    private VirtualRegister DivideUInt(VirtualRegister value, uint divisor)
+    {
+        var multiplier = Materialize(new Immediate(unchecked((long)ConstantDivision.ForUInt(divisor))), ScalarType.Long);
+        Emit(new MachineMove(Rax, value, Is64Bit: false));
+        Emit(new MachineUnsignedMultiply(multiplier, Is64Bit: true));
+        var result = CreateRegister(ScalarType.UInt);
+        Emit(new MachineMove(result, Rdx, Is64Bit: false));
+        return result;
+    }
+
+    private VirtualRegister DivideULong(VirtualRegister value, ulong divisor, ulong maximum)
+    {
+        var (factor, shift, isBitMissing) = ConstantDivision.ForULong(divisor, maximum);
+        var multiplier = Materialize(new Immediate(unchecked((long)factor)), ScalarType.Long);
+        Emit(new MachineMove(Rax, value, Is64Bit: true));
+        Emit(new MachineUnsignedMultiply(multiplier, Is64Bit: true));
+        var upper = Copy(Rdx, ScalarType.ULong);
+        var result = upper;
+        if (isBitMissing)
+        {
+            result = Copy(value, ScalarType.ULong);
+            Emit(new MachineBinary(MachineBinaryOperator.Subtract, result, upper, Is64Bit: true));
+            Emit(new MachineBinary(MachineBinaryOperator.ShiftRightLogical, result, new Immediate(1), Is64Bit: true));
+            Emit(new MachineBinary(MachineBinaryOperator.Add, result, upper, Is64Bit: true));
+        }
+        if (shift != 0)
+            Emit(new MachineBinary(MachineBinaryOperator.ShiftRightLogical, result, new Immediate(shift), Is64Bit: true));
+        return result;
+    }
+
+    /// <summary>Divides without the sign and then puts it back. Subtracting -1 after inverting all bits negates a number.</summary>
+    private VirtualRegister DivideLong(VirtualRegister value, ulong divisor)
+    {
+        var sign = Copy(value, ScalarType.Long);
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightArithmetic, sign, new Immediate(63), Is64Bit: true));
+        var magnitude = Copy(value, ScalarType.Long);
+        Emit(new MachineBinary(MachineBinaryOperator.Xor, magnitude, sign, Is64Bit: true));
+        Emit(new MachineBinary(MachineBinaryOperator.Subtract, magnitude, sign, Is64Bit: true));
+        var result = DivideULong(magnitude, divisor, 1UL << 63);
+        Emit(new MachineBinary(MachineBinaryOperator.Xor, result, sign, Is64Bit: true));
+        Emit(new MachineBinary(MachineBinaryOperator.Subtract, result, sign, Is64Bit: true));
+        return result;
+    }
+
+    private VirtualRegister Copy(MachineOperand source, ScalarType type)
+    {
+        var result = CreateRegister(type);
+        Emit(new MachineMove(result, source, type.Is64Bit()));
+        return result;
+    }
+
     private void SelectDivision(MirBinary division)
     {
         var type = division.OperandType;
         var is64Bit = type.Is64Bit();
+        if (constants.TryGetValue(division.Right, out var fixedDivisor) && !constants.ContainsKey(division.Left))
+        {
+            var number = is64Bit ? fixedDivisor.Value : type.IsUnsigned() ? unchecked((uint)fixedDivisor.Value) : unchecked((int)fixedDivisor.Value);
+            if (number > 1)
+            {
+                SelectConstantDivision(division, number);
+                return;
+            }
+        }
+
         var isRemainder = division.Operator == MirBinaryOperator.Remainder;
         var divisor = UseRegister(division.Right, type);
         var destination = registers[division.Destination];
