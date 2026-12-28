@@ -19,6 +19,7 @@ internal static class OptimizerTests
             Block(0, [], new MirReturn([]), new MirConstant(0, 1, ScalarType.Int), new MirConstant(0, 1, ScalarType.Int)))),
         ("MIR check: a loop that cannot be reached", () => CheckProblem("block 1 cannot be reached",
             Block(0, [], new MirReturn([])), Block(1, [1], new MirGoto(1)))),
+        ("all passes: random code", () => Assert.True(RandomMir.CompareOptimized(1, 1500) > 1500, "Too few runs came to an end.")),
     ];
 
     /// <summary>A block without phis. Add them with 'with'.</summary>

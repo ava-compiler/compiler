@@ -53,6 +53,9 @@ internal sealed class Dominators
 
     public bool IsReachable(int block) => places.ContainsKey(block);
 
+    /// <summary>The closest block that dominates this one, or null for the entry.</summary>
+    public int? ParentOf(int block) => places[block] == 0 ? null : order[parents[places[block]]];
+
     /// <summary>Whether every way to the second block goes through the first one. Each block dominates itself.</summary>
     public bool Dominates(int block, int other)
     {

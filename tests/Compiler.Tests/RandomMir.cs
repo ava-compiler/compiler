@@ -1,0 +1,482 @@
+using static Ava.Compiler.Tests.OptimizerTests;
+
+namespace Ava.Compiler.Tests;
+
+/// <summary>
+/// Makes random functions and runs them, to find mistakes of <see cref="RangeChecks"/> or of all passes. Their blocks
+/// go anywhere, so loops can have several entries and compare anything, but most values are small or almost too large.
+/// </summary>
+internal sealed class RandomMir
+{
+    private const int MaximumSteps = 60;
+
+    private static readonly ScalarType[] Types = [ScalarType.Int, ScalarType.Int, ScalarType.Int, ScalarType.UInt, ScalarType.Long, ScalarType.ULong];
+    private static readonly ScalarType[] SmallTypes = [ScalarType.SByte, ScalarType.Byte, ScalarType.Short, ScalarType.UShort, ScalarType.Char];
+    private static readonly MirBinaryOperator[] Comparisons =
+        [MirBinaryOperator.Less, MirBinaryOperator.LessEqual, MirBinaryOperator.Greater, MirBinaryOperator.GreaterEqual, MirBinaryOperator.Equal, MirBinaryOperator.NotEqual];
+    private static readonly MirBinaryOperator[] Operators =
+    [
+        MirBinaryOperator.Add, MirBinaryOperator.Add, MirBinaryOperator.Add, MirBinaryOperator.Subtract, MirBinaryOperator.Subtract,
+        MirBinaryOperator.Multiply, MirBinaryOperator.Divide, MirBinaryOperator.Remainder, MirBinaryOperator.And, MirBinaryOperator.Or,
+        MirBinaryOperator.Xor, MirBinaryOperator.ShiftLeft, MirBinaryOperator.ShiftRight,
+    ];
+
+    // Value 0 is an array, and the others are the inputs.
+    private static readonly ScalarType[] Parameters = [ScalarType.Reference, ScalarType.Int, ScalarType.Int, ScalarType.UInt, ScalarType.Long];
+    private static readonly Optimizer.Context Context = new(new HashSet<int>(), Parameters.Length);
+
+    private readonly Random random;
+    private readonly List<ScalarType> types = [.. Parameters];
+    private readonly HashSet<int> lengths = [];
+
+    // Half of the functions only use int and have few blocks and instructions, so that these have more to do with each other.
+    private readonly bool isSimple;
+
+    // Whether there are also loads, stores, and calls.
+    private readonly bool usesMemory;
+
+    private RandomMir(int seed, bool usesMemory = false)
+    {
+        this.usesMemory = usesMemory;
+        random = new Random(seed);
+        isSimple = seed % 2 == 0;
+    }
+
+    /// <summary>Requires that functions do the same after all passes, which run twice as they do after inlining.</summary>
+    /// <returns>How many runs came to an end.</returns>
+    public static int CompareOptimized(int firstSeed, int count)
+    {
+        var finished = 0;
+        for (var seed = firstSeed; seed < firstSeed + count; seed++)
+        {
+            var function = new RandomMir(seed, usesMemory: true);
+            var blocks = function.Create();
+            Assert.Equal("", MirVerifier.FindProblem(blocks, Context) ?? "");
+            var result = Optimizer.Optimize(Optimizer.Optimize(blocks, Context), Context);
+            Assert.Equal("", MirVerifier.FindProblem(result, Context) ?? "");
+            for (var run = 0; run < 8; run++)
+            {
+                var inputs = function.CreateInputs();
+                var (expected, expectedEnd) = Observe(blocks, inputs);
+                var (actual, end) = Observe(result, inputs);
+
+                // If one was cut off, the other can have come further.
+                var isCut = expectedEnd is null || end is null;
+                var length = isCut ? Math.Min(expected.Count, actual.Count) : Math.Max(expected.Count, actual.Count);
+                if (!expected.Take(length).SequenceEqual(actual.Take(length)) || (!isCut && expectedEnd != end) ||
+                    (expectedEnd is not null && actual.Count > expected.Count) || (end is not null && expected.Count > actual.Count))
+                {
+                    throw new InvalidOperationException(
+                        $"Seed {seed}: expected {string.Join(' ', expected)} {expectedEnd ?? "..."}, got {string.Join(' ', actual)} {end ?? "..."}.");
+                }
+                finished += isCut ? 0 : 1;
+            }
+        }
+        return finished;
+    }
+
+    /// <summary>
+    /// Runs until the end, a panic, or for long enough. Returns what others can see: what calls get, the memory that
+    /// they find, and how the function ends, or null if it was cut off.
+    /// </summary>
+    private static (List<ulong> Seen, string? End) Observe(IReadOnlyList<MirBasicBlock> blocks, ulong[] inputs)
+    {
+        var count = blocks
+            .SelectMany(block => block.Phis.Select(phi => phi.Destination).Concat(block.Instructions.SelectMany(located => MirValues.Definitions(located.Instruction)).Select(definition => definition.Value)))
+            .Append(inputs.Length).Max() + 1;
+        var values = new ulong[count];
+        inputs.CopyTo(values, 0);
+        var byId = blocks.ToDictionary(block => block.Id);
+        var seen = new List<ulong>();
+        var memory = new SortedDictionary<ulong, byte>();
+        var current = blocks[0];
+        for (var step = 0; step < MaximumSteps; step++)
+        {
+            foreach (var (instruction, _) in current.Instructions)
+            {
+                switch (instruction)
+                {
+                    case MirSafepoint:
+                        break;
+                    case MirLoad { Memory: not MirMemory.Fixed } load:
+                    {
+                        var bytes = Enumerable.Range(0, load.Type.Size()).Select(index => memory.GetValueOrDefault(AddressOf(load.Address) + (ulong)index));
+                        values[load.Destination] = ConstantEvaluator.Normalize(bytes.Index().Aggregate(0UL, (bits, item) => bits | (ulong)item.Item << item.Index * 8), load.Type);
+                        break;
+                    }
+                    case MirStore store:
+                        for (var index = 0; index < store.Type.Size(); index++)
+                            memory[AddressOf(store.Address) + (ulong)index] = (byte)(values[store.Value] >> index * 8);
+                        if (store.Memory == MirMemory.Shared)
+                            LetOthersRun();
+                        break;
+                    case MirCall call:
+                        seen.AddRange(call.Arguments.Select(argument => ConstantEvaluator.Normalize(values[argument.Values[0]], ScalarType.Int)));
+                        LetOthersRun();
+                        break;
+                    default:
+                        if (Execute(instruction, values))
+                            break;
+
+                        // The evaluator leaves some results to the generated code. Those are not known, and are no panic.
+                        var hasEffect = instruction is MirBoundsCheck or MirAllocateArray || DeadCode.HasEffect(instruction, _ => null);
+                        return (seen, hasEffect ? instruction is MirBoundsCheck check ? check.Kind.ToString() : "panic" : null);
+                }
+            }
+            var next = Next(current, values);
+            if (next < 0)
+                return (seen, "return");
+            Move(current, byId[next], values);
+            current = byId[next];
+        }
+        return (seen, null);
+
+        ulong AddressOf(MirAddress address) => unchecked((values[address.Base] << 32) +
+            (address.Index is int index ? values[index] * (ulong)address.Scale : 0) + (ulong)address.Displacement);
+
+        // Sees all memory, and changes some of it.
+        void LetOthersRun()
+        {
+            seen.Add(memory.Where(item => item.Value != 0).Aggregate(17UL, (sum, item) => unchecked((sum * 31 + item.Key) * 31 + item.Value)));
+            foreach (var place in memory.Keys.Where(key => key % 8 == 0).ToArray())
+                memory[place] = (byte)(memory[place] + seen.Count);
+        }
+    }
+
+    /// <returns>How many checks that were removed ran.</returns>
+    public static int Compare(int firstSeed, int count)
+    {
+        var passed = 0;
+        for (var seed = firstSeed; seed < firstSeed + count; seed++)
+        {
+            var function = new RandomMir(seed);
+            var blocks = function.Create();
+            Assert.Equal("", MirVerifier.FindProblem(blocks, Context) ?? "", $"Seed {seed}: {MirVerifier.FindProblem(blocks, Context)}");
+            var result = RangeChecks.Run(blocks, Context);
+            Assert.Equal("", MirVerifier.FindProblem(result, Context) ?? "");
+            var removed = FindRemoved(blocks, result);
+            for (var run = 0; run < 8 && removed.Count != 0; run++)
+            {
+                if (function.Run(blocks, removed, ref passed) is { } wrong)
+                    throw new InvalidOperationException($"Seed {seed}: the check of {wrong} panics.");
+            }
+        }
+        Assert.True(passed > count, $"Only {passed} removed checks ran.");
+        return passed;
+    }
+
+    private static HashSet<MirInstruction> FindRemoved(IReadOnlyList<MirBasicBlock> blocks, IReadOnlyList<MirBasicBlock> result)
+    {
+        var kept = result.SelectMany(block => block.Instructions).Select(located => located.Instruction).ToHashSet<MirInstruction>(ReferenceEqualityComparer.Instance);
+        return blocks.SelectMany(block => block.Instructions).Select(located => located.Instruction)
+            .Where(instruction => !kept.Contains(instruction)).ToHashSet<MirInstruction>(ReferenceEqualityComparer.Instance);
+    }
+
+    private IReadOnlyList<MirBasicBlock> Create()
+    {
+        var blocks = CreateBlocks();
+        var dominators = new Dominators(blocks);
+        var values = new Dictionary<int, List<int>>();
+        var created = new Dictionary<int, MirBasicBlock>();
+        foreach (var id in dominators.Order)
+        {
+            var block = blocks.Single(block => block.Id == id);
+            List<int> known = dominators.ParentOf(id) is int parent ? [.. values[parent]] : [.. Enumerable.Range(0, Parameters.Length)];
+            values.Add(id, known);
+            var phis = new List<MirPhi>();
+            for (var count = block.Predecessors.Count < 2 ? 0 : random.Next(1, 4); count > 0; count--)
+            {
+                var type = random.Next(5) == 0 ? ScalarType.Bool : PickType();
+                phis.Add(new MirPhi(Define(type, known), type, []));
+            }
+            var instructions = new List<MirInstruction>();
+            if (id == 0)
+            {
+                instructions.AddRange([Constant(ScalarType.Bool, 0, known), Constant(ScalarType.Bool, 1, known), Constant(ScalarType.Int, 0, known), Constant(ScalarType.Int, 10, known)]);
+                AddLength(instructions, known);
+            }
+            foreach (var phi in phis.Where(phi => phi.Type != ScalarType.Bool && random.Next(3) != 0))
+            {
+                var step = Constant(phi.Type, (ulong)random.Next(1, 3), known);
+                instructions.Add(step);
+                instructions.Add(new MirBinary(Define(phi.Type, known), random.Next(3) == 0 ? MirBinaryOperator.Subtract : MirBinaryOperator.Add,
+                    phi.Destination, step.Destination, phi.Type, random.Next(4) == 0));
+            }
+            for (var count = isSimple ? random.Next(4) : random.Next(2, 9); count > 0; count--)
+                AddInstruction(instructions, known);
+            var terminator = block.Terminator;
+            if (usesMemory && terminator is MirReturn)
+                AddCall(instructions, known);
+            if (terminator is MirBranch branch)
+            {
+                if (random.Next(4) != 0)
+                    AddComparison(instructions, known);
+                terminator = branch with { Condition = Find(ScalarType.Bool, instructions, known) };
+            }
+            created.Add(id, Block(id, [.. block.Predecessors], terminator, [.. instructions]) with { Phis = phis });
+        }
+
+        foreach (var block in created.Values)
+        {
+            foreach (var phi in block.Phis)
+            {
+                foreach (var predecessor in block.Predecessors)
+                {
+                    var known = values[predecessor].Where(value => IsSimilar(types[value], phi.Type)).ToArray();
+
+                    // A value that comes after the phi is often its next one.
+                    var later = known.Where(value => value > phi.Destination).Take(6).ToArray();
+                    if (known.Length != 0)
+                        phi.Sources.Add(predecessor, later.Length != 0 && random.Next(4) != 0 ? Pick(later) : random.Next(2) == 0 ? Pick(known.Take(6)) : Pick(known));
+                }
+            }
+        }
+
+        // A block has no value of the type if its phi has no source.
+        return created.Values.Any(block => block.Phis.Any(phi => phi.Sources.Count != block.Predecessors.Count))
+            ? Restart() : [.. dominators.Order.Select(id => created[id])];
+    }
+
+    private IReadOnlyList<MirBasicBlock> Restart()
+    {
+        types.RemoveRange(Parameters.Length, types.Count - Parameters.Length);
+        lengths.Clear();
+        return Create();
+    }
+
+    /// <summary>Creates blocks without instructions that can all be reached.</summary>
+    private IReadOnlyList<MirBasicBlock> CreateBlocks()
+    {
+        var count = random.Next(2, isSimple ? 5 : 9);
+        var terminators = Enumerable.Range(0, count).Select<int, MirTerminator>(id => random.Next(8) switch
+        {
+            // Goes back, so that there are many loops, or to the next block.
+            > 3 when isSimple && id != 0 => random.Next(2) == 0
+                ? new MirBranch(0, random.Next(1, id + 1), Math.Min(id + 1, count - 1)) : new MirBranch(0, Math.Min(id + 1, count - 1), random.Next(1, id + 1)),
+            0 when id != 0 => new MirReturn([]),
+            < 3 => new MirGoto(random.Next(1, count)),
+            _ => new MirBranch(0, random.Next(2) == 0 ? Math.Min(id + 1, count - 1) : random.Next(1, count), random.Next(1, count)),
+        }).ToArray();
+        var reached = new HashSet<int> { 0 };
+        var pending = new Stack<int>([0]);
+        while (pending.TryPop(out var id))
+        {
+            foreach (var next in MirValues.Successors(terminators[id]).Where(reached.Add))
+                pending.Push(next);
+        }
+        return [.. reached.Order().Select(id => Block(
+            id, [.. reached.Where(other => MirValues.Successors(terminators[other]).Contains(id)).Order()], terminators[id]))];
+    }
+
+    private void AddInstruction(List<MirInstruction> instructions, List<int> known)
+    {
+        if (usesMemory && random.Next(2) == 0)
+        {
+            AddAccess(instructions, known);
+            return;
+        }
+        var type = PickType();
+        switch (random.Next(16))
+        {
+            case 0 or 1:
+                instructions.Add(Constant(type, RandomBits(), known));
+                break;
+            case 2:
+                AddLength(instructions, known);
+                break;
+            case 3 or 4 when known.Any(lengths.Contains):
+                instructions.Add(new MirBoundsCheck(Find(ScalarType.Int, instructions, known), Pick(known.Where(lengths.Contains)), ScalarType.Int, random.Next(4) == 0));
+                break;
+            case 3 or 4 or 5 or 6:
+                instructions.Add(new MirBoundsCheck(Find(type, instructions, known), Find(type, instructions, known), type, random.Next(3) == 0, PanicKind.Overflow));
+                break;
+            case 7:
+                AddComparison(instructions, known);
+                break;
+            case 8:
+            {
+                var target = random.Next(3) == 0 ? Pick(SmallTypes) : Pick(Types);
+                var operand = Pick(known.Where(value => types[value].IsInteger()));
+                instructions.Add(new MirConversion(Define(target, known), operand, types[operand], target, random.Next(3) == 0));
+                break;
+            }
+            case 9 when random.Next(2) == 0:
+            {
+                var length = Find(ScalarType.Long, instructions, known, isNew: random.Next(2) == 0);
+                instructions.Add(new MirAllocateArray(Define(ScalarType.Reference, known), length, 0));
+                break;
+            }
+            case 9:
+            {
+                var (operand, other) = (Find(ScalarType.Bool, instructions, known), Find(ScalarType.Bool, instructions, known));
+                instructions.Add(random.Next(2) == 0
+                    ? new MirUnary(Define(ScalarType.Bool, known), MirUnaryOperator.Not, operand, ScalarType.Bool)
+                    : new MirBinary(Define(ScalarType.Bool, known), random.Next(2) == 0 ? MirBinaryOperator.And : MirBinaryOperator.Or, operand, other, ScalarType.Bool));
+                break;
+            }
+            case 10:
+            {
+                var signed = type.Is64Bit() ? ScalarType.Long : ScalarType.Int;
+                var operand = Find(signed, instructions, known);
+                instructions.Add(new MirUnary(Define(signed, known), MirUnaryOperator.Negate, operand, signed, random.Next(3) == 0));
+                break;
+            }
+            default:
+            {
+                var operation = isSimple && random.Next(4) != 0 ? Pick(Operators.Take(5)) : Pick(Operators);
+                var left = Find(type, instructions, known);
+                var right = Find(operation is MirBinaryOperator.ShiftLeft or MirBinaryOperator.ShiftRight ? ScalarType.Int : type, instructions, known);
+                instructions.Add(new MirBinary(Define(type, known), operation, left, right, type, random.Next(3) == 0));
+                break;
+            }
+        }
+    }
+
+    private void AddAccess(List<MirInstruction> instructions, List<int> known)
+    {
+        // The places are few and some overlap, so that many accesses are to the same one.
+        var array = Pick(known.Where(value => types[value] == ScalarType.Reference));
+        var address = random.Next(3) == 0
+            ? new MirAddress(array, Find(ScalarType.Long, instructions, known), 4, ArrayType.ElementsOffset)
+            : new MirAddress(array, null, 1, ArrayType.ElementsOffset + random.Next(3) * 4);
+        var type = random.Next(4) == 0 ? ScalarType.Long : ScalarType.Int;
+        var memory = random.Next(8) == 0 ? MirMemory.Shared : MirMemory.Ordinary;
+        switch (random.Next(8))
+        {
+            case 0:
+                AddCall(instructions, known);
+                break;
+            case 1:
+                instructions.Add(new MirSafepoint());
+                break;
+            case 2 or 3 or 4:
+                instructions.Add(new MirStore(address, Find(type, instructions, known), type, Memory: memory));
+                break;
+            default:
+                instructions.Add(new MirLoad(Define(type, known), address, type, memory));
+                break;
+        }
+    }
+
+    private void AddCall(List<MirInstruction> instructions, List<int> known) => instructions.Add(new MirCall(
+        [], "F", [new MirArgument(AvaType.Int, [Find(ScalarType.Int, instructions, known)]), new MirArgument(AvaType.Int, [Find(ScalarType.Int, instructions, known)])], AvaType.Unit));
+
+    private void AddLength(List<MirInstruction> instructions, List<int> known)
+    {
+        var address = new MirAddress(Pick(known.Where(value => types[value] == ScalarType.Reference)), null, 1, ArrayType.LengthOffset);
+        lengths.Add(types.Count);
+        instructions.Add(new MirLoad(Define(ScalarType.Int, known), address, ScalarType.Int, MirMemory.Fixed));
+    }
+
+    private void AddComparison(List<MirInstruction> instructions, List<int> known)
+    {
+        var type = PickType();
+        var (left, right) = (Find(type, instructions, known), Find(type, instructions, known));
+        instructions.Add(new MirBinary(Define(ScalarType.Bool, known), Pick(Comparisons), left, right, type));
+    }
+
+    /// <summary>A value that an instruction can use as this type, which may have another one of the same size.</summary>
+    private int Find(ScalarType type, List<MirInstruction> instructions, List<int> known, bool isNew = false)
+    {
+        var fitting = known.Where(value => IsSimilar(types[value], type)).ToArray();
+        if (fitting.Length != 0 && !isNew && random.Next(8) != 0)
+            return random.Next(2) == 0 ? Pick(fitting) : Pick(fitting.TakeLast(5));
+        instructions.Add(Constant(type, type == ScalarType.Bool ? (ulong)random.Next(2) : isNew ? (ulong)random.Next(20) : RandomBits(), known));
+        return known[^1];
+    }
+
+    private MirConstant Constant(ScalarType type, ulong value, List<int> known) => new(Define(type, known), ConstantEvaluator.Normalize(value, type), type);
+
+    private static bool IsSimilar(ScalarType type, ScalarType other) =>
+        type == other || type.IsInteger() && other.IsInteger() && type.Is64Bit() == other.Is64Bit();
+
+    private int Define(ScalarType type, List<int> known)
+    {
+        known.Add(types.Count);
+        types.Add(type);
+        return types.Count - 1;
+    }
+
+    private ulong RandomBits() => random.Next(8) switch
+    {
+        0 => unchecked((ulong)-random.Next(4)),
+        1 => unchecked((ulong)(int.MaxValue - random.Next(3))),
+        2 => unchecked((ulong)(long)(int.MinValue + random.Next(3))),
+        3 => Pick<ulong>([uint.MaxValue, long.MaxValue, 1UL << 63, ulong.MaxValue, 1UL << 32]),
+        _ => (ulong)random.Next(20),
+    };
+
+    private ScalarType PickType() => isSimple ? ScalarType.Int : Pick(Types);
+
+    private T Pick<T>(IEnumerable<T> choices)
+    {
+        var list = choices.ToArray();
+        return list[random.Next(list.Length)];
+    }
+
+    /// <summary>Runs until the end, a panic, or for long enough. Returns the instruction that panics though its check was removed.</summary>
+    private MirInstruction? Run(IReadOnlyList<MirBasicBlock> blocks, HashSet<MirInstruction> removed, ref int passed)
+    {
+        var values = new ulong[types.Count];
+        CreateInputs().CopyTo(values, 0);
+        var byId = blocks.ToDictionary(block => block.Id);
+        var current = blocks[0];
+        for (var step = 0; step < MaximumSteps; step++)
+        {
+            foreach (var (instruction, _) in current.Instructions)
+            {
+                if (!Execute(instruction, values))
+                    return removed.Contains(instruction) ? instruction : null;
+                if (removed.Contains(instruction))
+                    passed++;
+            }
+            var next = Next(current, values);
+            if (next < 0)
+                return null;
+            Move(current, byId[next], values);
+            current = byId[next];
+        }
+        return null;
+    }
+
+    /// <summary>An array is only its length, so all of the same length are the same one.</summary>
+    private ulong[] CreateInputs() =>
+        [.. Parameters.Select(type => type == ScalarType.Reference ? (ulong)random.Next(12) : ConstantEvaluator.Normalize(RandomBits(), type))];
+
+    private static int Next(MirBasicBlock block, ulong[] values) => block.Terminator switch
+    {
+        MirGoto jump => jump.Target,
+        MirBranch branch => values[branch.Condition] != 0 ? branch.TrueTarget : branch.FalseTarget,
+        _ => -1,
+    };
+
+    private static void Move(MirBasicBlock from, MirBasicBlock to, ulong[] values)
+    {
+        var moves = to.Phis.Select(phi => (phi.Destination, Value: ConstantEvaluator.Normalize(values[phi.Sources[from.Id]], phi.Type))).ToArray();
+        foreach (var (destination, value) in moves)
+            values[destination] = value;
+    }
+
+    /// <summary>Returns whether the function goes on.</summary>
+    private static bool Execute(MirInstruction instruction, ulong[] values)
+    {
+        switch (instruction)
+        {
+            case MirBoundsCheck check:
+                return ConstantEvaluator.Succeeds(check, values[check.Index], values[check.Limit]);
+            case MirLoad load:
+                values[load.Destination] = values[load.Address.Base];
+                return true;
+            case MirAllocateArray allocation:
+                values[allocation.Destination] = values[allocation.Length];
+                return values[allocation.Length] <= int.MaxValue;
+            case MirBinary { Operator: MirBinaryOperator.Divide } division when (division.OperandType.Is64Bit() ? values[division.Right] : (uint)values[division.Right]) == 0:
+                values[division.Destination] = 0;
+                return true;
+        }
+        if (ConstantEvaluator.Evaluate(instruction, value => values[value]) is not ulong result)
+            return false;
+        values[MirValues.Definitions(instruction).Single().Value] = result;
+        return true;
+    }
+}

@@ -21,20 +21,24 @@ internal static class Optimizer
         ConstantFolding.Run,
         CopyPropagation.Run,
         CommonSubexpressions.Run,
+        RangeChecks.Run,
         LoopInvariants.Run,
         DeadCode.Run,
     ];
 
     public static MirFunction Optimize(MirFunction function)
     {
-        var blocks = function.Blocks;
-        var context = new Context(function.Pauses, function.ParameterCount);
+        return function with { Blocks = Optimize(function.Blocks, new Context(function.Pauses, function.ParameterCount)) };
+    }
+
+    internal static IReadOnlyList<MirBasicBlock> Optimize(IReadOnlyList<MirBasicBlock> blocks, Context context)
+    {
         MirVerifier.Check(blocks, context, "building");
         foreach (var pass in Passes)
         {
             blocks = pass(blocks, context);
             MirVerifier.Check(blocks, context, pass.Method.DeclaringType!.Name);
         }
-        return function with { Blocks = blocks };
+        return blocks;
     }
 }

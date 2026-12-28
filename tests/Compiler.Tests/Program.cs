@@ -801,6 +801,7 @@ internal static partial class Program
         .. DebugInfoTests.All,
         .. CommonSubexpressionsTests.All,
         .. LoopInvariantsTests.All,
+        .. RangeChecksTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -893,7 +894,7 @@ internal static partial class Program
                     if (x == 0) {
                         x = 1;
                     }
-                    while (x < 42) {
+                    while (x != 42) {
                         x = x + step;
                     }
                     return x;

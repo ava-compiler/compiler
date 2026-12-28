@@ -133,7 +133,10 @@ internal sealed record MirBinary(
     ScalarType OperandType,
     bool IsUnchecked = false) : MirInstruction;
 
-/// <summary>Panics unless Index is below Limit, or at most Limit if inclusive. Negative indexes fail.</summary>
+/// <summary>
+/// Panics unless Index is below Limit, or at most Limit if inclusive. Negative indexes fail. The limit of an
+/// <see cref="PanicKind.IndexOutOfRange"/> is the length of an array or slice, or an end inside one, so it is never negative.
+/// </summary>
 internal sealed record MirBoundsCheck(
     int Index, int Limit, ScalarType Type, bool IsInclusive, PanicKind Kind = PanicKind.IndexOutOfRange) : MirInstruction;
 
