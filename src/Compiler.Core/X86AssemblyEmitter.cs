@@ -25,6 +25,7 @@ internal sealed class X86AssemblyEmitter
     private readonly IReadOnlyDictionary<MachineInstruction, IReadOnlyList<int>> safepointReferences;
     private readonly Dictionary<(PanicKind Kind, int SourceOffset), string> panicLabels = new();
     private readonly List<SlowPath> slowPaths = new();
+    private readonly Dictionary<long, string> floatLabels = new();
 
     /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
     private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int SourceOffset);
@@ -150,6 +151,15 @@ internal sealed class X86AssemblyEmitter
         }
         debugInfo.EndFunction();
         output.AppendLine($".size {symbol}, .-{symbol}");
+        if (floatLabels.Count == 0)
+            return;
+
+        // The linker keeps one copy of equal constants.
+        output.AppendLine(".section .rodata.cst8, \"aM\", @progbits, 8");
+        output.AppendLine(".balign 8");
+        foreach (var (bits, label) in floatLabels)
+            output.AppendLine($"{label}: .quad {Number(bits)}");
+        output.AppendLine(".text");
     }
 
     /// <summary>Distance from rbp down to the start of the return buffer.</summary>
@@ -442,10 +452,12 @@ internal sealed class X86AssemblyEmitter
             Line($"xorps {FloatName(destination)}, {FloatName(destination)}");
             return;
         }
-        if (source is Immediate)
+        if (source is Immediate constant)
         {
-            Line($"mov {Text(Scratch, is64Bit)}, {Text(source, is64Bit)}");
-            source = Scratch;
+            // No instruction contains such a number, and making it from an integer takes longer than a load.
+            var label = FloatLabel(is64Bit ? constant.Value : (uint)constant.Value);
+            Line(is64Bit ? $"movsd {FloatName(destination)}, QWORD PTR {label}[rip]" : $"movss {FloatName(destination)}, DWORD PTR {label}[rip]");
+            return;
         }
         var name = IsFloat(destination) && IsFloat(source) ? "movaps"
             : destination is SpillSlot || source is SpillSlot ? is64Bit ? "movsd" : "movss"
@@ -453,6 +465,16 @@ internal sealed class X86AssemblyEmitter
         Line($"{name} {AnyText(destination)}, {AnyText(source)}");
 
         string AnyText(MachineOperand operand) => IsFloat(operand) ? FloatName(operand) : Text(operand, is64Bit);
+    }
+
+    private string FloatLabel(long bits)
+    {
+        if (!floatLabels.TryGetValue(bits, out var label))
+        {
+            label = $".L{symbol}_float{floatLabels.Count}";
+            floatLabels.Add(bits, label);
+        }
+        return label;
     }
 
     private static bool IsFloat(MachineOperand operand) => operand is FixedRegister { Register: var register } && RegisterAllocator.IsFloat(register);
