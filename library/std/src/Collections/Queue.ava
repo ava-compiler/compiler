@@ -1,0 +1,94 @@
+namespace Ava.Collections;
+
+// Gives back first what was added first.
+public sealed class Queue<T>
+{
+    // The oldest item is at 'start', and the others follow, going on at the beginning after the end.
+    Option<T>[] items = new Option<T>[4];
+    int start;
+    int count;
+    internal long changes;
+
+    public int Count => count;
+
+    public void Enqueue(T item)
+    {
+        if (count == items.Length)
+        {
+            var old = items;
+            var first = start;
+            items = new Option<T>[count * 2];
+            for (var i = 0; i < count; i++)
+            {
+                items[i] = old[first + i & count - 1];
+            }
+            start = 0;
+        }
+        items[start + count & items.Length - 1] = Some(item);
+        count++;
+        changes++;
+    }
+
+    // Removes the oldest item.
+    public Option<T> Dequeue()
+    {
+        if (count == 0)
+        {
+            return None;
+        }
+        var item = items[start];
+        items[start] = None;
+        start = start + 1 & items.Length - 1;
+        count--;
+        changes++;
+        return item;
+    }
+
+    // Returns the oldest item without removing it.
+    public Option<T> Peek() => Get(0);
+
+    // Returns the item that has so many older ones.
+    public Option<T> Get(int index)
+    {
+        if (index < 0 || index >= count)
+        {
+            return None;
+        }
+        return items[start + index & items.Length - 1];
+    }
+
+    public void Clear()
+    {
+        items = new Option<T>[4];
+        start = 0;
+        count = 0;
+        changes++;
+    }
+
+    public QueueEnumerator<T> GetEnumerator() => new QueueEnumerator<T>(this);
+}
+
+public sealed class QueueEnumerator<T>
+{
+    readonly Queue<T> queue;
+    readonly long changes;
+    int next;
+
+    internal QueueEnumerator(Queue<T> queue)
+    {
+        this.queue = queue;
+        changes = queue.changes;
+    }
+
+    public T Current => queue.Get(next - 1) switch { Some(var item) => item, None => panic() };
+
+    public bool MoveNext()
+    {
+        if (queue.changes != changes)
+        {
+            Fail.Changed();
+        }
+        next++;
+        return next <= queue.Count;
+    }
+}

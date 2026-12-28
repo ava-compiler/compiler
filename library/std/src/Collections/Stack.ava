@@ -1,0 +1,55 @@
+namespace Ava.Collections;
+
+// Gives back first what was added last.
+public sealed class Stack<T>
+{
+    readonly List<T> items = new List<T>();
+
+    public int Count => items.Count;
+
+    public void Push(T item) => items.Add(item);
+
+    // Removes the newest item.
+    public Option<T> Pop()
+    {
+        if (items.Count == 0)
+        {
+            return None;
+        }
+        return Some(items.RemoveAt(items.Count - 1));
+    }
+
+    // Returns the newest item without removing it.
+    public Option<T> Peek() => items.Get(items.Count - 1);
+
+    public void Clear() => items.Clear();
+
+    // Goes from the newest item to the oldest.
+    public StackEnumerator<T> GetEnumerator() => new StackEnumerator<T>(items);
+}
+
+public sealed class StackEnumerator<T>
+{
+    readonly List<T> items;
+    readonly long changes;
+    int next;
+
+    internal StackEnumerator(List<T> items)
+    {
+        this.items = items;
+        changes = items.changes;
+        next = items.Count;
+    }
+
+    public T Current => items[next];
+
+    public bool MoveNext()
+    {
+        if (items.changes != changes)
+        {
+            Fail.Changed();
+        }
+        next--;
+        return next >= 0;
+    }
+}

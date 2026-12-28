@@ -143,6 +143,7 @@ benchmarks/run.sh
 - `new T[n](i => e)` calls the lambda with each index.
 - Generic classes, structs, interfaces, and functions. Type arguments of functions are inferred from the arguments or written out, as in `F<int>(x)`.
 - Constraints: `where T : IShape, IEquatable, ISendable`. `IEquatable` allows `==` and `GetHashCode()`. `ISendable` accepts numbers, `bool`, strings, `()`, `readonly` classes and interfaces, `Sendable<...>` functions, and tuples, structs, `Option`, and `Result` made of them.
+- Collections in `Ava.Collections`: `List`, `Dictionary`, `HashSet`, `Queue`, and `Stack`.
 - Unions, as in `union Shape { Circle(int radius), Point }`, whose cases `switch` checks for completeness.
 - Indexers, and extension methods, properties, and indexers, as in `static int Twice(this int x) => x * 2;`.
 - `Option<T>` with `Some(x)` and `None`, and `Result<T, E>` with `Ok(x)` and `Err(e)`. `value?` unwraps either, or returns the `None` or `Err` from the function, which must return the same kind with the same error type.

@@ -1,0 +1,252 @@
+namespace Ava.Collections;
+
+// Elements in order, as many as needed.
+public sealed class List<T>
+{
+    // Those from 'count' on are None.
+    Option<T>[] items;
+    int count;
+
+    // Counts additions, removals, and changes of the order, which 'foreach' does not allow.
+    internal long changes;
+
+    public List()
+    {
+        items = new Option<T>[0];
+    }
+
+    public List(T[] items)
+    {
+        this.items = new Option<T>[items.Length](i => Some(items[i]));
+        count = items.Length;
+    }
+
+    public int Count => count;
+
+    public T this[int index]
+    {
+        get
+        {
+            if (index >= count)
+            {
+                Fail.OutOfRange();
+            }
+            return items[index] switch { Some(var item) => item, None => panic() };
+        }
+        set
+        {
+            if (index >= count)
+            {
+                Fail.OutOfRange();
+            }
+            items[index] = Some(value);
+        }
+    }
+
+    public Option<T> Get(int index)
+    {
+        if (index < 0 || index >= count)
+        {
+            return None;
+        }
+        return items[index];
+    }
+
+    public void Add(T item)
+    {
+        if (count == items.Length)
+        {
+            Grow(count + 1);
+        }
+        items[count] = Some(item);
+        count++;
+        changes++;
+    }
+
+    public void AddRange(T[] added)
+    {
+        if (added.Length > items.Length - count)
+        {
+            Grow(count + added.Length);
+        }
+        foreach (var item in added)
+        {
+            Add(item);
+        }
+    }
+
+    // Puts the item before the one at the index, or at the end if the index is Count.
+    public void Insert(int index, T item)
+    {
+        if (index < 0 || index > count)
+        {
+            Fail.OutOfRange();
+        }
+        Add(item);
+        for (var i = count - 1; i > index; i--)
+        {
+            items[i] = items[i - 1];
+        }
+        items[index] = Some(item);
+    }
+
+    public T RemoveAt(int index)
+    {
+        var removed = this[index];
+        count--;
+        for (var i = index; i < count; i++)
+        {
+            items[i] = items[i + 1];
+        }
+        items[count] = None;
+        changes++;
+        return removed;
+    }
+
+    public void Clear()
+    {
+        items = new Option<T>[0];
+        count = 0;
+        changes++;
+    }
+
+    public void Reverse()
+    {
+        for (var i = 0; i < count / 2; i++)
+        {
+            (items[i], items[count - 1 - i]) = (items[count - 1 - i], items[i]);
+        }
+        changes++;
+    }
+
+    // Puts the elements in order. Those of which neither is less than the other stay in the order they had.
+    public void Sort((T, T) -> bool isLess)
+    {
+        var before = changes;
+        var source = ToArray();
+        var target = ToArray();
+        for (long width = 1; width < source.Length; width *= 2)
+        {
+            for (long start = 0; start < source.Length; start += width * 2)
+            {
+                Merge(source, target, (int)start, (int)End(start + width), (int)End(start + width * 2), isLess);
+            }
+            (source, target) = (target, source);
+        }
+        if (changes != before)
+        {
+            Fail.Changed();
+        }
+        for (var i = 0; i < source.Length; i++)
+        {
+            items[i] = Some(source[i]);
+        }
+        changes++;
+    }
+
+    public T[] ToArray() => new T[count](i => this[i]);
+
+    public ListEnumerator<T> GetEnumerator() => new ListEnumerator<T>(this);
+
+    long End(long index)
+    {
+        if (index < count)
+        {
+            return index;
+        }
+        return count;
+    }
+
+    static void Merge(T[] source, T[] target, int start, int middle, int end, (T, T) -> bool isLess)
+    {
+        var left = start;
+        var right = middle;
+        for (var i = start; i < end; i++)
+        {
+            if (left < middle && (right == end || !isLess(source[right], source[left])))
+            {
+                target[i] = source[left];
+                left++;
+            }
+            else
+            {
+                target[i] = source[right];
+                right++;
+            }
+        }
+    }
+
+    void Grow(int needed)
+    {
+        var size = items.Length * 2;
+        if (size < 4)
+        {
+            size = 4;
+        }
+        if (size < needed)
+        {
+            size = needed;
+        }
+        var larger = new Option<T>[size];
+        for (var i = 0; i < count; i++)
+        {
+            larger[i] = items[i];
+        }
+        items = larger;
+    }
+}
+
+public sealed class ListEnumerator<T>
+{
+    readonly List<T> list;
+    readonly long changes;
+    int next;
+
+    internal ListEnumerator(List<T> list)
+    {
+        this.list = list;
+        changes = list.changes;
+    }
+
+    public T Current => list[next - 1];
+
+    public bool MoveNext()
+    {
+        if (list.changes != changes)
+        {
+            Fail.Changed();
+        }
+        next++;
+        return next <= list.Count;
+    }
+}
+
+public sealed class ListExtensions
+{
+    ListExtensions() { }
+
+    public static Option<int> IndexOf<T>(this List<T> list, T wanted) where T : IEquatable
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i] == wanted)
+            {
+                return Some(i);
+            }
+        }
+        return None;
+    }
+
+    public static bool Contains<T>(this List<T> list, T wanted) where T : IEquatable => list.IndexOf(wanted) is Some(_);
+
+    // Removes the first element that is equal, and returns whether there was one.
+    public static bool Remove<T>(this List<T> list, T unwanted) where T : IEquatable
+    {
+        if (list.IndexOf(unwanted) is Some(var index))
+        {
+            list.RemoveAt(index);
+            return true;
+        }
+        return false;
+    }
+}

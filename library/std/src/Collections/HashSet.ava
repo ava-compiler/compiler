@@ -1,0 +1,43 @@
+namespace Ava.Collections;
+
+// Values without duplicates, in the order in which they were added.
+public sealed class HashSet<T> where T : IEquatable
+{
+    readonly Dictionary<T, ()> items = new Dictionary<T, ()>();
+
+    public int Count => items.Count;
+
+    // Returns whether the item is new.
+    public bool Add(T item)
+    {
+        if (items.Contains(item))
+        {
+            return false;
+        }
+        items[item] = ();
+        return true;
+    }
+
+    public bool Contains(T item) => items.Contains(item);
+
+    // Returns whether the item was there.
+    public bool Remove(T item) => items.Remove(item);
+
+    public void Clear() => items.Clear();
+
+    public HashSetEnumerator<T> GetEnumerator() => new HashSetEnumerator<T>(items.GetEnumerator());
+}
+
+public sealed class HashSetEnumerator<T> where T : IEquatable
+{
+    readonly DictionaryEnumerator<T, ()> items;
+
+    internal HashSetEnumerator(DictionaryEnumerator<T, ()> items)
+    {
+        this.items = items;
+    }
+
+    public T Current => items.Current.Item1;
+
+    public bool MoveNext() => items.MoveNext();
+}

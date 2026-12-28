@@ -74,6 +74,14 @@ __attribute__((noreturn)) void ava_panic_inside_character(void) {
     PANIC("Ava panic: the index is inside a character of the string\n");
 }
 
+__attribute__((noreturn)) void ava_panic_missing_key(void) {
+    PANIC("Ava panic: the dictionary has no such key\n");
+}
+
+__attribute__((noreturn)) void ava_panic_collection_changed(void) {
+    PANIC("Ava panic: the collection was changed while something went through it\n");
+}
+
 /* Stored in the object rather than derived from its address, because objects move. */
 uint32_t ava_identity_hash(struct ava_object *object) {
     static uint32_t last;

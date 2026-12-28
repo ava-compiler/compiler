@@ -1,0 +1,90 @@
+using Ava.Collections;
+
+// Fills and reads the collections of the library, beside a plain array.
+class Program
+{
+    [Import("ava_clock"), Direct]
+    static extern long Clock();
+
+    [Import("printf")]
+    static extern int Print(string format, string name, long milliseconds, long check);
+
+    static long Now()
+    {
+        unsafe { return Clock(); }
+    }
+
+    static long Report(string name, long start, long check)
+    {
+        unsafe { Print("%-24s %6ld ms  (%ld)\n", name, (Now() - start) / 1000000, check); }
+        return Now();
+    }
+
+    static int Main()
+    {
+        var time = Now();
+        var sum = 0L;
+        var array = new int[1000000];
+        for (var round = 0; round < 50; round++)
+        {
+            for (var i = 0; i < array.Length; i++) { array[i] = i; }
+            for (var i = 0; i < array.Length; i++) { sum += array[i]; }
+        }
+        time = Report("array", time, sum);
+
+        sum = 0;
+        for (var round = 0; round < 50; round++)
+        {
+            var list = new List<int>();
+            for (var i = 0; i < 1000000; i++) { list.Add(i); }
+            for (var i = 0; i < list.Count; i++) { sum += list[i]; }
+        }
+        time = Report("list", time, sum);
+
+        sum = 0;
+        var numbers = new List<int>(array);
+        for (var round = 0; round < 50; round++)
+        {
+            foreach (var x in numbers) { sum += x; }
+        }
+        time = Report("list foreach", time, sum);
+
+        var seed = 1L;
+        for (var i = 0; i < numbers.Count; i++)
+        {
+            seed = seed * 48271 % 2147483647;
+            numbers[i] = (int)seed;
+        }
+        numbers.Sort((a, b) => a < b);
+        time = Report("list sort", time, numbers[500000]);
+
+        sum = 0;
+        for (var round = 0; round < 5; round++)
+        {
+            var squares = new Dictionary<int, long>();
+            for (var i = 0; i < 1000000; i++) { squares[i * 7] = i; }
+            for (var i = 0; i < 1000000; i++) { sum += squares[i * 7]; }
+        }
+        time = Report("dictionary of int", time, sum);
+
+        sum = 0;
+        var words = new string[10000](i => "word" + i);
+        for (var round = 0; round < 200; round++)
+        {
+            var counts = new Dictionary<string, int>();
+            foreach (var word in words) { counts[word] = 1; }
+            foreach (var word in words) { sum += counts[word]; }
+        }
+        time = Report("dictionary of string", time, sum);
+
+        sum = 0;
+        var queue = new Queue<int>();
+        for (var i = 0; i < 20000000; i++)
+        {
+            queue.Enqueue(i);
+            if (i >= 100 && queue.Dequeue() is Some(var x)) { sum += x; }
+        }
+        Report("queue", time, sum);
+        return 0;
+    }
+}

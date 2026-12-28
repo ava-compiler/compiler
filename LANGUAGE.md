@@ -319,6 +319,7 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `Ava`, which needs no `using` | `Option`, `Result`, `IError`, `IDisposable`, `Task`, `TaskGroup` |
 | `Ava.Threading` | `Lock`, `LockKind`, `Channel`, `AtomicInt`, `AtomicLong` |
 | `Ava.Memory` | `Memory`, `Arena` |
+| `Ava.Collections` | `List`, `Dictionary`, `HashSet`, `Queue`, `Stack` |
 | `Ava.Testing` | `Assert` |
 
 `string`, `Slice`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
@@ -1889,6 +1890,50 @@ class Program
 | `Add(amount)` | Adds, and returns the new number. Panics on overflow. |
 | `CompareExchange(expected, value)` | Replaces the number only if it is the expected one, and returns whether it was |
 
+## Collections
+
+`Ava.Collections` has collections that grow as needed:
+
+```csharp
+using Ava.Collections;
+
+class Program
+{
+    static int Main()
+    {
+        var numbers = new List<int>(new int[] { 3, 1 });
+        numbers.Add(2);
+        numbers.Sort((a, b) => a < b);
+
+        var ages = new Dictionary<string, int>();
+        ages["Ada"] = 36;
+        ages["Bob"] = numbers[2];
+        ages["Bob"] += 1;
+        var sum = 0;
+        foreach (var (name, age) in ages)
+        {
+            sum += age;
+        }
+        return ages.Get("Eve") switch { Some(var age) => age, None => sum + 2 };
+    }
+}
+```
+
+| Type | Contents | Members besides `Count`, `Clear()`, and `foreach` |
+|---|---|---|
+| `List<T>` | Elements in order | `list[i]`, `Get(i)`, `Add`, `AddRange(array)`, `Insert(i, item)`, `RemoveAt(i)`, `Remove(item)`, `Contains`, `IndexOf`, `Sort`, `Reverse`, `ToArray` |
+| `Dictionary<K, V>` | Values that are found by their keys | `dictionary[key]`, `Get(key)`, `Contains(key)`, `Remove(key)` |
+| `HashSet<T>` | Values without duplicates | `Add`, `Contains`, `Remove` |
+| `Queue<T>` | Gives back first what was added first | `Enqueue`, `Dequeue`, `Peek`, `Get(i)` |
+| `Stack<T>` | Gives back first what was added last | `Push`, `Pop`, `Peek` |
+
+- Brackets panic if there is no such element or key. `Get`, `Dequeue`, `Pop`, `Peek`, and `IndexOf` return an `Option` instead. Assigning `dictionary[key]` adds the key if it is new.
+- Dictionaries and sets keep the order in which their keys were added. A new value for a key does not move it.
+- Keys, and what `Contains`, `IndexOf`, and `Remove` look for, must meet [`IEquatable`](#constraints).
+- `Sort` takes a function that says whether its first value belongs before the second. Equal elements keep their order.
+- `foreach` panics if the body adds, removes, or moves elements. It can assign new values to those that are there.
+- Tasks cannot share collections, because these can change. Put them in a [`Lock`](#locks), as in `new Lock<List<int>>(() => new List<int>())`.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -1903,6 +1948,7 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - in unsafe code, a negative allocation size or a disposed arena;
 - a negative delay, or using a task group that has ended;
 - a channel without room for a value;
+- a missing element or key of a [collection](#collections), or a change to one during `foreach`;
 - a failed check of [`Ava.Testing`](#tests);
 - using a lock again while having it, or `WithAsync` with a spin lock;
 - tasks that all wait for each other, unless a thread that C code created is registered and could still end the wait.
@@ -1917,7 +1963,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 |---|---|
 | `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, and what strings need |
 | `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
-| `ava/std` | `Ava.Testing` |
+| `ava/std` | [`Ava.Collections`](#collections) and `Ava.Testing` |
 
 They are always available, so projects need not list them. Programs can [replace](#replacing-packages) them. Like all packages, they let others use their `public` types and members, but not their `internal` ones.
 

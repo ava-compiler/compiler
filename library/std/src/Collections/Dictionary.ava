@@ -1,0 +1,212 @@
+namespace Ava.Collections;
+
+// Finds values by their keys, and keeps the entries in the order in which their keys were added.
+public sealed class Dictionary<K, V> where K : IEquatable
+{
+    // In the order in which they were added. Removed ones leave a None.
+    internal Option<Entry<K, V>>[] entries = new Option<Entry<K, V>>[0];
+
+    // One more than the index of the first entry for each remainder of a hash, or 0. As many as entries.
+    int[] first = new int[0];
+
+    // How many places in 'entries' were used, also by entries that were removed.
+    internal int used;
+    int count;
+
+    // Counts additions and removals, which 'foreach' does not allow.
+    internal long changes;
+
+    public int Count => count;
+
+    public V this[K key]
+    {
+        get
+        {
+            var index = Find(key);
+            if (index < 0)
+            {
+                Fail.MissingKey();
+            }
+            return At(index).value;
+        }
+        set
+        {
+            var index = Find(key);
+            if (index >= 0)
+            {
+                var old = At(index);
+                entries[index] = Some(new Entry<K, V>(old.key, value, old.hash, old.next));
+                return;
+            }
+            if (used == entries.Length)
+            {
+                Rebuild();
+            }
+            Append(key, value, Hash(key));
+            changes++;
+        }
+    }
+
+    public Option<V> Get(K key)
+    {
+        var index = Find(key);
+        if (index < 0)
+        {
+            return None;
+        }
+        return Some(At(index).value);
+    }
+
+    public bool Contains(K key) => Find(key) >= 0;
+
+    // Returns whether there was such a key.
+    public bool Remove(K key)
+    {
+        if (count == 0)
+        {
+            return false;
+        }
+        var place = Hash(key) & first.Length - 1;
+        var previous = -1;
+        for (var index = first[place] - 1; index >= 0; index = At(index).next - 1)
+        {
+            var entry = At(index);
+            if (entry.key == key)
+            {
+                if (previous < 0)
+                {
+                    first[place] = entry.next;
+                }
+                else
+                {
+                    var before = At(previous);
+                    entries[previous] = Some(new Entry<K, V>(before.key, before.value, before.hash, entry.next));
+                }
+                entries[index] = None;
+                count--;
+                changes++;
+                return true;
+            }
+            previous = index;
+        }
+        return false;
+    }
+
+    public void Clear()
+    {
+        entries = new Option<Entry<K, V>>[0];
+        first = new int[0];
+        used = 0;
+        count = 0;
+        changes++;
+    }
+
+    public DictionaryEnumerator<K, V> GetEnumerator() => new DictionaryEnumerator<K, V>(this);
+
+    static int Hash(K key) => key.GetHashCode() & 0x7FFFFFFF;
+
+    internal Entry<K, V> At(int index) => entries[index] switch { Some(var entry) => entry, None => panic() };
+
+    int Find(K key)
+    {
+        if (count == 0)
+        {
+            return -1;
+        }
+        var hash = Hash(key);
+        var index = first[hash & first.Length - 1] - 1;
+        while (index >= 0)
+        {
+            var entry = At(index);
+            if (entry.hash == hash && entry.key == key)
+            {
+                return index;
+            }
+            index = entry.next - 1;
+        }
+        return -1;
+    }
+
+    void Append(K key, V value, int hash)
+    {
+        var place = hash & first.Length - 1;
+        entries[used] = Some(new Entry<K, V>(key, value, hash, first[place]));
+        used++;
+        count++;
+        first[place] = used;
+    }
+
+    // Closes the gaps, and doubles the size if at least half is in use.
+    void Rebuild()
+    {
+        var old = entries;
+        var size = old.Length;
+        if (size == 0)
+        {
+            size = 4;
+        }
+        else if (count >= size / 2)
+        {
+            size *= 2;
+        }
+        entries = new Option<Entry<K, V>>[size];
+        first = new int[size];
+        used = 0;
+        count = 0;
+        foreach (var place in old)
+        {
+            if (place is Some(var entry))
+            {
+                Append(entry.key, entry.value, entry.hash);
+            }
+        }
+    }
+}
+
+// 'next' is one more than the index of the next entry in the same place, or 0.
+internal struct Entry<K, V>(K key, V value, int hash, int next)
+{
+    internal readonly K key = key;
+    internal readonly V value = value;
+    internal readonly int hash = hash;
+    internal readonly int next = next;
+}
+
+public sealed class DictionaryEnumerator<K, V> where K : IEquatable
+{
+    readonly Dictionary<K, V> dictionary;
+    readonly long changes;
+    int next;
+
+    internal DictionaryEnumerator(Dictionary<K, V> dictionary)
+    {
+        this.dictionary = dictionary;
+        changes = dictionary.changes;
+    }
+
+    public (K, V) Current
+    {
+        get
+        {
+            var entry = dictionary.At(next - 1);
+            return (entry.key, entry.value);
+        }
+    }
+
+    public bool MoveNext()
+    {
+        if (dictionary.changes != changes)
+        {
+            Fail.Changed();
+        }
+        while (next < dictionary.used)
+        {
+            next++;
+            if (dictionary.entries[next - 1] is Some(_))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+}

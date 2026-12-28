@@ -1,0 +1,20 @@
+namespace Ava.Collections;
+
+// Panics with a message about a collection.
+internal unsafe sealed class Fail
+{
+    Fail() { }
+
+    [Import("ava_panic_index_out_of_range"), Direct]
+    static extern void PanicOutOfRange();
+
+    [Import("ava_panic_missing_key"), Direct]
+    static extern void PanicMissingKey();
+
+    [Import("ava_panic_collection_changed"), Direct]
+    static extern void PanicChanged();
+
+    internal static void OutOfRange() => PanicOutOfRange();
+    internal static void MissingKey() => PanicMissingKey();
+    internal static void Changed() => PanicChanged();
+}
