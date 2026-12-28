@@ -1,0 +1,191 @@
+namespace Ava.IO;
+
+using Ava.Text;
+
+// The operating system's functions for file descriptors. Error codes are those of Linux.
+internal unsafe sealed class Descriptor
+{
+    Descriptor() { }
+
+    [Import("__errno_location")]
+    static extern int* ErrorCode();
+
+    [Import("__xpg_strerror_r")]
+    static extern int DescribeError(int code, byte* target, ulong size);
+
+    [Import("open"), Blocking]
+    static extern int OpenFile(string path, int flags, int permissions);
+
+    [Import("close"), Blocking]
+    static extern int CloseFile(int descriptor);
+
+    [Import("read"), Blocking]
+    static extern long ReadBytes(int descriptor, byte* target, ulong size);
+
+    [Import("write"), Blocking]
+    static extern long WriteBytes(int descriptor, byte* source, ulong size);
+
+    [Import("poll"), Blocking]
+    static extern int Poll(int* descriptors, ulong count, int milliseconds);
+
+    [Import("lseek")]
+    static extern long Seek(int descriptor, long offset, int origin);
+
+    [Import("unlink"), Blocking]
+    static extern int Unlink(string path);
+
+    [Import("access"), Blocking]
+    static extern int Access(string path, int mode);
+
+    // The system would take a zero character for the end of the path.
+    static bool IsPath(string path) => !path.Contains("\0");
+
+    // Returns the descriptor, or a negative error code.
+    internal static int Open(string path, int flags)
+    {
+        if (!IsPath(path))
+        {
+            return -22;
+        }
+        while (true)
+        {
+            // Programs that this one starts do not get the descriptor, and everyone may use new files, as far as the umask allows.
+            var descriptor = OpenFile(path, flags | 0x80000, 438);
+            if (descriptor >= 0)
+            {
+                return descriptor;
+            }
+            var code = *ErrorCode();
+            if (code != 4)
+            {
+                return -code;
+            }
+        }
+    }
+
+    // Returns 0 or an error code. The descriptor is closed in any case, so this must not be tried again.
+    internal static int Close(int descriptor)
+    {
+        if (CloseFile(descriptor) == 0 || *ErrorCode() == 4)
+        {
+            return 0;
+        }
+        return *ErrorCode();
+    }
+
+    // Returns how many bytes there were, 0 at the end, or a negative error code.
+    internal static int Read(int descriptor, Slice<byte> target)
+    {
+        fixed (byte* start = target)
+        {
+            while (true)
+            {
+                var count = ReadBytes(descriptor, start, (ulong)target.Length);
+                if (count >= 0)
+                {
+                    return (int)count;
+                }
+                var code = *ErrorCode();
+                if (!CanTryAgain(descriptor, code, 1))
+                {
+                    return -code;
+                }
+            }
+        }
+    }
+
+    // Writes everything. Returns 0 or an error code.
+    internal static int Write(int descriptor, Slice<byte> source)
+    {
+        fixed (byte* start = source)
+        {
+            var done = 0;
+            while (done < source.Length)
+            {
+                var count = WriteBytes(descriptor, start + done, (ulong)(source.Length - done));
+                if (count >= 0)
+                {
+                    done += (int)count;
+                    continue;
+                }
+                var code = *ErrorCode();
+                if (!CanTryAgain(descriptor, code, 4))
+                {
+                    return code;
+                }
+            }
+        }
+        return 0;
+    }
+
+    // After an interruption, or once a descriptor is ready that another program has made nonblocking.
+    static bool CanTryAgain(int descriptor, int code, int wanted)
+    {
+        if (code == 11)
+        {
+            fixed (int* entry = new int[] { descriptor, wanted })
+            {
+                Poll(entry, 1UL, -1);
+            }
+        }
+        return code == 4 || code == 11;
+    }
+
+    // How many bytes are in the file, or a number that means nothing if it is not an ordinary one.
+    internal static long FindSize(int descriptor)
+    {
+        var size = Seek(descriptor, 0L, 2);
+        Seek(descriptor, 0L, 0);
+        return size;
+    }
+
+    internal static int Delete(string path)
+    {
+        if (!IsPath(path))
+        {
+            return 22;
+        }
+        if (Unlink(path) == 0)
+        {
+            return 0;
+        }
+        return *ErrorCode();
+    }
+
+    internal static bool Exists(string path) => IsPath(path) && Access(path, 0) == 0;
+
+    internal static string Describe(int code)
+    {
+        var text = new byte[256];
+        fixed (byte* start = text)
+        {
+            DescribeError(code, start, 256UL);
+        }
+        var length = 0;
+        while (text[length] != 0)
+        {
+            length++;
+        }
+        return Encoding.FromUtf8(Bytes.Resize(text, length, length)) switch
+        {
+            Some(var description) => description,
+            None => "Error " + code,
+        };
+    }
+}
+
+internal unsafe sealed class Bytes
+{
+    Bytes() { }
+
+    [Import("ava_string_copy"), Direct]
+    internal static extern void Copy(byte[] source, int start, byte[] target, int at, int count);
+
+    // A new array of the size that begins with the first bytes of the other one.
+    internal static byte[] Resize(byte[] bytes, int count, int size)
+    {
+        var result = new byte[size];
+        Copy(bytes, 0, result, 0, count);
+        return result;
+    }
+}

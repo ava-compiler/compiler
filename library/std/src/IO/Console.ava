@@ -1,0 +1,115 @@
+namespace Ava.IO;
+
+using Ava.Text;
+using Ava.Threading;
+
+// The program's standard input, output, and error output. Every call writes at once, so that nothing is lost if
+// the program panics.
+public unsafe sealed class Console
+{
+    static readonly Lock<ConsoleInput> input = new Lock<ConsoleInput>(() => new ConsoleInput());
+
+    Console() { }
+
+    public static void Write(string text)
+    {
+        var code = Descriptor.Write(1, text.ToBytes()[..]);
+        if (code != 0)
+        {
+            Fail("Ava panic: cannot write to the console: " + Descriptor.Describe(code));
+        }
+    }
+
+    public static void WriteLine(string text) => Write(text + "\n");
+
+    // Writes a line to the error output.
+    public static void WriteError(string text)
+    {
+        Descriptor.Write(2, (text + "\n").ToBytes()[..]);
+    }
+
+    // The next line without its end, or None after the last one.
+    public static Result<Option<string>, FileError> ReadLine() => input.With(lines => lines.Read());
+
+    [Import("ava_panic_with"), Direct]
+    static extern void Fail(string message);
+}
+
+internal unsafe sealed class ConsoleInput
+{
+    // What has been read, of which the bytes from start to end are still to be used.
+    byte[] bytes = new byte[4096];
+    int start;
+    int end;
+
+    internal Result<Option<string>, FileError> Read()
+    {
+        var at = start;
+        while (true)
+        {
+            while (at < end)
+            {
+                if (bytes[at] == '\n')
+                {
+                    var line = Take(at);
+                    start = at + 1;
+                    return line;
+                }
+                at++;
+            }
+            if (end == bytes.Length)
+            {
+                at -= start;
+                MakeRoom();
+            }
+            var count = Descriptor.Read(0, bytes[end..]);
+            if (count < 0)
+            {
+                return Err(FileError.FromCode(-count, "standard input"));
+            }
+            if (count == 0)
+            {
+                if (start == end)
+                {
+                    return Ok(None);
+                }
+                var last = Take(end);
+                start = end;
+                return last;
+            }
+            end += count;
+        }
+    }
+
+    void MakeRoom()
+    {
+        var length = end - start;
+        var size = bytes.Length;
+        if (length > size / 2)
+        {
+            size *= 2;
+        }
+        var larger = new byte[size];
+        Bytes.Copy(bytes, start, larger, 0, length);
+        bytes = larger;
+        start = 0;
+        end = length;
+    }
+
+    // The line from the start to the index, where it ends.
+    Result<Option<string>, FileError> Take(int index)
+    {
+        var length = index - start;
+        if (length > 0 && index < end && bytes[index - 1] == '\r')
+        {
+            length--;
+        }
+        var line = new byte[length];
+        Bytes.Copy(bytes, start, line, 0, length);
+        return Encoding.FromUtf8(line) switch
+        {
+            Some(var text) => Ok(Some(text)),
+            None => Err(FileError.NotText("standard input")),
+        };
+    }
+}

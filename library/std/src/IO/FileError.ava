@@ -1,0 +1,46 @@
+namespace Ava.IO;
+
+public enum FileErrorKind
+{
+    NotFound,
+    AlreadyExists,
+    AccessDenied,
+    IsDirectory,
+    NoSpace,
+    NotText,
+    Other,
+}
+
+// Why something could not be done with a file.
+public readonly class FileError : IError
+{
+    readonly string description;
+
+    public FileErrorKind Kind { get; }
+    public string Path { get; }
+
+    internal FileError(FileErrorKind kind, string path, string description)
+    {
+        Kind = kind;
+        Path = path;
+        this.description = description;
+    }
+
+    public string Message() => Path + ": " + description;
+
+    // For an error code of the operating system.
+    internal static FileError FromCode(int code, string path) => new FileError(code switch
+    {
+        2 => FileErrorKind.NotFound,
+        17 => FileErrorKind.AlreadyExists,
+        1 => FileErrorKind.AccessDenied,
+        13 => FileErrorKind.AccessDenied,
+        30 => FileErrorKind.AccessDenied,
+        21 => FileErrorKind.IsDirectory,
+        28 => FileErrorKind.NoSpace,
+        122 => FileErrorKind.NoSpace,
+        _ => FileErrorKind.Other,
+    }, path, Descriptor.Describe(code));
+
+    internal static FileError NotText(string path) => new FileError(FileErrorKind.NotText, path, "The text is not valid UTF-8");
+}

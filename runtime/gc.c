@@ -11,6 +11,7 @@
 #include "internal.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -938,7 +939,16 @@ static char *reserve(size_t size) {
     return memory;
 }
 
+/* If a program starts without a standard descriptor, the next file it opens would get that number, and what is meant
+ * for the console would end up in the file. */
+static void open_standard_descriptors(void) {
+    for (int descriptor = 0; descriptor <= 2; descriptor++)
+        if (fcntl(descriptor, F_GETFD) < 0)
+            (void)!open("/dev/null", O_RDWR); /* This takes the lowest free number. */
+}
+
 static void initialize(void) {
+    open_standard_descriptors();
     size_t physical = (size_t)sysconf(_SC_PHYS_PAGES) * (size_t)sysconf(_SC_PAGESIZE);
     size_t limit = size_setting("AVA_GC_HEAP_LIMIT", physical / MIB * MIB);
     size_t nursery_setting = size_setting("AVA_GC_NURSERY", 0);

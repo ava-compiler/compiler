@@ -1,0 +1,207 @@
+namespace Ava.IO;
+
+using Ava.Text;
+
+public enum FileMode
+{
+    // The file must exist.
+    Read,
+    // Creates the file, or empties the one that exists.
+    Write,
+    // Creates the file, or adds to the end of the one that exists.
+    Append,
+    // Creates the file, which must not exist.
+    CreateNew,
+}
+
+// An open file. The static functions open and close files themselves.
+//
+// Ordinary functions hold up only the task that calls them. The async ones let their caller go on as well.
+public unsafe sealed class File : IDisposable
+{
+    readonly string path;
+
+    // Negative once the file is closed.
+    int descriptor;
+
+    File(string path, int descriptor)
+    {
+        this.path = path;
+        this.descriptor = descriptor;
+    }
+
+    public static Result<File, FileError> Open(string path, FileMode mode)
+    {
+        var flags = mode switch
+        {
+            FileMode.Read => 0,
+            FileMode.Write => 0x241,
+            FileMode.Append => 0x441,
+            FileMode.CreateNew => 0xC1,
+        };
+        var descriptor = Descriptor.Open(path, flags);
+        if (descriptor < 0)
+        {
+            return Err(FileError.FromCode(-descriptor, path));
+        }
+        return Ok(new File(path, descriptor));
+    }
+
+    // Reads as much as there is and fits, and returns how many bytes that is. 0 means the end of the file.
+    public Result<int, FileError> Read(Slice<byte> target)
+    {
+        CheckOpen();
+        var count = Descriptor.Read(descriptor, target);
+        if (count < 0)
+        {
+            return Err(FileError.FromCode(-count, path));
+        }
+        return Ok(count);
+    }
+
+    // Writes everything.
+    public Result<(), FileError> Write(Slice<byte> source)
+    {
+        CheckOpen();
+        return Check(Descriptor.Write(descriptor, source), path);
+    }
+
+    public void Dispose() => Close();
+
+    int Close()
+    {
+        if (descriptor < 0)
+        {
+            return 0;
+        }
+        var open = descriptor;
+        descriptor = -1;
+        return Descriptor.Close(open);
+    }
+
+    void CheckOpen()
+    {
+        if (descriptor < 0)
+        {
+            Fail("Ava panic: the file is closed");
+        }
+    }
+
+    [Import("ava_panic_with"), Direct]
+    static extern void Fail(string message);
+
+    static Result<(), FileError> Check(int code, string path)
+    {
+        if (code != 0)
+        {
+            return Err(FileError.FromCode(code, path));
+        }
+        return Ok(());
+    }
+
+    public static Result<byte[], FileError> ReadBytes(string path)
+    {
+        using var file = Open(path, FileMode.Read)?;
+        // One more byte than there should be finds the end without a larger array. Some files, such as those in /proc, do not know their size.
+        var size = Descriptor.FindSize(file.descriptor);
+        if (size < 4096 || size > 1073741824)
+        {
+            size = 4095;
+        }
+        var bytes = new byte[(int)size + 1];
+        var length = 0;
+        while (true)
+        {
+            if (length == bytes.Length)
+            {
+                if (length == 2147483647)
+                {
+                    return Err(FileError.FromCode(27, path));
+                }
+                var larger = 2147483647;
+                if (length < 1073741824)
+                {
+                    larger = length * 2;
+                }
+                bytes = Bytes.Resize(bytes, length, larger);
+            }
+            var count = file.Read(bytes[length..])?;
+            if (count == 0)
+            {
+                return Ok(Bytes.Resize(bytes, length, length));
+            }
+            length += count;
+        }
+    }
+
+    public static Result<string, FileError> ReadText(string path) => Encoding.FromUtf8(ReadBytes(path)?) switch
+    {
+        Some(var text) => Ok(text),
+        None => Err(FileError.NotText(path)),
+    };
+
+    public static Result<(), FileError> WriteBytes(string path, byte[] bytes)
+    {
+        using var file = Open(path, FileMode.Write)?;
+        file.Write(bytes[..])?;
+        // Some file systems report only now that there was no space.
+        return Check(file.Close(), path);
+    }
+
+    public static Result<(), FileError> WriteText(string path, string text) => WriteBytes(path, text.ToBytes());
+
+    // Whether there is something with this name, which can also be a directory.
+    public static bool Exists(string path) => Descriptor.Exists(path);
+
+    public static Result<(), FileError> Delete(string path) => Check(Descriptor.Delete(path), path);
+
+    public static async Task<Result<File, FileError>> OpenAsync(string path, FileMode mode)
+    {
+        // If this is canceled in the meantime, nobody else could close the file.
+        using var opening = new Opening();
+        await Background<()>.Run(() => opening.Start(path, mode));
+        return opening.Take();
+    }
+
+    public async Task<Result<int, FileError>> ReadAsync(Slice<byte> target) => await Background<Result<int, FileError>>.Run(() => Read(target));
+
+    public async Task<Result<(), FileError>> WriteAsync(Slice<byte> source) => await Background<Result<(), FileError>>.Run(() => Write(source));
+
+    public static async Task<Result<byte[], FileError>> ReadBytesAsync(string path) => await Background<Result<byte[], FileError>>.Run(() => ReadBytes(path));
+
+    public static async Task<Result<string, FileError>> ReadTextAsync(string path) => await Background<Result<string, FileError>>.Run(() => ReadText(path));
+
+    public static async Task<Result<(), FileError>> WriteBytesAsync(string path, byte[] bytes) => await Background<Result<(), FileError>>.Run(() => WriteBytes(path, bytes));
+
+    public static async Task<Result<(), FileError>> WriteTextAsync(string path, string text) => await Background<Result<(), FileError>>.Run(() => WriteText(path, text));
+
+    public static async Task<bool> ExistsAsync(string path) => await Background<bool>.Run(() => Exists(path));
+
+    public static async Task<Result<(), FileError>> DeleteAsync(string path) => await Background<Result<(), FileError>>.Run(() => Delete(path));
+}
+
+// Closes the file unless someone has taken it.
+internal unsafe sealed class Opening : IDisposable
+{
+    Option<Result<File, FileError>> result;
+
+    internal void Start(string path, FileMode mode)
+    {
+        result = Some(File.Open(path, mode));
+    }
+
+    internal Result<File, FileError> Take()
+    {
+        var taken = result switch { Some(var value) => value, None => panic() };
+        result = None;
+        return taken;
+    }
+
+    public void Dispose()
+    {
+        if (result is Some(Ok(var file)))
+        {
+            file.Dispose();
+        }
+    }
+}

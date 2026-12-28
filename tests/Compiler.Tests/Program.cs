@@ -788,6 +788,7 @@ internal static partial class Program
         .. ThreadTests.All,
         .. CollectionTests.All,
         .. TextLibraryTests.All,
+        .. FileTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -856,7 +857,7 @@ internal static partial class Program
                 ? example.Replace("class Program\n{", "class Program\n{ static void Main() { }", StringComparison.Ordinal)
                 : $"{example} class Program {{ static void Main() {{ }} }}";
         var (exitCode, error) = BuildAndRun(source);
-        var expected = !hasMain ? 0 : example.Contains(" Result<(), NotFound> Main()", StringComparison.Ordinal) ? 1 : 42;
+        var expected = !hasMain || example.Contains(" Result<(), FileError> Main()", StringComparison.Ordinal) ? 0 : example.Contains(" Result<(), NotFound> Main()", StringComparison.Ordinal) ? 1 : 42;
         Assert.Equal(expected, exitCode, $"Expected '{expected}', got '{exitCode}'. {error}\n{example}");
         Assert.Equal(expected == 1, error.StartsWith("Error: ", StringComparison.Ordinal), error);
     }
@@ -1427,12 +1428,14 @@ internal static partial class Program
         {
             UseShellExecute = false,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
         };
         foreach (var argument in arguments ?? [])
             startInfo.ArgumentList.Add(argument);
         foreach (var (name, value) in environment ?? [])
             startInfo.Environment[name] = value;
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Could not start '{fileName}'.");
+        process.StandardInput.Close();
         var error = process.StandardError.ReadToEnd();
         process.WaitForExit();
         return (process.ExitCode, error);

@@ -91,10 +91,13 @@ internal static class LibraryTests
             "namespace N; public class T { public static int F() => 2; } class Program { static int Main() => M.U.G() + T.F(); }"))),
         ("library: tasks of another name", () =>
         {
-            var directory = Path.Combine(AppContext.BaseDirectory, "library", "tasks", "src");
-            var package = new Package("ava/tasks") { NeedsNamespaces = true };
-            var files = Directory.GetFiles(directory, "*.ava").Order(StringComparer.Ordinal).Select(path => new SourceText(
-                path, Regex.Replace(File.ReadAllText(path), @"\bTask(Group)?\b", "Job$1").Replace("[Language(\"Job\")]", "[Language(\"Task\")]", StringComparison.Ordinal)) { Package = package }).ToArray();
+            // Files use tasks too, so both packages need the other name.
+            var files = new[] { "tasks", "std" }.SelectMany(name =>
+            {
+                var package = new Package($"ava/{name}") { NeedsNamespaces = true };
+                return Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "library", name, "src"), "*.ava", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(path => new SourceText(
+                    path, Regex.Replace(File.ReadAllText(path), @"\bTask(Group)?\b", "Job$1").Replace("[Language(\"Job\")]", "[Language(\"Task\")]", StringComparison.Ordinal)) { Package = package });
+            }).ToArray();
             var library = Library.Installed.With(files, "");
 
             // Nothing in this program but the call says that there are tasks, so Main must still wait for them.

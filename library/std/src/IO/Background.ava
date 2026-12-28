@@ -1,0 +1,23 @@
+namespace Ava.IO;
+
+// Runs a function on another thread. What it uses need not be sendable, because its caller waits until it has
+// ended, even if that is canceled.
+internal unsafe sealed class Background<R> : ISendable
+{
+    readonly () -> R work;
+    Option<R> result;
+
+    Background(() -> R work) => this.work = work;
+
+    internal static async Task<R> Run(() -> R work)
+    {
+        var background = new Background<R>(work);
+        await TaskGroup.Open(async group => await group.Run(() => background.Work()));
+        return background.result switch { Some(var value) => value, None => panic() };
+    }
+
+    void Work()
+    {
+        result = Some(work());
+    }
+}

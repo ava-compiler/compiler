@@ -321,6 +321,7 @@ The library's own namespaces are these. A program cannot declare types in them.
 | `Ava.Memory` | `Memory`, `Arena` |
 | `Ava.Text` | `TextBuilder`, `Encoding` |
 | `Ava.Collections` | `List`, `Dictionary`, `HashSet`, `Queue`, `Stack` |
+| `Ava.IO` | `File`, `FileMode`, `FileError`, `FileErrorKind`, `Console` |
 | `Ava.Testing` | `Assert` |
 
 `string`, `Slice`, `Sendable`, `IEquatable`, and `ISendable` belong to no namespace yet, and programs cannot declare types with these names.
@@ -1814,11 +1815,11 @@ class Program
 }
 ```
 
-There is no library for files and sockets yet, but tasks can wait for the descriptors that C functions use, without holding up a thread. `Task.UntilReadable(descriptor)` ends when there is something to read, and `Task.UntilWritable(descriptor)` when there is room to write.
+There is no library for sockets yet, but tasks can wait for the descriptors that C functions use, without holding up a thread. `Task.UntilReadable(descriptor)` ends when there is something to read, and `Task.UntilWritable(descriptor)` when there is room to write.
 
 - Open the descriptor in nonblocking mode, and try again if a call finds nothing to do after all. Another task may have been faster.
 - Both also end if the other side has closed the connection or something is wrong with the descriptor. The next call that uses it then reports that.
-- Ordinary files are always ready, so waiting for them does nothing. Reading them can still take time, so mark such calls `[Blocking]`.
+- Ordinary files are always ready, so waiting for them does nothing. Reading them can still take time, so mark such calls `[Blocking]`. The [library](#files-and-the-console) does that.
 - Do not close a descriptor while a task waits for it. The task might never go on.
 
 ### Locks
@@ -1987,6 +1988,86 @@ class Program
 - `foreach` panics if the body adds, removes, or moves elements. It can assign new values to those that are there.
 - Tasks cannot share collections, because these can change. Put them in a [`Lock`](#locks), as in `new Lock<List<int>>(() => new List<int>())`.
 
+## Files and the console
+
+```csharp
+using Ava.IO;
+
+class Program
+{
+    static Result<int, FileError> CountLines(string path)
+    {
+        File.WriteText(path, "one\ntwo\n")?;
+        using (var file = File.Open(path, FileMode.Append)?)
+        {
+            file.Write("three".ToBytes()[..])?;
+        }
+        var count = File.ReadText(path)?.Split('\n').Length;
+        File.Delete(path)?;
+        return Ok(count);
+    }
+
+    static int Main()
+    {
+        return CountLines("/tmp/ava-example.txt") switch
+        {
+            Ok(var count) => count + 39,
+            Err({ Kind: FileErrorKind.NoSpace }) => 1,
+            Err(var error) => 2,
+        };
+    }
+}
+```
+
+These functions of `File` open and close the file themselves:
+
+| Function | Result |
+|---|---|
+| `File.ReadText(path)` | A `string`. A file that is not valid UTF-8 is an error |
+| `File.ReadBytes(path)` | A `byte[]` |
+| `File.WriteText(path, text)`, `File.WriteBytes(path, bytes)` | Nothing. They create the file or replace what is in it |
+| `File.Delete(path)` | Nothing. Directories cannot be deleted |
+| `File.Exists(path)` | A `bool`, which is also `true` for a directory |
+
+`File.Open(path, mode)` gives a `File` to read or write in pieces. It must be closed, for which there is [`using`](#cleanup-with-using). `file.Read(slice)` fills a slice of bytes as far as it can and returns how many there were, or 0 at the end. `file.Write(slice)` writes all of a slice.
+
+| Mode | What it does |
+|---|---|
+| `FileMode.Read` | Reads a file that exists |
+| `FileMode.Write` | Creates the file, or empties the one that exists |
+| `FileMode.Append` | Creates the file, or adds to its end |
+| `FileMode.CreateNew` | Creates the file, which must not exist |
+
+- **Errors:** all but `Exists` return a `Result` with a `FileError`. It has a `Path`, a `Message()` such as `a.txt: No such file or directory`, and a `Kind`: `NotFound`, `AlreadyExists`, `AccessDenied`, `IsDirectory`, `NoSpace`, `NotText`, or `Other`.
+- **Async:** each function has a second form, such as `await File.ReadTextAsync(path)` and `await file.ReadAsync(slice)`. The ordinary form holds up only the task that calls it, while others go on. With the async form, that task can go on too, or wait for several files at once. If the result is not [sendable](#sharing-values-with-tasks), as for `ReadBytesAsync` and `OpenAsync`, it must be awaited at once.
+- **Cancellation** does not interrupt an operation that has begun. The canceled task ends after it.
+
+`Console` is for the program's own input and output:
+
+```csharp
+using Ava.IO;
+
+class Program
+{
+    static Result<(), FileError> Main()
+    {
+        while (Console.ReadLine()? is Some(var line))
+        {
+            Console.WriteLine("You wrote: " + line);
+        }
+        return Ok(());
+    }
+}
+```
+
+| Function | What it does |
+|---|---|
+| `Console.Write(text)`, `Console.WriteLine(text)` | Writes text, or a line. For numbers, use `ToString()` |
+| `Console.WriteError(text)` | Writes a line to the error output |
+| `Console.ReadLine()` | Returns the next line without its end, or `None` after the last. Input that is not valid UTF-8 is an error |
+
+Each call writes at once. For many small pieces, it is faster to join them with a `TextBuilder` first.
+
 ## Panics
 
 A panic is for bugs. It prints a message to stderr and aborts the program without any cleanup. It cannot be caught. These panic:
@@ -2001,6 +2082,7 @@ A panic is for bugs. It prints a message to stderr and aborts the program withou
 - in unsafe code, a negative allocation size or a disposed arena;
 - a negative delay, or using a task group that has ended;
 - a channel without room for a value;
+- using a [file](#files-and-the-console) that is closed, or console output that cannot be written;
 - a missing element or key of a [collection](#collections), or a change to one during `foreach`;
 - a failed check of [`Ava.Testing`](#tests);
 - using a lock again while having it, or `WithAsync` with a spin lock;
@@ -2016,7 +2098,7 @@ The library is written in Ava. Its packages are folders in `library`, next to th
 |---|---|
 | `ava/core` | `Option`, `Result`, `IError`, `IDisposable`, `Ava.Memory`, `Ava.Text`, and functions for strings |
 | `ava/tasks` | `Task`, `TaskGroup`, and `Ava.Threading` |
-| `ava/std` | [`Ava.Collections`](#collections) and `Ava.Testing` |
+| `ava/std` | [`Ava.Collections`](#collections), [`Ava.IO`](#files-and-the-console), and `Ava.Testing` |
 
 They are always available, so projects need not list them. Programs can [replace](#replacing-packages) them. Like all packages, they let others use their `public` types and members, but not their `internal` ones.
 
@@ -2038,7 +2120,7 @@ C functions whose names start with `ava_` belong to Ava's runtime. Unlike others
 
 ## Not available yet
 
-- Input and output without calling C, and more of a standard library
+- Sockets and directories without calling C, and more of a standard library
 - Formatting numbers, as with a fixed number of digits
 - Functions such as square roots, and names for values such as infinity
 - Constants
