@@ -12,9 +12,22 @@ internal static class RegisterTests
         ("registers: a loop over an array copies and widens nothing", () =>
         {
             var code = CodeOf("static long F(int[] a) { var sum = 0L; for (var i = 0; i < a.Length; i++) { sum += a[i]; } return sum; } static int Main() => (int)(F(new int[] { 40, 2 }) + F(new int[0]));");
-            var loop = code[code.IndexOf("ava_safepoint_requested", StringComparison.Ordinal)..code.IndexOf("jmp", StringComparison.Ordinal)];
+            var loop = LoopOf(code);
             Assert.Equal(1, Regex.Count(loop, @"\bmovsxd r\w+, DWORD PTR \[r\w+ \+ r\w+\*4 \+ 16\]"));
             Assert.Equal(1, Regex.Count(loop, @"\bmov"));
+            Assert.Equal(0, Regex.Count(loop, @"\bjmp\b"));
+        }),
+        ("registers: a comparison that is not true and a constant index", () =>
+        {
+            const string Members = "static int F(int[] a, bool isOff) { var sum = 0; for (var i = 0; i < 9; i++) { if (!(a[i] < 5) && !isOff) { sum = sum + a[2]; } } return sum; } static int Main() => F(new int[9](i => i + 1), false) * 2 + F(new int[9], true) + 12;";
+            var loop = LoopOf(CodeOf(Members));
+            Assert.Equal(0, Regex.Count(loop, @"\b(set|xor)"));
+            Program.AssertProgram("", Members, 42);
+        }),
+        ("registers: blocks that lead to a panic come last", () =>
+        {
+            var code = CodeOf("static int F(int n) { var sum = 0; while (sum < 100) { if (n < 0) { panic(); } sum = sum + n; } return sum; } static int Main() => F(42) - 84;");
+            Assert.True(code.IndexOf("call ava_panic\n", StringComparison.Ordinal) > code.IndexOf("ret", StringComparison.Ordinal), code);
         }),
         Runs("values that take each other's place", "static int Main() { var a = 1; var b = 2; var c = 3; for (var i = 0; i < 100; i++) { (a, b, c) = (b, c, a); } return a * 10 + b * 7 + c; }", 20 + 21 + 1),
         Runs("the last value and the one before", "static int F(int n) { var a = 0; var b = 1; while (n > 0) { var next = a + b; a = b; b = next; n--; } return a * 2 - b; } static int Main() => F(9) + 42 - 13;", 34 * 2 - 55 + 42 - 13),
@@ -31,6 +44,13 @@ internal static class RegisterTests
 
     private static (string, Action) Runs(string name, string members, int expected, string types = "") =>
         ($"registers: {name}", () => Program.AssertProgram(types, members, expected));
+
+    /// <summary>From the jump into the first loop to the one that repeats it.</summary>
+    private static string LoopOf(string code)
+    {
+        var start = code.IndexOf("jmp", StringComparison.Ordinal) + 3;
+        return code[start..code.IndexOf(" jl ", start, StringComparison.Ordinal)];
+    }
 
     private static string CodeOf(string members)
     {

@@ -26,6 +26,7 @@ internal sealed class X86AssemblyEmitter
     private readonly Dictionary<(PanicKind Kind, int SourceOffset), string> panicLabels = new();
     private readonly List<SlowPath> slowPaths = new();
     private readonly Dictionary<long, string> floatLabels = new();
+    private readonly Dictionary<int, int> targets = new();
 
     /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
     private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int SourceOffset);
@@ -121,15 +122,21 @@ internal sealed class X86AssemblyEmitter
         debugInfo.SetLocation(function.SourceOffset);
         EmitPrologue();
 
-        for (var index = 0; index < function.Blocks.Count; index++)
+        SkipEmptyBlocks();
+        var blocks = function.Blocks.Where(block => block.Id == Target(block.Id)).ToArray();
+        for (var index = 0; index < blocks.Length; index++)
         {
-            var block = function.Blocks[index];
-            var next = index + 1 < function.Blocks.Count ? function.Blocks[index + 1].Id : -1;
+            var block = blocks[index];
+            var next = index + 1 < blocks.Length ? blocks[index + 1].Id : -1;
             output.AppendLine($"{BlockLabel(block.Id)}:");
-            foreach (var (instruction, sourceOffset) in block.Instructions)
+            for (var place = 0; place < block.Instructions.Count; place++)
             {
+                var (instruction, sourceOffset) = block.Instructions[place];
                 debugInfo.SetLocation(sourceOffset);
-                EmitInstruction(instruction, sourceOffset);
+                if (TryEmitMoveAndCalculate(block.Instructions, place))
+                    place++;
+                else
+                    EmitInstruction(instruction, sourceOffset);
             }
             debugInfo.SetLocation(block.TerminatorOffset);
             EmitTerminator(block.Terminator!, next);
@@ -165,6 +172,35 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine(".text");
     }
 
+    /// <summary>Finds blocks that only jump, often because the values that they would copy share registers.</summary>
+    private void SkipEmptyBlocks()
+    {
+        foreach (var block in function.Blocks.Skip(1))
+        {
+            if (block.Terminator is MachineJump jump && block.Instructions.TrueForAll(located => HasNoCode(located.Instruction)))
+                targets.Add(block.Id, jump.Target);
+        }
+    }
+
+    private bool HasNoCode(MachineInstruction instruction) => instruction switch
+    {
+        MachineMove move => Locate(move.Destination) == Locate(move.Source) && !ClearsUpperHalf(move),
+        MachineParallelMove parallel => parallel.Moves.All(move => Locate(move.Destination) == Locate(move.Source)),
+        _ => false,
+    };
+
+    /// <summary>The block whose code runs first if this one is entered. An endless loop without code stays as it is.</summary>
+    private int Target(int blockId)
+    {
+        var target = blockId;
+        for (var count = targets.Count; targets.TryGetValue(target, out var next); target = next)
+        {
+            if (count-- == 0)
+                return blockId;
+        }
+        return target;
+    }
+
     /// <summary>Distance from rbp down to the start of the return buffer.</summary>
     private int ReturnBufferDepth => ForeignCallDepth + ((function.ReturnBufferSize + 7) & ~7);
 
@@ -194,16 +230,17 @@ internal sealed class X86AssemblyEmitter
         switch (terminator)
         {
             case MachineJump jump:
-                if (jump.Target != next)
-                    Line($"jmp {BlockLabel(jump.Target)}");
+                EmitJump(jump.Target, next);
                 break;
-            case MachineBranch branch when branch.TrueTarget == next:
-                Line($"j{Suffix(Negate(branch.Condition))} {BlockLabel(branch.FalseTarget)}");
+            case MachineBranch branch when Target(branch.TrueTarget) == Target(branch.FalseTarget):
+                EmitJump(branch.TrueTarget, next);
+                break;
+            case MachineBranch branch when Target(branch.TrueTarget) == next:
+                Line($"j{Suffix(Negate(branch.Condition))} {BlockLabel(Target(branch.FalseTarget))}");
                 break;
             case MachineBranch branch:
-                Line($"j{Suffix(branch.Condition)} {BlockLabel(branch.TrueTarget)}");
-                if (branch.FalseTarget != next)
-                    Line($"jmp {BlockLabel(branch.FalseTarget)}");
+                Line($"j{Suffix(branch.Condition)} {BlockLabel(Target(branch.TrueTarget))}");
+                EmitJump(branch.FalseTarget, next);
                 break;
             case MachineReturn:
                 for (var index = 0; index < allocation.SavedRegisters.Count; index++)
@@ -219,15 +256,19 @@ internal sealed class X86AssemblyEmitter
         }
     }
 
+    private void EmitJump(int target, int next)
+    {
+        if (Target(target) != next)
+            Line($"jmp {BlockLabel(Target(target))}");
+    }
+
     private void EmitInstruction(MachineInstruction instruction, int sourceOffset)
     {
         switch (instruction)
         {
             case MachineMove move:
-                // Everything else that writes a register of 32 bits clears the upper half, which addresses rely on.
-                if (!move.Is64Bit && move.Source is VirtualRegister { Id: var source } && function.RegisterTypes[source] is var type && type.Is64Bit() &&
-                    !type.IsFloat() && Locate(move.Source) is FixedRegister register && Locate(move.Destination) == register)
-                    Line($"mov {Text(register, is64Bit: false)}, {Text(register, is64Bit: false)}");
+                if (ClearsUpperHalf(move))
+                    Line($"mov {Text(Locate(move.Source), is64Bit: false)}, {Text(Locate(move.Source), is64Bit: false)}");
                 EmitMove(Locate(move.Destination), Locate(move.Source), move.Is64Bit);
                 break;
             case MachineParallelMove parallel:
@@ -309,6 +350,9 @@ internal sealed class X86AssemblyEmitter
             case MachineCompare compare:
                 EmitCompare(compare);
                 break;
+            case MachineCompareBool compare:
+                Line($"cmp BYTE PTR {AddressText(compare.Address)}, 0");
+                break;
             case MachineSet set:
                 WithRegisterDestination(Locate(set.Destination), is64Bit: false, load: false, destination =>
                 {
@@ -370,6 +414,14 @@ internal sealed class X86AssemblyEmitter
                 throw new InvalidOperationException($"Unknown machine instruction {instruction.GetType().Name}.");
         }
     }
+
+    /// <summary>
+    /// Whether the move stays in a register but must still clear its upper half. Everything else that writes a register of
+    /// 32 bits does so, which addresses rely on.
+    /// </summary>
+    private bool ClearsUpperHalf(MachineMove move) =>
+        !move.Is64Bit && move.Source is VirtualRegister { Id: var source } && function.RegisterTypes[source] is var type && type.Is64Bit() &&
+        !type.IsFloat() && Locate(move.Source) is FixedRegister register && Locate(move.Destination) == register;
 
     private static MachineAddress ForeignCallAddress { get; } = new(new FrameBase(FrameArea.ForeignCall), null, 1, 0);
 
@@ -437,6 +489,13 @@ internal sealed class X86AssemblyEmitter
             EmitFloatMove(destination, source, is64Bit);
             return;
         }
+        if (destination is FixedRegister && source is Immediate { Value: >= 0 and <= uint.MaxValue } constant)
+        {
+            // These are shorter and clear the upper half. No move is between an instruction that sets flags and one that reads them.
+            var register = Text(destination, is64Bit: false);
+            Line(constant.Value == 0 ? $"xor {register}, {register}" : $"mov {register}, {Number(constant.Value)}");
+            return;
+        }
         var needsScratch = destination is not FixedRegister && source switch
         {
             FixedRegister => false,
@@ -498,8 +557,12 @@ internal sealed class X86AssemblyEmitter
         _ => "div",
     };
 
-    /// <summary>Formats a floating-point register or a spill slot.</summary>
-    private string FloatText(MachineOperand operand, ScalarType type) => IsFloat(operand) ? FloatName(operand) : Text(operand, type.Is64Bit());
+    /// <summary>Formats a floating-point register, memory, or a constant, which is in memory too.</summary>
+    private string FloatText(MachineOperand operand, ScalarType type) => operand switch
+    {
+        Immediate constant => $"{SizeKeyword(type.Size())} {FloatLabel(type.Is64Bit() ? constant.Value : (uint)constant.Value)}[rip]",
+        _ => IsFloat(operand) ? FloatName(operand) : Text(operand, type.Is64Bit()),
+    };
 
     private FixedRegister InFloatRegister(MachineOperand operand, ScalarType type)
     {
@@ -593,6 +656,7 @@ internal sealed class X86AssemblyEmitter
             FrameBase { Area: FrameArea.OutgoingArguments } => ("rsp", 0),
             FrameBase { Area: FrameArea.ReturnBuffer } => ("rbp", -ReturnBufferDepth),
             FrameBase { Area: FrameArea.ForeignCall } => ("rbp", -ForeignCallDepth),
+            SymbolBase { Symbol: var name } => ($"rip + {name}", 0),
             var register => (InRegister(register, Scratch, is64Bit: true), 0),
         };
         displacement += address.Displacement;
@@ -645,8 +709,22 @@ internal sealed class X86AssemblyEmitter
         var right = Locate(binary.Right);
         if (binary.Operator == MachineBinaryOperator.SignedMultiply)
         {
-            WithRegisterDestination(destination, is64Bit, load: true, register =>
-                Line($"imul {Text(register, is64Bit)}, {Text(right, is64Bit)}"));
+            if (right is Immediate)
+            {
+                WithRegisterDestination(destination, is64Bit, load: false, register =>
+                    Line($"imul {Text(register, is64Bit)}, {Text(destination, is64Bit)}, {Text(right, is64Bit)}"));
+                return;
+            }
+            if (destination is FixedRegister)
+            {
+                Line($"imul {Text(destination, is64Bit)}, {Text(right, is64Bit)}");
+                return;
+            }
+
+            // The address of the right operand may need the scratch register before it can hold a factor.
+            Line($"mov {Text(Scratch, is64Bit)}, {Text(right, is64Bit)}");
+            Line($"imul {Text(Scratch, is64Bit)}, {Text(destination, is64Bit)}");
+            Line($"mov {Text(destination, is64Bit)}, {Text(Scratch, is64Bit)}");
             return;
         }
 
@@ -671,6 +749,38 @@ internal sealed class X86AssemblyEmitter
         Line($"{name} {Text(destination, is64Bit)}, {Text(AvoidTwoMemoryOperands(destination, right, is64Bit), is64Bit)}");
     }
 
+    /// <summary>
+    /// Copies a value to another register and calculates with it in one instruction, if there is one. That for additions
+    /// does not set the flags.
+    /// </summary>
+    private bool TryEmitMoveAndCalculate(List<LocatedMachineInstruction> instructions, int place)
+    {
+        if (instructions[place].Instruction is not MachineMove move || place + 1 == instructions.Count ||
+            instructions[place + 1].Instruction is not MachineBinary binary || binary.Destination != move.Destination || binary.Is64Bit != move.Is64Bit ||
+            Locate(move.Destination) is not FixedRegister destination || Locate(move.Source) is not FixedRegister source || source == destination ||
+            IsFloat(destination) || IsFloat(source))
+            return false;
+        var target = Text(destination, binary.Is64Bit);
+        if (binary is { Operator: MachineBinaryOperator.SignedMultiply, Right: Immediate factor })
+        {
+            Line($"imul {target}, {Text(source, binary.Is64Bit)}, {Text(factor, binary.Is64Bit)}");
+            return true;
+        }
+        if (place + 2 < instructions.Count && instructions[place + 2].Instruction is MachinePanicIf)
+            return false;
+        var addend = (binary.Operator, Locate(binary.Right)) switch
+        {
+            (MachineBinaryOperator.Add, FixedRegister register) => $" + {Text(register, is64Bit: true)}",
+            (MachineBinaryOperator.Add, Immediate { Value: var value }) => value < 0 ? $" - {Number(-value)}" : $" + {Number(value)}",
+            (MachineBinaryOperator.Subtract, Immediate { Value: var value }) => value < 0 ? $" + {Number(-value)}" : $" - {Number(value)}",
+            _ => null,
+        };
+        if (addend is null)
+            return false;
+        Line($"lea {target}, [{Text(source, is64Bit: true)}{addend}]");
+        return true;
+    }
+
     /// <summary>The processor takes the count only in cl, whose register may hold something else.</summary>
     private void EmitShift(string name, MachineOperand destination, MachineOperand count, bool is64Bit)
     {
@@ -691,6 +801,11 @@ internal sealed class X86AssemblyEmitter
         var is64Bit = compare.Is64Bit;
         var left = Locate(compare.Left);
         var right = Locate(compare.Right);
+        if (left is MemoryOperand && right is SpillSlot)
+        {
+            Line($"mov {Text(Scratch, is64Bit)}, {Text(left, is64Bit)}");
+            left = Scratch;
+        }
         if (left is FixedRegister && right is Immediate { Value: 0 })
             Line($"test {Text(left, is64Bit)}, {Text(left, is64Bit)}");
         else
@@ -730,6 +845,7 @@ internal sealed class X86AssemblyEmitter
         {
             FixedRegister register => SizedRegisterName(register.Register, size),
             Immediate immediate => Number(immediate.Value),
+            MemoryOperand memory => $"{SizeKeyword(size)} {AddressText(memory.Address)}",
             SpillSlot slot => $"{SizeKeyword(size)} [rbp - {Number(SpillSlotDepth(slot))}]",
             _ => throw new InvalidOperationException($"Operand {operand} has no location."),
         };

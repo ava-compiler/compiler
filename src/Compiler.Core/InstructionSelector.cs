@@ -28,6 +28,14 @@ internal sealed class InstructionSelector
     private readonly Dictionary<int, int> narrowIndexes = new();
     private readonly List<ScalarType> registerTypes = new();
 
+    // Loads in the current block that their only user does itself, and the tests that its branch does.
+    private readonly Dictionary<int, MirLoad> foldedLoads = new();
+    private readonly HashSet<MirInstruction> branchTests = new(ReferenceEqualityComparer.Instance);
+
+    // Addresses of static data that are only needed to access it, which instructions can do without a register.
+    private readonly Dictionary<int, string> symbols = new();
+    private readonly Dictionary<int, int> accessCounts = new();
+
     // Quotients in the current block, because a remainder by the same constant often comes next.
     private readonly Dictionary<(int Value, long Divisor, ScalarType Type), VirtualRegister> quotients = new();
     private MachineBlock current;
@@ -50,6 +58,8 @@ internal sealed class InstructionSelector
             entryBlocks.Add(block.Id, CreateBlock().Id);
             ScanValues(block);
         }
+        foreach (var value in symbols.Keys.Where(value => useCounts.GetValueOrDefault(value) != accessCounts.GetValueOrDefault(value)).ToArray())
+            symbols.Remove(value);
         current = blocks[0];
     }
 
@@ -65,7 +75,7 @@ internal sealed class InstructionSelector
         }
         return new MachineFunction(
             function.Symbol,
-            OrderBlocks(),
+            BlockOrder.Find(blocks),
             registerTypes,
             outgoingArgumentSize,
             returnBufferSize,
@@ -232,17 +242,9 @@ internal sealed class InstructionSelector
 
     private void SelectBlock(MirBasicBlock block)
     {
-        // A comparison used only by this block's branch sets the flags directly.
-        // Constants after it generate no code.
-        var fused = block.Terminator is MirBranch conditional
-            && block.Instructions.LastOrDefault(located => located.Instruction is not MirConstant)?.Instruction is MirBinary comparison
-            && comparison.Destination == conditional.Condition
-            && MirValues.IsComparison(comparison.Operator)
-            && useCounts[comparison.Destination] == 1
-                ? comparison
-                : null;
-
+        var test = FindBranchTest(block);
         FindWidenings(block);
+        FindFoldedLoads(block, test);
         quotients.Clear();
         foreach (var located in block.Instructions)
         {
@@ -252,7 +254,7 @@ internal sealed class InstructionSelector
                 Terminate(new MachinePanic(panic.Kind));
                 return;
             }
-            if (!ReferenceEquals(located.Instruction, fused))
+            if (!branchTests.Contains(located.Instruction))
                 SelectInstruction(located.Instruction);
         }
 
@@ -264,7 +266,7 @@ internal sealed class InstructionSelector
                 Terminate(new MachineJump(entryBlocks[goTo.Target]));
                 break;
             case MirBranch branch:
-                SelectBranch(block.Id, branch, fused);
+                SelectBranch(block.Id, branch, test!);
                 break;
             case MirReturn returnStatement:
                 SelectReturn(returnStatement);
@@ -293,9 +295,44 @@ internal sealed class InstructionSelector
         Terminate(new MachineReturn());
     }
 
-    private void SelectBranch(int blockId, MirBranch branch, MirBinary? comparison)
+    /// <summary>What a branch depends on, without the comparison that nothing else uses and any negations before it.</summary>
+    /// <param name="Comparison">Null to go by a value.</param>
+    private sealed record BranchTest(int Value, MirBinary? Comparison, bool IsNegated);
+
+    /// <summary>
+    /// Finds what the block's branch can do itself, and adds it to <see cref="branchTests"/>. Nothing moves over a call,
+    /// which operands would have to survive.
+    /// </summary>
+    private BranchTest? FindBranchTest(MirBasicBlock block)
     {
-        if (constants.TryGetValue(branch.Condition, out var constant))
+        branchTests.Clear();
+        if (block.Terminator is not MirBranch { Condition: var value })
+            return null;
+        var isNegated = false;
+        for (var index = block.Instructions.Count - 1; index >= 0 && useCounts[value] == 1; index--)
+        {
+            switch (block.Instructions[index].Instruction)
+            {
+                case MirUnary { Operator: MirUnaryOperator.Not } negation when negation.Destination == value:
+                    branchTests.Add(negation);
+                    (value, isNegated) = (negation.Operand, !isNegated);
+                    break;
+                case MirBinary comparison when comparison.Destination == value && MirValues.IsComparison(comparison.Operator):
+                    branchTests.Add(comparison);
+                    return new BranchTest(value, comparison, isNegated);
+                case MirCall:
+                    return new BranchTest(value, null, isNegated);
+            }
+        }
+        return new BranchTest(value, null, isNegated);
+    }
+
+    private void SelectBranch(int blockId, MirBranch branch, BranchTest test)
+    {
+        // With floating-point numbers, the opposite of a comparison is not another one.
+        if (test.IsNegated)
+            branch = branch with { TrueTarget = branch.FalseTarget, FalseTarget = branch.TrueTarget };
+        if (constants.TryGetValue(test.Value, out var constant))
         {
             var target = constant.Value != 0 ? branch.TrueTarget : branch.FalseTarget;
             EmitEdgeMoves(blockId, target);
@@ -304,10 +341,12 @@ internal sealed class InstructionSelector
         }
 
         var condition = MachineCondition.NotEqual;
-        if (comparison is null)
-            Emit(new MachineCompare(Use(branch.Condition), Zero, Is64Bit: false));
+        if (test.Comparison is not null)
+            condition = SelectComparison(test.Comparison);
+        else if (foldedLoads.TryGetValue(test.Value, out var load))
+            Emit(new MachineCompareBool(SelectAddress(load.Address)));
         else
-            condition = SelectComparison(comparison);
+            Emit(new MachineCompare(Use(test.Value), Zero, Is64Bit: false));
 
         var origin = current;
         var trueTarget = CreateEdge(blockId, branch.TrueTarget);
@@ -385,17 +424,16 @@ internal sealed class InstructionSelector
                 SelectArithmetic(binary);
                 break;
             case MirBoundsCheck check:
-                Emit(new MachineCompare(
-                    UseRegister(check.Index, check.Type),
-                    UseRegisterOrImmediate32(check.Limit, check.Type),
-                    check.Type.Is64Bit()));
-                Emit(new MachinePanicIf(
-                    check.IsInclusive ? MachineCondition.Above : MachineCondition.AboveEqual,
-                    check.Kind));
+            {
+                var condition = check.IsInclusive ? MachineCondition.Above : MachineCondition.AboveEqual;
+                Emit(new MachinePanicIf(EmitCompare(check.Index, check.Limit, check.Type, condition), check.Kind));
                 break;
+            }
             case MirScale scale:
                 Emit(new MachineMove(registers[scale.Destination], Use(scale.Index), Is64Bit: true));
                 EmitMultiply(registers[scale.Destination], new Immediate(scale.Factor), is64Bit: true);
+                break;
+            case MirLoad folded when foldedLoads.ContainsKey(folded.Destination):
                 break;
             case MirLoad load when widenedLoads.TryGetValue(load.Destination, out var widening):
                 Emit(new MachineLoad(
@@ -426,6 +464,8 @@ internal sealed class InstructionSelector
                 Emit(new MachineAllocateArray(Use(allocation.TypeIndex)));
                 Emit(new MachineMove(registers[allocation.Destination], Rax, Is64Bit: true));
                 break;
+            case MirSymbolAddress address when symbols.ContainsKey(address.Destination):
+                break;
             case MirSymbolAddress address:
                 Emit(new MachineSymbolAddress(registers[address.Destination], address.Symbol));
                 break;
@@ -453,7 +493,13 @@ internal sealed class InstructionSelector
 
     private MachineAddress SelectAddress(MirAddress address)
     {
-        var start = UseRegister(address.Base, ScalarType.Long);
+        MachineOperand start = symbols.TryGetValue(address.Base, out var symbol) ? new SymbolBase(symbol) : UseRegister(address.Base, ScalarType.Long);
+        if (address.Index is int fixedIndex && constants.TryGetValue(fixedIndex, out var constant))
+        {
+            var displacement = (Int128)constant.Value * address.Scale + address.Displacement;
+            if (displacement >= int.MinValue && displacement <= int.MaxValue)
+                return new MachineAddress(start, null, 1, (int)displacement);
+        }
         var isNarrow = narrowIndexes.TryGetValue(address.Index ?? -1, out var narrow);
         var index = isNarrow ? registers[narrow] : address.Index is int value ? UseRegister(value, ScalarType.Long) : null;
         return new MachineAddress(start, index, address.Scale, address.Displacement, isNarrow);
@@ -489,6 +535,60 @@ internal sealed class InstructionSelector
         }
     }
 
+    /// <summary>
+    /// Finds loads whose only user can read memory itself. Nothing between the two may change what is there, and neither
+    /// may the collector move it.
+    /// </summary>
+    private void FindFoldedLoads(MirBasicBlock block, BranchTest? test)
+    {
+        foldedLoads.Clear();
+        var loads = new Dictionary<int, MirLoad>();
+        foreach (var (instruction, _) in block.Instructions)
+        {
+            switch (instruction)
+            {
+                case MirLoad { Memory: not MirMemory.Shared } load when useCounts.GetValueOrDefault(load.Destination) == 1:
+                    loads.Add(load.Destination, load);
+                    break;
+                case MirStore or MirCall or MirSafepoint or MirAllocateObject or MirAllocateArray or MirOverlay:
+                    loads.Clear();
+                    break;
+                case MirBoundsCheck check:
+                    _ = Fold(check.Limit, check.Type) || Fold(check.Index, check.Type);
+                    break;
+                case MirBinary binary when !branchTests.Contains(binary):
+                    FoldOperand(binary);
+                    break;
+            }
+        }
+        if (test is { Comparison: { } comparison })
+            FoldOperand(comparison);
+        else if (test is not null && loads.TryGetValue(test.Value, out var condition) && condition.Type == ScalarType.Bool)
+            foldedLoads.Add(test.Value, condition);
+
+        void FoldOperand(MirBinary binary)
+        {
+            // Many checked products of unsigned numbers and all divisions need their operands in registers.
+            var type = binary.OperandType;
+            if (!type.IsFloat() && binary.Operator is MirBinaryOperator.Divide or MirBinaryOperator.Remainder or MirBinaryOperator.ShiftLeft or MirBinaryOperator.ShiftRight ||
+                binary.Operator == MirBinaryOperator.Multiply && type.IsUnsigned() && !binary.IsUnchecked)
+                return;
+            if (!Fold(binary.Right, type) && CanSwap(binary) && !constants.ContainsKey(binary.Right))
+                Fold(binary.Left, type);
+        }
+
+        bool Fold(int value, ScalarType type) => type.Size() >= 4 && loads.TryGetValue(value, out var load) && load.Type.Size() == type.Size() &&
+            load.Type.IsFloat() == type.IsFloat() && foldedLoads.TryAdd(value, load);
+    }
+
+    /// <summary>Whether the operands can change places, for a comparison together with its operator.</summary>
+    private static bool CanSwap(MirBinary binary) => MirValues.IsComparison(binary.Operator) || binary.Operator
+        is MirBinaryOperator.Add
+        or MirBinaryOperator.Multiply
+        or MirBinaryOperator.And
+        or MirBinaryOperator.Or
+        or MirBinaryOperator.Xor;
+
     private void SelectFloatArithmetic(MirBinary binary)
     {
         var type = binary.OperandType;
@@ -500,9 +600,10 @@ internal sealed class InstructionSelector
             MirBinaryOperator.Divide => MachineFloatOperator.Divide,
             _ => throw new InvalidOperationException($"{binary.Operator} is not defined for floating-point numbers."),
         };
-        var right = UseRegister(binary.Right, type);
-        Emit(new MachineMove(registers[binary.Destination], Use(binary.Left), type.Is64Bit()));
-        Emit(new MachineFloatBinary(operation, registers[binary.Destination], right, type));
+        var (left, right) = foldedLoads.ContainsKey(binary.Left) ? (binary.Right, binary.Left) : (binary.Left, binary.Right);
+        var operand = UseOperand(right);
+        Emit(new MachineMove(registers[binary.Destination], Use(left), type.Is64Bit()));
+        Emit(new MachineFloatBinary(operation, registers[binary.Destination], operand, type));
     }
 
     private void SelectArithmetic(MirBinary binary)
@@ -514,9 +615,9 @@ internal sealed class InstructionSelector
         if (binary.Operator == MirBinaryOperator.Multiply && type.IsUnsigned() && !binary.IsUnchecked)
         {
             // imul only reports signed overflow, so unsigned products need the widening form.
-            var right = UseRegister(binary.Right, type);
+            var factor = UseRegister(binary.Right, type);
             Emit(new MachineMove(Rax, Use(binary.Left), is64Bit));
-            Emit(new MachineUnsignedMultiply(right, is64Bit));
+            Emit(new MachineUnsignedMultiply(factor, is64Bit));
             Emit(new MachinePanicIf(MachineCondition.Overflow, PanicKind.Overflow));
             Emit(new MachineMove(destination, Rax, is64Bit));
             return;
@@ -536,10 +637,11 @@ internal sealed class InstructionSelector
             _ => throw new InvalidOperationException($"Unknown MIR binary operator {binary.Operator}."),
         };
         var isShift = binary.Operator is MirBinaryOperator.ShiftLeft or MirBinaryOperator.ShiftRight;
-        var operand = UseRegisterOrImmediate32(binary.Right, isShift ? ScalarType.Int : type);
+        var (left, right) = foldedLoads.ContainsKey(binary.Left) ? (binary.Right, binary.Left) : (binary.Left, binary.Right);
+        var operand = AsRegisterOrImmediate32(UseOperand(right), isShift ? ScalarType.Int : type);
         if (isShift && operand is Immediate count) // The processor also ignores the upper bits of a count.
             operand = new Immediate(count.Value & (is64Bit ? 63 : 31));
-        Emit(new MachineMove(destination, Use(binary.Left), is64Bit));
+        Emit(new MachineMove(destination, Use(left), is64Bit));
         if (operation == MachineBinaryOperator.SignedMultiply && binary.IsUnchecked)
         {
             EmitMultiply(destination, operand, is64Bit);
@@ -617,13 +719,13 @@ internal sealed class InstructionSelector
     private VirtualRegister DivideInt(VirtualRegister value, int divisor)
     {
         var (factor, shift) = ConstantDivision.ForInt(divisor);
-        var product = CreateRegister(ScalarType.Long);
-        var multiplier = AsRegisterOrImmediate32(new Immediate(factor), ScalarType.Long);
-        Emit(new MachineExtend(product, value, SourceSize: 4, IsSigned: true));
-        Emit(new MachineBinary(MachineBinaryOperator.SignedMultiply, product, multiplier, Is64Bit: true));
-        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightArithmetic, product, new Immediate(shift), Is64Bit: true));
+
+        // Holds 64 bits until the last calculation, which only uses the lower half.
         var result = CreateRegister(ScalarType.Int);
-        Emit(new MachineMove(result, product, Is64Bit: false));
+        var multiplier = AsRegisterOrImmediate32(new Immediate(factor), ScalarType.Long);
+        Emit(new MachineExtend(result, value, SourceSize: 4, IsSigned: true));
+        Emit(new MachineBinary(MachineBinaryOperator.SignedMultiply, result, multiplier, Is64Bit: true));
+        Emit(new MachineBinary(MachineBinaryOperator.ShiftRightArithmetic, result, new Immediate(shift), Is64Bit: true));
         var sign = Copy(value, ScalarType.Int);
         Emit(new MachineBinary(MachineBinaryOperator.ShiftRightLogical, sign, new Immediate(31), Is64Bit: false));
         Emit(new MachineBinary(MachineBinaryOperator.Add, result, sign, Is64Bit: false));
@@ -860,12 +962,8 @@ internal sealed class InstructionSelector
         var type = comparison.OperandType;
         if (type.IsFloat())
             return SelectFloatComparison(comparison);
-        Emit(new MachineCompare(
-            UseRegister(comparison.Left, type),
-            UseRegisterOrImmediate32(comparison.Right, type),
-            type.Is64Bit()));
         var isUnsigned = type.IsUnsigned();
-        return comparison.Operator switch
+        return EmitCompare(comparison.Left, comparison.Right, type, comparison.Operator switch
         {
             MirBinaryOperator.Equal => MachineCondition.Equal,
             MirBinaryOperator.NotEqual => MachineCondition.NotEqual,
@@ -874,23 +972,50 @@ internal sealed class InstructionSelector
             MirBinaryOperator.Greater => isUnsigned ? MachineCondition.Above : MachineCondition.Greater,
             MirBinaryOperator.GreaterEqual => isUnsigned ? MachineCondition.AboveEqual : MachineCondition.GreaterEqual,
             _ => throw new InvalidOperationException($"{comparison.Operator} is not a comparison."),
-        };
+        });
+    }
+
+    /// <summary>Compares values, and swaps them if only the first is a constant, which must be the second operand.</summary>
+    /// <returns>The condition to test instead of the one between the values as they were.</returns>
+    private MachineCondition EmitCompare(int left, int right, ScalarType type, MachineCondition condition)
+    {
+        if (constants.ContainsKey(left) && !constants.ContainsKey(right))
+        {
+            (left, right) = (right, left);
+            condition = condition switch
+            {
+                MachineCondition.Less => MachineCondition.Greater,
+                MachineCondition.LessEqual => MachineCondition.GreaterEqual,
+                MachineCondition.Greater => MachineCondition.Less,
+                MachineCondition.GreaterEqual => MachineCondition.LessEqual,
+                MachineCondition.Below => MachineCondition.Above,
+                MachineCondition.BelowEqual => MachineCondition.AboveEqual,
+                MachineCondition.Above => MachineCondition.Below,
+                MachineCondition.AboveEqual => MachineCondition.BelowEqual,
+                _ => condition,
+            };
+        }
+        var first = UseOperand(left);
+        if (first is Immediate constant)
+            first = Materialize(constant, type);
+        Emit(new MachineCompare(first, AsRegisterOrImmediate32(UseOperand(right), type), type.Is64Bit()));
+        return condition;
     }
 
     private MachineCondition SelectFloatComparison(MirBinary comparison)
     {
         var type = comparison.OperandType;
-        var left = UseRegister(comparison.Left, type);
-        var right = UseRegister(comparison.Right, type);
-        if (comparison.Operator is MirBinaryOperator.Equal or MirBinaryOperator.NotEqual)
+        var isEquality = comparison.Operator is MirBinaryOperator.Equal or MirBinaryOperator.NotEqual;
+        var isSwapped = isEquality ? foldedLoads.ContainsKey(comparison.Left) : comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.LessEqual;
+        var left = UseRegister(isSwapped ? comparison.Right : comparison.Left, type);
+        var right = UseOperand(isSwapped ? comparison.Left : comparison.Right);
+        if (isEquality)
         {
             var result = CreateRegister(ScalarType.Int);
             Emit(new MachineFloatEqual(result, left, right, type, comparison.Operator == MirBinaryOperator.NotEqual));
             Emit(new MachineCompare(result, Zero, Is64Bit: false));
             return MachineCondition.NotEqual;
         }
-        if (comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.LessEqual)
-            (left, right) = (right, left);
         Emit(new MachineFloatCompare(left, right, type));
         return comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.Greater ? MachineCondition.Above : MachineCondition.AboveEqual;
     }
@@ -916,6 +1041,11 @@ internal sealed class InstructionSelector
                 continue;
             }
 
+            if (instruction is MirSymbolAddress symbol)
+                symbols.Add(symbol.Destination, symbol.Symbol);
+            if (((instruction as MirLoad)?.Address ?? (instruction as MirStore)?.Address) is { Index: null } address)
+                accessCounts[address.Base] = accessCounts.GetValueOrDefault(address.Base) + 1;
+
             // Values that a paused function loads again have several definitions.
             foreach (var (value, type) in MirValues.Definitions(instruction).Where(definition => !registers.ContainsKey(definition.Value)))
                 registers.Add(value, CreateRegister(type));
@@ -931,13 +1061,15 @@ internal sealed class InstructionSelector
     private MachineOperand Use(int value) =>
         constants.TryGetValue(value, out var constant) ? constant : registers[value];
 
+    /// <summary>The same, or the memory that the value is loaded from, if this is what uses it.</summary>
+    private MachineOperand UseOperand(int value) =>
+        foldedLoads.TryGetValue(value, out var load) ? new MemoryOperand(SelectAddress(load.Address)) : Use(value);
+
     private MachineOperand UseRegister(int value, ScalarType type) => Use(value) switch
     {
         Immediate constant => Materialize(constant, type),
         var operand => operand,
     };
-
-    private MachineOperand UseRegisterOrImmediate32(int value, ScalarType type) => AsRegisterOrImmediate32(Use(value), type);
 
     /// <summary>Only moves can encode a 64-bit immediate.</summary>
     private MachineOperand AsRegisterOrImmediate32(MachineOperand operand, ScalarType type)
@@ -997,35 +1129,5 @@ internal sealed class InstructionSelector
         var next = CreateBlock();
         Terminate(new MachineBranch(condition, target.Id, next.Id));
         current = next;
-    }
-
-    /// <summary>
-    /// Reverse postorder of the reachable blocks. Visiting the false successor first places loop
-    /// bodies before loop exits, which keeps live intervals short.
-    /// </summary>
-    private MachineBlock[] OrderBlocks()
-    {
-        var postorder = new List<MachineBlock>();
-        var visited = new bool[blocks.Count];
-        var pending = new Stack<(MachineBlock Block, int NextSuccessor)>();
-        visited[0] = true;
-        pending.Push((blocks[0], blocks[0].Terminator!.Successors.Count - 1));
-        while (pending.TryPop(out var item))
-        {
-            var (block, next) = item;
-            if (next < 0)
-            {
-                postorder.Add(block);
-                continue;
-            }
-            pending.Push((block, next - 1));
-            var successor = blocks[block.Terminator!.Successors[next]];
-            if (visited[successor.Id])
-                continue;
-            visited[successor.Id] = true;
-            pending.Push((successor, successor.Terminator!.Successors.Count - 1));
-        }
-        postorder.Reverse();
-        return postorder.ToArray();
     }
 }

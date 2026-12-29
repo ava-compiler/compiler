@@ -63,6 +63,12 @@ public enum FrameArea
 /// <summary>The start of a part of the stack frame. Valid only as the base of an address.</summary>
 public sealed record FrameBase(FrameArea Area) : MachineOperand;
 
+/// <summary>Static data. Valid only as the base of an address without an index.</summary>
+public sealed record SymbolBase(string Symbol) : MachineOperand;
+
+/// <summary>What an instruction finds at the address, if it can read memory itself. Other instructions need a load.</summary>
+public sealed record MemoryOperand(MachineAddress Address) : MachineOperand;
+
 /// <summary>Base + Index * Scale + Displacement, where Scale is 1, 2, 4, or 8.</summary>
 /// <param name="IsIndex32Bit">Whether the index is a register of 32 bits that holds no negative number, so that its upper half is zero.</param>
 public sealed record MachineAddress(MachineOperand Base, MachineOperand? Index, int Scale, int Displacement, bool IsIndex32Bit = false)
@@ -122,6 +128,10 @@ public abstract record MachineInstruction
 {
     public virtual IEnumerable<MachineOperand> Uses => [];
     public virtual IEnumerable<MachineOperand> Definitions => [];
+
+    /// <summary>The operands that must be known to read this one.</summary>
+    protected static IEnumerable<MachineOperand> Read(MachineOperand operand) =>
+        operand is MemoryOperand memory ? memory.Address.Operands : [operand];
 }
 
 public sealed record MachineMove(MachineOperand Destination, MachineOperand Source, bool Is64Bit) : MachineInstruction
@@ -170,14 +180,14 @@ public sealed record MachineParallelMove(IReadOnlyList<MachineMove> Moves) : Mac
     public override IEnumerable<MachineOperand> Definitions => Moves.Select(move => move.Destination);
 }
 
-/// <summary>Two-address form: the destination is also the left operand.</summary>
+/// <summary>Two-address form: the destination is also the left operand. The right one can be in memory, unless it is a shift count.</summary>
 public sealed record MachineBinary(
     MachineBinaryOperator Operator,
     MachineOperand Destination,
     MachineOperand Right,
     bool Is64Bit) : MachineInstruction
 {
-    public override IEnumerable<MachineOperand> Uses => [Destination, Right];
+    public override IEnumerable<MachineOperand> Uses => [Destination, .. Read(Right)];
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
@@ -199,16 +209,26 @@ public sealed record MachineDivide(MachineOperand Right, bool IsSigned, bool Is6
     public override IEnumerable<MachineOperand> Uses => [Right];
 }
 
+/// <summary>Either operand can be in memory.</summary>
 public sealed record MachineCompare(MachineOperand Left, MachineOperand Right, bool Is64Bit) : MachineInstruction
 {
-    public override IEnumerable<MachineOperand> Uses => [Left, Right];
+    public override IEnumerable<MachineOperand> Uses => [.. Read(Left), .. Read(Right)];
 }
 
-/// <summary>Two-address form on floating-point numbers: the destination is also the left operand.</summary>
+/// <summary>Compares a bool in memory with false.</summary>
+public sealed record MachineCompareBool(MachineAddress Address) : MachineInstruction
+{
+    public override IEnumerable<MachineOperand> Uses => Address.Operands;
+}
+
+/// <summary>
+/// Two-address form on floating-point numbers: the destination is also the left operand. In this and the two comparisons,
+/// the right one can be in memory or a constant.
+/// </summary>
 public sealed record MachineFloatBinary(MachineFloatOperator Operator, MachineOperand Destination, MachineOperand Right, ScalarType Type)
     : MachineInstruction
 {
-    public override IEnumerable<MachineOperand> Uses => [Destination, Right];
+    public override IEnumerable<MachineOperand> Uses => [Destination, .. Read(Right)];
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
@@ -221,14 +241,14 @@ public sealed record MachineFloatNegate(MachineOperand Destination, ScalarType T
 /// <summary>Sets the flags for Above and AboveEqual, neither of which holds if an operand is not a number.</summary>
 public sealed record MachineFloatCompare(MachineOperand Left, MachineOperand Right, ScalarType Type) : MachineInstruction
 {
-    public override IEnumerable<MachineOperand> Uses => [Left, Right];
+    public override IEnumerable<MachineOperand> Uses => [Left, .. Read(Right)];
 }
 
 /// <summary>Sets an integer to 1 if the operands are equal, or if they are not, and to 0 otherwise.</summary>
 public sealed record MachineFloatEqual(MachineOperand Destination, MachineOperand Left, MachineOperand Right, ScalarType Type, bool IsNegated)
     : MachineInstruction
 {
-    public override IEnumerable<MachineOperand> Uses => [Left, Right];
+    public override IEnumerable<MachineOperand> Uses => [Left, .. Read(Right)];
     public override IEnumerable<MachineOperand> Definitions => [Destination];
 }
 
