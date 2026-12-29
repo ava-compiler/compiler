@@ -4,7 +4,7 @@ namespace Ava.Compiler;
 internal sealed class ProgramOptimizer
 {
     /// <summary>The size up to which a function's code replaces every call of it.</summary>
-    private const int SmallSize = 20;
+    private const int SmallSize = 50;
 
     /// <summary>The size up to which the code of a function that is called at a single place goes there.</summary>
     private const int SingleUseSize = 200;

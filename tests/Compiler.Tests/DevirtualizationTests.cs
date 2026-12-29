@@ -120,7 +120,7 @@ internal static class DevirtualizationTests
         CallsThroughRow("abstract and virtual methods with a base call", "static int F(Animal a, int n) { if (n > 0) { return F(a, n - 1); } return a.Legs() + a.Eyes(); } static int Main() => F(new Dog(), 1) + F(new Spider(), 1) + 20;"),
         CallsThroughRow("closures", "static int F((int) -> int f, int n) { if (n > 0) { return F(f, n - 1); } return f(10); } static int Main() => F(x => x + 2, 1) + F(x => x * 3, 1);"),
         CallsThroughRow("shared code with different dictionaries",
-            "static int F<T>(INamed<T> n, T other) { var a = new T[2](n.Get()); return n.Count(other) + a.Length; } static int Main() { INamed<string> s = new Named<string>(\"a\"); return F(s, \"b\") + F(new Named<Dog>(new Dog()), new Dog()) + G(s) + G(new Other()); } static int G(INamed<string> n) => n.Get().Length * 15 + n.Count(\"\");",
+            "static int F<T>(INamed<T> n, T other, int times) { if (times > 0) { return F(n, other, times - 1); } var a = new T[2](n.Get()); return n.Count(other) + a.Length; } static int Main() { INamed<string> s = new Named<string>(\"a\"); return F(s, \"b\", 1) + F(new Named<Dog>(new Dog()), new Dog(), 1) + G(s) + G(new Other()); } static int G(INamed<string> n) => n.Get().Length * 15 + n.Count(\"\");",
             "class Other : INamed<string> { public string Get() => \"x\"; public int Count(string other) => -1; }"),
 
         Runs("type tests of a known object", """
