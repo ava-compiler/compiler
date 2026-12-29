@@ -56,6 +56,7 @@ internal static class Optimizer
         void Apply(Pass pass)
         {
             blocks = pass(blocks, context);
+            Phases.Ended?.Invoke(pass.Method.DeclaringType!.Name);
             MirVerifier.Check(blocks, context, pass.Method.DeclaringType!.Name);
         }
     }

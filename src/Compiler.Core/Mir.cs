@@ -379,6 +379,7 @@ internal static class MirBuilder
                 function.ReturnType,
                 reachable,
                 function.Position) { IsCallback = isCallback, Pauses = pauses.ToHashSet(), IsKept = function.Symbol is FunctionSymbol { Syntax: { IsBenchmark: true } or { IsTest: true } or { IsStatic: true, Name: "Main" } } };
+            Phases.Ended?.Invoke("instantiation");
             return new FunctionCode(Optimizer.Optimize(code), dictionarySlots, entities, methods, staticReads, lowering);
         }
 

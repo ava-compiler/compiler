@@ -83,8 +83,11 @@ internal sealed class X86AssemblyEmitter
         foreach (var mirFunction in program.Functions)
         {
             var function = InstructionSelector.Select(mirFunction);
+            Phases.Ended?.Invoke(nameof(InstructionSelector));
             var allocation = RegisterAllocator.Allocate(function, registers);
+            Phases.Ended?.Invoke(nameof(RegisterAllocator));
             new X86AssemblyEmitter(output, function, allocation, debugInfo, metadata).EmitFunction();
+            Phases.Ended?.Invoke("emission");
         }
 
         foreach (var thunk in program.Thunks)

@@ -140,13 +140,18 @@ internal sealed class Instantiator
         var lowerings = shapes.Values.Where(shape => shape.Lowering is not null).ToDictionary(shape => shape.Function.Symbol, shape => shape.Lowering!);
         var initializers = OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray();
         var entryPointSymbol = SymbolOf(new MethodReference(entryPoint, []));
-        var functions = ProgramOptimizer.Optimize(
+        var facts = tables.Describe(dispatch, objectTypes);
+        Phases.Ended?.Invoke("instantiation");
+        var optimized = ProgramOptimizer.Optimize(
             [.. shapes.Values.Select(shape => shape.Function)],
-            tables.Describe(dispatch, objectTypes),
+            facts,
             initializers.Select(initializer => initializer.Symbol).Append(entryPointSymbol),
             locations);
+        Phases.Ended?.Invoke("choice of functions");
+        var functions = optimized.Select(function => lowerings.TryGetValue(function.Symbol, out var lower) ? lower(function) : function).ToArray();
+        Phases.Ended?.Invoke(nameof(AsyncLowering));
         return new MirProgram(
-            functions.Select(function => lowerings.TryGetValue(function.Symbol, out var lower) ? lower(function) : function).ToArray(),
+            functions,
             thunks,
             initializers,
             objectTypes,

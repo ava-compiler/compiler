@@ -19,6 +19,7 @@
   </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="Compiler.Tests" />
+    <InternalsVisibleTo Include="Compiler.Benchmarks" />
   </ItemGroup>
 
 </Project>

@@ -34,14 +34,19 @@ internal static class Toolchain
             var assemblyPath = Path.Combine(directory, "program.s");
             var objectPath = Path.Combine(directory, "program.o");
             await File.WriteAllTextAsync(assemblyPath, assembly);
-            await RunTool("as", ["--64", "-o", objectPath, assemblyPath]);
-            await RunTool("cc", ["-pthread", objectPath, .. linkInputs, Program.RuntimePath, "-lm", "-o", outputPath]);
+            await Assemble(assemblyPath, objectPath);
+            await LinkObject(objectPath, linkInputs, outputPath);
         }
         finally
         {
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    internal static Task Assemble(string assemblyPath, string objectPath) => RunTool("as", ["--64", "-o", objectPath, assemblyPath]);
+
+    internal static Task LinkObject(string objectPath, IEnumerable<string> linkInputs, string outputPath) =>
+        RunTool("cc", ["-pthread", objectPath, .. linkInputs, Program.RuntimePath, "-lm", "-o", outputPath]);
 
     private static async Task RunTool(string fileName, string[] arguments)
     {

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Compiler.Benchmarks</AssemblyName>
+    <RootNamespace>Ava.Compiler.Benchmarks</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Compiler.Cli/Compiler.Cli.csproj" />
+  </ItemGroup>
+</Project>

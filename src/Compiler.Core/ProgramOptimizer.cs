@@ -70,9 +70,12 @@ internal sealed class ProgramOptimizer
     {
         for (var round = 0; round < Rounds; round++)
         {
+            Phases.Ended?.Invoke("choice of functions");
             var direct = Devirtualization.Run(function, facts);
+            Phases.Ended?.Invoke(nameof(Devirtualization));
             var size = SizeOf(direct);
             var changed = Inliner.Run(direct, call => Choose(call, ref size), locations);
+            Phases.Ended?.Invoke(nameof(Inliner));
             if (ReferenceEquals(changed, function))
                 break;
             function = Optimizer.Optimize(changed);

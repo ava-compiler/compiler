@@ -71,7 +71,11 @@ public static class AvaCompiler
     private static HirProgram Bind(SourceSet sources, CompilationMode mode)
     {
         var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));
-        return Binder.Bind([.. files, .. sources.Library.Parsed], mode);
+        SourceFile[] all = [.. files, .. sources.Library.Parsed];
+        Phases.Ended?.Invoke("parsing");
+        var program = Binder.Bind(all, mode);
+        Phases.Ended?.Invoke("binding");
+        return program;
     }
 
     private static string Emit(HirProgram program, SourceSet sources, IReadOnlyList<PhysicalRegister> registers) =>
