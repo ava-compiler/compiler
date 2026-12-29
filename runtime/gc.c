@@ -386,6 +386,20 @@ static void visit_roots(visitor visit) {
 
 /* ---- Minor collection ---- */
 
+/* Most objects are small, and calling memcpy would take longer than copying them. The two halves may overlap. */
+static inline void copy_object(char *destination, const struct ava_object *object, size_t size) {
+    const char *source = (const char *)object;
+    if (size > 64) {
+        memcpy(destination, source, size);
+    } else if (size >= 32) {
+        memcpy(destination, source, 32);
+        memcpy(destination + size - 32, source + size - 32, 32);
+    } else {
+        memcpy(destination, source, 16);
+        memcpy(destination + size - 16, source + size - 16, 16);
+    }
+}
+
 static void evacuate(struct ava_object **slot) {
     struct ava_object *object = *slot;
     if (!is_young(object))
@@ -402,7 +416,7 @@ static void evacuate(struct ava_object **slot) {
     size_t size = size_of(object);
     char *destination = old_top;
     old_top += size;
-    memcpy(destination, object, size);
+    copy_object(destination, object, size);
     record_start(destination, size);
     object->header |= FLAG_FORWARDED | forwarding_bits(destination);
     *slot = (struct ava_object *)destination;
