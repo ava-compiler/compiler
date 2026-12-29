@@ -6,7 +6,7 @@
     <!-- The compiler runs for less than a second. Collecting profiles for better code, and a thread to collect garbage meanwhile, cost more than they give. -->
     <TieredPGO>false</TieredPGO>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <!-- With 'dotnet publish -r linux-x64', most code is compiled in advance, and 'ava' takes half as long. That needs a download. -->
+    <!-- With 'dotnet publish -r linux-x64', most code is compiled in advance, and 'ava' takes about 40% less time. That needs a download. -->
     <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
