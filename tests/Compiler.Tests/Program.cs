@@ -827,6 +827,7 @@ internal static partial class Program
         .. ObjectSplittingTests.All,
         .. RangeChecksTests.All,
         .. RegisterTests.All,
+        .. NativeMirTests.All,
         .. ConstantDivisionTests.All,
     ];
 

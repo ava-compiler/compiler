@@ -220,6 +220,96 @@ internal sealed class RandomMir
         static bool IsArray(ulong target) => target is <= int.MaxValue or > uint.MaxValue;
     }
 
+    /// <summary>Creates a function for <see cref="NativeMirTests"/>, and describes runs of it that come to an end there too.</summary>
+    public static (IReadOnlyList<MirBasicBlock> Blocks, List<(ulong[] Inputs, string Output)> Runs) CreateNative(int seed)
+    {
+        var function = new RandomMir(seed, usesMemory: true, hasTests: seed % 3 == 0);
+        var blocks = function.Create();
+        if (seed % 4 < 2)
+            blocks = Optimizer.Optimize(blocks, Context);
+        var runs = new List<(ulong[], string)>();
+        for (var run = 0; run < 8; run++)
+        {
+            var inputs = function.CreateInputs();
+            if (DescribeNative(blocks, inputs) is { } output)
+                runs.Add((inputs, output));
+        }
+        return (blocks, runs);
+    }
+
+    /// <summary>
+    /// What the driver of the native test prints, or null if the run does not end soon, uses memory outside of the first
+    /// elements of an array, or leaves a result to the generated code.
+    /// </summary>
+    private static string? DescribeNative(IReadOnlyList<MirBasicBlock> blocks, ulong[] inputs)
+    {
+        const int CheckedSize = 16;
+        var values = new ulong[blocks.SelectMany(block => block.Phis.Select(phi => phi.Destination)
+            .Concat(block.Instructions.SelectMany(located => MirValues.Definitions(located.Instruction)).Select(definition => definition.Value))).Append(inputs.Length).Max() + 1];
+        inputs.CopyTo(values, 0);
+        var byId = blocks.ToDictionary(block => block.Id);
+        var arrays = Enumerable.Range(0, 12).Select(_ => new byte[CheckedSize]).ToArray();
+        var output = "";
+        var seen = 0;
+        var current = blocks[0];
+        for (var step = 0; step < MaximumSteps; step++)
+        {
+            foreach (var (instruction, _) in current.Instructions)
+            {
+                switch (instruction)
+                {
+                    case MirSafepoint:
+                        break;
+                    case MirLoad { Memory: not MirMemory.Fixed } load:
+                    {
+                        if (Find(load.Address, load.Type) is not var (array, offset))
+                            return null;
+                        var bits = 0UL;
+                        for (var index = load.Type.Size() - 1; index >= 0; index--)
+                            bits = bits << 8 | arrays[array][offset + index];
+                        values[load.Destination] = ConstantEvaluator.Normalize(bits, load.Type);
+                        break;
+                    }
+                    case MirStore store:
+                    {
+                        if (Find(store.Address, store.Type) is not var (array, offset))
+                            return null;
+                        for (var index = 0; index < store.Type.Size(); index++)
+                            arrays[array][offset + index] = (byte)(values[store.Value] >> index * 8);
+                        break;
+                    }
+                    case MirCall call:
+                        output += $"{(int)values[call.Arguments[0].Values[0]]},{(int)values[call.Arguments[1].Values[0]]} ";
+                        seen++;
+                        foreach (var array in arrays)
+                            array[0] += (byte)seen;
+                        break;
+                    case MirAllocateArray allocation when values[allocation.Length] >= (ulong)arrays.Length:
+                    case MirBinary { IsUnchecked: true } division when !HasPositiveDivisor(division, values):
+                        return null;
+                    default:
+                        if (Execute(instruction, values))
+                            break;
+                        return instruction is MirBoundsCheck || DeadCode.HasEffect(instruction, _ => null) ? $"{output}panic {Sum()}" : null;
+                }
+            }
+            var next = Next(current, values);
+            if (next < 0)
+                return $"{output}return {Sum()}";
+            Move(current, byId[next], values);
+            current = byId[next];
+        }
+        return null;
+
+        (int Array, int Offset)? Find(MirAddress address, ScalarType type)
+        {
+            var offset = unchecked((address.Index is int index ? values[index] * (ulong)address.Scale : 0) + (ulong)address.Displacement - ArrayType.ElementsOffset);
+            return offset <= (ulong)(CheckedSize - type.Size()) ? ((int)values[address.Base], (int)offset) : null;
+        }
+
+        uint Sum() => arrays.SelectMany(array => array).Aggregate(17U, (sum, value) => unchecked(sum * 31 + value));
+    }
+
     /// <returns>How many checks that were removed ran.</returns>
     public static int Compare(int firstSeed, int count)
     {
