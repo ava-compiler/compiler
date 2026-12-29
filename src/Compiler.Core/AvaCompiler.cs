@@ -73,7 +73,7 @@ public static class AvaCompiler
         var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));
         SourceFile[] all = [.. files, .. sources.Library.Parsed];
         Phases.Ended?.Invoke("parsing");
-        var program = Binder.Bind(all, mode);
+        var program = Binder.Bind(all, sources.Library.Checked, mode);
         Phases.Ended?.Invoke("binding");
         return program;
     }
@@ -86,12 +86,12 @@ public static class AvaCompiler
         IReadOnlyList<Token> tokens;
         try
         {
-            tokens = Lexer.Tokenize(file.Text);
+            tokens = Lexer.Tokenize(file.Text, start);
         }
         catch (CompilationException exception)
         {
             throw new CompilationException(exception.Message, start + exception.Offset);
         }
-        return Parser.Parse(tokens.Select(token => token with { Position = start + token.Position }).ToArray(), file.Package) with { Start = start };
+        return Parser.Parse(tokens, file.Package) with { Start = start };
     }
 }

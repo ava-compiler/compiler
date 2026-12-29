@@ -82,7 +82,7 @@ internal static class DebugInfoTests
     {
         var sources = new SourceSet([new SourceText(Path.Combine(folder, "main.ava"), Source)]);
         var compiled = Instantiator.Instantiate(Binder.Bind(
-            [AvaCompiler.Parse(sources.Files[0], 0), .. sources.Library.Parsed], CompilationMode.Program));
+            [AvaCompiler.Parse(sources.Files[0], 0), .. sources.Library.Parsed], new HashSet<Package>(), CompilationMode.Program));
 
         var locations = new InlinedLocations();
         var main = Position("return Outer");

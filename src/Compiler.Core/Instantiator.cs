@@ -82,8 +82,8 @@ internal sealed class Instantiator
     {
         // The program's own code that needs no type arguments is generated whether or not Main can reach it. C functions
         // are the exception, so that a program needs to be linked only with those that it uses.
-        foreach (var symbol in program.Functions.Keys.Where(symbol =>
-                     symbol.AllParameters.Count == 0 && symbol.Owner.Syntax.Package.IsProgram && symbol is not FunctionSymbol { IsForeign: true }))
+        foreach (var symbol in program.Functions.Symbols.Where(symbol =>
+                     symbol.AllParameters.Count == 0 && symbol.Owner.Syntax.Package.IsProgram && symbol is not FunctionSymbol { IsForeign: true }).ToArray())
         {
             var method = new MethodReference(symbol, []);
             if (symbol is StaticInitializerSymbol initializer)
@@ -201,8 +201,10 @@ internal sealed class Instantiator
         var shape = Share(method, references);
         if (!shapes.TryGetValue(shape, out var code))
         {
-            var function = new HirRewriter(program.Symbols, new Substitution(shape.Symbol.AllParameters, shape.Arguments))
-                .Rewrite(FindFunction(shape.Symbol));
+            Phases.Ended?.Invoke("instantiation");
+            var declared = FindFunction(shape.Symbol);
+            Phases.Ended?.Invoke("binding");
+            var function = new HirRewriter(program.Symbols, new Substitution(shape.Symbol.AllParameters, shape.Arguments)).Rewrite(declared);
             code = MirBuilder.Build(function, SymbolOf(method), NeedsDictionary(method), this);
             shapes.Add(shape, code);
         }
@@ -315,8 +317,8 @@ internal sealed class Instantiator
         UnboxingSymbol unboxing => CreateUnboxing(unboxing),
         LambdaSymbol lambda => lambda.Function!,
         CallbackSymbol callback => ForeignFunctions.CreateCallback(callback),
-        SchedulerHookSymbol when canStartTasks == false => program.Functions[symbol] with { Body = [] },
-        _ => program.Functions[symbol],
+        SchedulerHookSymbol when canStartTasks == false => program.Functions.Find(symbol) with { Body = [] },
+        _ => program.Functions.Find(symbol),
     };
 
     /// <summary>Loads the struct out of its box and calls its own method.</summary>

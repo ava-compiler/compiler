@@ -1,46 +1,27 @@
-using System.Runtime.ExceptionServices;
-
 namespace Ava.Compiler;
 
 internal static class Binder
 {
+    /// <param name="checkedPackages">Those that are known to have no errors.</param>
     /// <param name="mode">What the entry point is.</param>
-    public static HirProgram Bind(IReadOnlyList<SourceFile> files, CompilationMode mode)
+    public static HirProgram Bind(IReadOnlyList<SourceFile> files, IReadOnlySet<Package> checkedPackages, CompilationMode mode)
     {
         var symbols = new ProgramSymbols(files);
         var hooks = symbols.Types.Names.FindMarkedOrNull(LanguageTypes.Scheduler) is { } scheduler ? SchedulerHooks.Create(symbols, scheduler) : null;
-        var functions = new Dictionary<CallableSymbol, HirFunction>();
+        var functions = new BoundFunctions(symbols, hooks);
         var main = mode == CompilationMode.Program ? FindMain(symbols) : null;
         var tests = FindTests(symbols).ToArray();
         var benchmarks = FindBenchmarks(symbols).ToArray();
         if (mode == CompilationMode.Benchmarks)
             tests = benchmarks;
-        var chains = new Dictionary<ConstructorSymbol, ConstructorSymbol>();
-        var binders = new Dictionary<ConstructorSymbol, FunctionBinder>();
-        foreach (var type in symbols.Members.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface))
-        {
-            foreach (var constructor in type.Constructors)
-            {
-                var (binder, bound) = Bind(symbols, type, constructor, binder => binder.BindConstructor(constructor));
-                functions.Add(constructor, bound);
-                binders.Add(constructor, binder);
-                if (binder.ChainedConstructor is not null)
-                    chains.Add(constructor, binder.ChainedConstructor);
-            }
-            foreach (var function in type.Functions.Values.Where(function => function.IsForeign))
-                functions.Add(function, ForeignFunctions.CreateWrapper(function, hooks));
-            foreach (var function in type.Functions.Values.Where(function => !function.IsAbstract && !function.IsForeign))
-                functions.Add(function, Bind(symbols, type, function, binder => binder.BindFunction(function)).Function);
-            foreach (var initializer in type.StaticInitializers)
-                functions.Add(initializer, Bind(symbols, type, initializer, binder => binder.BindStaticInitializer(initializer)).Function);
-        }
+        foreach (var type in symbols.Members.Where(type => type.Definition.Syntax.Kind != DeclarationKind.Interface && !checkedPackages.Contains(type.Definition.Syntax.Package)))
+            functions.AddAll(type);
         if (hooks is not null)
         {
             foreach (var hook in new[] { hooks.Run, hooks.BeginBlocking, hooks.EndBlocking })
-                functions.Add(hook.Symbol, hook);
+                functions.Add(hook);
         }
-        CheckChains(chains);
-        CheckBaseCalls(binders);
+        functions.CheckConstructors();
         CallableSymbol? entryPoint;
         if (mode == CompilationMode.Library || (mode is CompilationMode.Tests or CompilationMode.Benchmarks && tests.Length == 0))
         {
@@ -55,40 +36,10 @@ internal static class Binder
             var wrapper = main is null
                 ? new HirFunction(new EntryPointSymbol(tests[0]), AvaType.Int, [], RunTests(symbols, tests, hooks, mode == CompilationMode.Benchmarks), tests[0].Position)
                 : new HirFunction(new EntryPointSymbol(main), AvaType.Int, [], Run(symbols, main, hooks, 0), main.Position);
-            functions.Add(wrapper.Symbol, wrapper);
+            functions.Add(wrapper);
             entryPoint = wrapper.Symbol;
         }
         return new HirProgram(symbols, functions, entryPoint) { Tests = tests.Select(test => $"{test.Owner.FullName}.{test.Name}").ToArray(), Scheduler = hooks?.Instance };
-    }
-
-    /// <summary>
-    /// How a variable is stored, and whether null checks on it hold, depends on what lambdas further down
-    /// do with it. A function with lambdas is therefore bound again until that shows nothing new. Errors
-    /// count only then, because they may come from what was not known yet.
-    /// </summary>
-    private static (FunctionBinder Binder, HirFunction Function) Bind(
-        ProgramSymbols symbols, TypeMembers type, CallableSymbol callable, Func<FunctionBinder, HirFunction> bind)
-    {
-        var known = new VariableUses();
-        while (true)
-        {
-            var binder = new FunctionBinder(symbols, type, callable, known);
-            HirFunction? function = null;
-            CompilationException? error = null;
-            try
-            {
-                function = bind(binder);
-            }
-            catch (CompilationException exception)
-            {
-                error = exception;
-            }
-            if (binder.Uses.Captured.Count != 0 && known.Add(binder.Uses))
-                continue;
-            if ((binder.Error ?? error) is { } first)
-                ExceptionDispatchInfo.Throw(first);
-            return (binder, function!);
-        }
     }
 
     private static FunctionSymbol FindMain(ProgramSymbols symbols)
@@ -263,48 +214,5 @@ internal static class Binder
 
         HirExpressionStatement Execute(string function, params HirExpression[] arguments) =>
             new(new HirRuntimeCall(function, arguments, AvaType.Unit), position);
-    }
-
-    /// <summary>
-    /// A base constructor that uses 'this' as a whole might reach methods of the derived class. Every
-    /// field that has no zero value must then be assigned before the base constructor runs (D74).
-    /// </summary>
-    private static void CheckBaseCalls(Dictionary<ConstructorSymbol, FunctionBinder> binders)
-    {
-        var exposesThis = new Dictionary<ConstructorSymbol, bool>();
-        foreach (var (constructor, binder) in binders)
-        {
-            if (binder is { BaseConstructor: { } target, UnassignedAtBaseCall: { } field } && ExposesThis(target))
-            {
-                throw new CompilationException(
-                    $"Field '{field.Declaration.Description}' needs an initializer, because the constructor of '{target.OwnerType}' uses 'this' before this constructor's body runs.",
-                    constructor.Position);
-            }
-        }
-
-        bool ExposesThis(ConstructorSymbol constructor)
-        {
-            if (!exposesThis.TryGetValue(constructor, out var result))
-            {
-                var binder = binders[constructor];
-                var called = binder.ChainedConstructor ?? binder.BaseConstructor;
-                result = binder.UsesWholeThis || (called is not null && ExposesThis(called));
-                exposesThis.Add(constructor, result);
-            }
-            return result;
-        }
-    }
-
-    private static void CheckChains(Dictionary<ConstructorSymbol, ConstructorSymbol> chains)
-    {
-        foreach (var start in chains.Keys)
-        {
-            var visited = new HashSet<ConstructorSymbol>();
-            for (var current = start; current is not null; current = chains.GetValueOrDefault(current))
-            {
-                if (!visited.Add(current))
-                    throw new CompilationException("Constructors call each other in a cycle.", start.Position);
-            }
-        }
     }
 }

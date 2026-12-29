@@ -131,6 +131,15 @@ internal static class LibraryTests
                     Assert.True(!types.Contains(text.Groups[1].Value), $"{Path.GetFileName(path)} knows the library's type {text.Value}.");
             }
         }),
+        ("library: the installed one has no errors", () =>
+        {
+            // Programs do not look for errors in what they do not use of it. Everything is looked at in packages from elsewhere.
+            const string Program = "class Program { static int Main() => 42; }";
+            AvaCompiler.Check(new SourceSet([new SourceText("main.ava", Program)], new Library(Library.Installed.Files)));
+            Assert.Equal(3, Library.Installed.Checked.Count);
+            Assert.Equal(3, Library.Installed.With([new SourceText("a.ava", "namespace A;") { Package = new Package("a") }], "").Checked.Count);
+            Assert.Equal(0, Library.Installed.With([], "ava/std").Checked.Count);
+        }),
         ("library: needs a namespace", () => Fails("public class T { }", "class Program { static int Main() => 1; }", "The files of a package need a 'namespace'")),
         ("library: message about a file in it", () =>
         {

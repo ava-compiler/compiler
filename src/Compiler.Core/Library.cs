@@ -14,9 +14,15 @@ public sealed class Library
     private static readonly Lazy<Library> installed = new(() => Load(Path.Combine(AppContext.BaseDirectory, "library")));
     private readonly Lazy<IReadOnlyList<SourceFile>> parsed;
 
-    public Library(IReadOnlyList<SourceText> files)
+    public Library(IReadOnlyList<SourceText> files) : this(files, new HashSet<Package>())
+    {
+    }
+
+    /// <param name="checkedPackages">Those that are known to have no errors, so that only what a program uses is looked at.</param>
+    internal Library(IReadOnlyList<SourceText> files, IReadOnlySet<Package> checkedPackages)
     {
         Files = files;
+        Checked = checkedPackages;
         parsed = new(() => files.Zip(SourceSet.FindStarts(files, Start), AvaCompiler.Parse).ToArray());
     }
 
@@ -24,6 +30,8 @@ public sealed class Library
     public static Library Installed => installed.Value;
 
     public IReadOnlyList<SourceText> Files { get; }
+
+    internal IReadOnlySet<Package> Checked { get; }
 
     /// <summary>The names of its packages.</summary>
     public IEnumerable<string> Packages => Files.Select(file => file.Package.Name).Distinct();
@@ -33,14 +41,17 @@ public sealed class Library
     public Library With(IReadOnlyList<SourceText> files, string removed)
     {
         var replaced = files.Select(file => file.Package.Name).Append(removed).ToHashSet();
-        return files.Count == 0 && !Files.Any(file => file.Package.Name == removed)
-            ? this
-            : new Library([.. Files.Where(file => !replaced.Contains(file.Package.Name)), .. files]);
+        if (files.Count == 0 && !Files.Any(file => file.Package.Name == removed))
+            return this;
+        SourceText[] remaining = [.. Files.Where(file => !replaced.Contains(file.Package.Name))];
+
+        // The others may not fit to what takes the place of one.
+        return new Library([.. remaining, .. files], remaining.Length == Files.Count ? Checked : new HashSet<Package>());
     }
 
     internal IReadOnlyList<SourceFile> Parsed => parsed.Value;
 
-    /// <summary>Reads every package in a folder. Each has a folder of its own, with its sources in 'src'.</summary>
+    /// <summary>Reads every package in a folder, which have no errors. Each has a folder of its own, with its sources in 'src'.</summary>
     public static Library Load(string directory)
     {
         var files = new List<SourceText>();
@@ -50,6 +61,6 @@ public sealed class Library
             foreach (var path in Directory.GetFiles(Path.Combine(folder, "src"), "*.ava", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
                 files.Add(new SourceText(path, File.ReadAllText(path)) { Package = package });
         }
-        return new Library(files);
+        return new Library(files, files.Select(file => file.Package).ToHashSet());
     }
 }

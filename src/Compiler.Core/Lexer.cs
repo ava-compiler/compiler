@@ -120,6 +120,9 @@ internal sealed record Token(TokenKind Kind, string Text, int Position, ulong In
 
 internal static class Lexer
 {
+    /// <summary>The operators as text, by their kinds, so that not every one in a program needs a text of its own.</summary>
+    private static readonly string?[] texts = new string?[(int)TokenKind.ShiftLeftAssign + 1];
+
     /// <summary>Reads a string literal and returns its text with escapes replaced.</summary>
     private static string ReadString(string source, ref int position)
     {
@@ -242,7 +245,8 @@ internal static class Lexer
         }
     }
 
-    public static IReadOnlyList<Token> Tokenize(string source)
+    /// <param name="offset">What to add to the positions of the tokens. Errors have positions without it.</param>
+    public static IReadOnlyList<Token> Tokenize(string source, int offset = 0)
     {
         var tokens = new List<Token>();
         var position = 0;
@@ -339,7 +343,7 @@ internal static class Lexer
                     "false" => TokenKind.False,
                     _ => TokenKind.Identifier,
                 };
-                tokens.Add(new Token(kind, text, start));
+                Add(kind, text, start);
                 continue;
             }
 
@@ -357,7 +361,7 @@ internal static class Lexer
                     throw new CompilationException($"'{source[start..position]}' is not a number.", start);
                 if (numberBase == 10 && TryReadFloat(source, start, ref position) is { } number)
                 {
-                    tokens.Add(number);
+                    Add(number.Kind, number.Text, number.Position, number.IntegerValue);
                     continue;
                 }
                 var suffixStart = position;
@@ -400,14 +404,14 @@ internal static class Lexer
                     };
                     throw new CompilationException($"Numeric literal is outside the {range} range.", start);
                 }
-                tokens.Add(new Token(kind, source[start..position], start, value));
+                Add(kind, source[start..position], start, value);
                 continue;
             }
 
             if (current == '"')
             {
                 var start = position;
-                tokens.Add(new Token(TokenKind.String, ReadString(source, ref position), start));
+                Add(TokenKind.String, ReadString(source, ref position), start);
                 continue;
             }
 
@@ -415,7 +419,7 @@ internal static class Lexer
             {
                 var start = position;
                 var value = (ulong)ReadCharacter(source, ref position).Value;
-                tokens.Add(new Token(TokenKind.Character, source[start..position], start, value));
+                Add(TokenKind.Character, source[start..position], start, value);
                 continue;
             }
 
@@ -460,7 +464,7 @@ internal static class Lexer
             };
             if (tokenKind == TokenKind.End)
                 throw new CompilationException($"Unexpected character '{current}'.", startPosition);
-            tokens.Add(new Token(tokenKind, source[startPosition..position], startPosition));
+            Add(tokenKind, texts[(int)tokenKind] ??= source[startPosition..position], startPosition);
             continue;
 
             TokenKind Single(TokenKind singleKind)
@@ -495,7 +499,9 @@ internal static class Lexer
             }
         }
 
-        tokens.Add(new Token(TokenKind.End, string.Empty, source.Length));
+        Add(TokenKind.End, string.Empty, source.Length);
         return tokens;
+
+        void Add(TokenKind kind, string text, int position, ulong value = 0) => tokens.Add(new Token(kind, text, offset + position, value));
     }
 }

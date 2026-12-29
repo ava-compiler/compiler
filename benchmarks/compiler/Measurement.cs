@@ -111,14 +111,14 @@ internal sealed record Measurement(
         Func<string> CreateCompiler(IReadOnlyList<string> paths, Func<SourceSet, string> compile)
         {
             var files = paths.Select(path => new SourceText(path, File.ReadAllText(path))).ToArray();
-            return () => compile(new SourceSet(files, new Library(library)));
+            return () => compile(new SourceSet(files, new Library(library, Library.Installed.Checked)));
         }
     }
 
     private static Dictionary<string, (long Ticks, long Bytes)> MeasurePhases((string Name, Func<string> Compile) program)
     {
         var phases = new Dictionary<string, (long Ticks, long Bytes)>();
-        var (start, startBytes) = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+        var (start, startBytes, startPause) = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread(), GC.GetTotalPauseDuration());
         Phases.Ended = End;
         program.Compile();
         End("emission");
@@ -127,9 +127,17 @@ internal sealed record Measurement(
 
         void End(string phase)
         {
-            var (ticks, bytes) = phases.GetValueOrDefault(phase);
-            phases[phase] = (ticks + Stopwatch.GetTimestamp() - start, bytes + GC.GetAllocatedBytesForCurrentThread() - startBytes);
-            (start, startBytes) = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+            // Otherwise the collections would count for the phases that they happen to be in, which changes with everything before.
+            var pause = (long)((GC.GetTotalPauseDuration() - startPause).TotalSeconds * Stopwatch.Frequency);
+            Add(phase, Stopwatch.GetTimestamp() - start - pause, GC.GetAllocatedBytesForCurrentThread() - startBytes);
+            Add("garbage collection", pause, 0);
+            (start, startBytes, startPause) = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread(), GC.GetTotalPauseDuration());
+        }
+
+        void Add(string phase, long ticks, long bytes)
+        {
+            var (allTicks, allBytes) = phases.GetValueOrDefault(phase);
+            phases[phase] = (allTicks + ticks, allBytes + bytes);
         }
     }
 

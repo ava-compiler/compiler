@@ -4,11 +4,11 @@ namespace Ava.Compiler;
 /// <param name="IsHoisted">Whether it lives in an object, because a lambda captured it and it changes.</param>
 internal sealed record VariableSymbol(int Id, string Name, AvaType Type, int Position = -1, bool IsHoisted = false);
 
-/// <param name="Functions">Every function with a body, checked but not yet instantiated.</param>
+/// <param name="Functions">What has a body, checked but not yet instantiated.</param>
 /// <param name="EntryPoint">Null for a library, and if there are no tests to run.</param>
 internal sealed record HirProgram(
     ProgramSymbols Symbols,
-    IReadOnlyDictionary<CallableSymbol, HirFunction> Functions,
+    BoundFunctions Functions,
     CallableSymbol? EntryPoint)
 {
     /// <summary>The names of the tests, whose numbers are their places here.</summary>
