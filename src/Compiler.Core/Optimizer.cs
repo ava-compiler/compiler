@@ -11,7 +11,11 @@ internal static class Optimizer
     /// its number, its single predecessor, and its jump to where the function goes on.
     /// </param>
     /// <param name="ParameterCount">The parameters are the values below this. They have no instruction that defines them.</param>
-    public sealed record Context(IReadOnlySet<int> Pauses, int ParameterCount);
+    public sealed record Context(IReadOnlySet<int> Pauses, int ParameterCount)
+    {
+        /// <summary>The parameters that are arrays, and not null.</summary>
+        public IReadOnlyList<int> Arrays { get; init; } = [];
+    }
 
     /// <summary>Takes the blocks that can be reached, the first of which is the entry, and returns such blocks.</summary>
     private delegate IReadOnlyList<MirBasicBlock> Pass(IReadOnlyList<MirBasicBlock> blocks, Context context);
@@ -34,7 +38,19 @@ internal static class Optimizer
 
     public static MirFunction Optimize(MirFunction function)
     {
-        return function with { Blocks = Optimize(function.Blocks, new Context(function.Pauses, function.ParameterCount)) };
+        var context = new Context(function.Pauses, function.ParameterCount) { Arrays = [.. FindArrays(function.ParameterTypes)] };
+        return function with { Blocks = Optimize(function.Blocks, context) };
+    }
+
+    private static IEnumerable<int> FindArrays(IReadOnlyList<AvaType> parameters)
+    {
+        var value = 0;
+        foreach (var type in parameters)
+        {
+            if (type is ArrayType)
+                yield return value;
+            value += type.Leaves.Count;
+        }
     }
 
     internal static IReadOnlyList<MirBasicBlock> Optimize(IReadOnlyList<MirBasicBlock> blocks, Context context)

@@ -22,7 +22,9 @@ internal static class LoopInvariants
         private readonly Dictionary<int, int> homes = [];
         private readonly Dictionary<int, MirConstant> constants = [];
         private readonly HashSet<int> statics = [];
-        private readonly HashSet<int> arrays = [];
+
+        // What is certainly an array, and not null.
+        private readonly HashSet<int> arrays;
 
         // How each object is used, and in which blocks before anything moved. Now that can be earlier.
         private readonly Dictionary<int, List<(int Block, TypeDefinition? Owner, bool IsLength)>> accesses = [];
@@ -39,6 +41,7 @@ internal static class LoopInvariants
             layout = [.. source.Select(block => block.Id)];
             order = [.. dominators.Order];
             nextValue = context.ParameterCount;
+            arrays = [.. context.Arrays];
         }
 
         public IReadOnlyList<MirBasicBlock> Run()
@@ -56,6 +59,7 @@ internal static class LoopInvariants
                     Learn(instruction, block.Id);
                 }
             }
+            FindArrayPhis();
             foreach (var (header, members) in loops)
                 MoveOut(header, members);
             return hasChanged ? [.. layout.Select(id => blocks[id])] : source;
@@ -80,15 +84,34 @@ internal static class LoopInvariants
                 case MirAllocateArray allocation:
                     arrays.Add(allocation.Destination);
                     break;
-                case MirLoad { Memory: not MirMemory.Shared } load:
+                case MirCall { ReturnType: ArrayType } call:
+                    arrays.Add(call.Destinations[0]);
+                    break;
+                case MirLoad load:
                     if (load.IsArray)
                         arrays.Add(load.Destination);
-                    AddAccess(load.Address.Base, (block, load.Owner, IsLength(load)));
+                    if (load.Memory != MirMemory.Shared)
+                        AddAccess(load.Address.Base, (block, load.Owner, IsLength(load)));
                     break;
                 case MirStore { IsStatic: false } store:
                     AddAccess(store.Address.Base, (block, store.Owner, false));
                     break;
             }
+        }
+
+        /// <summary>Finds the phis that only get arrays, which can come from each other.</summary>
+        private void FindArrayPhis()
+        {
+            var phis = source.SelectMany(block => block.Phis).Where(phi => phi.Type == ScalarType.Reference).ToDictionary(phi => phi.Destination);
+            int[] others;
+            do
+            {
+                others = [.. phis.Values.Where(phi => phi.Sources.Values.Any(value => !arrays.Contains(value) && !phis.ContainsKey(value))).Select(phi => phi.Destination)];
+                foreach (var value in others)
+                    phis.Remove(value);
+            }
+            while (others.Length != 0);
+            arrays.UnionWith(phis.Keys);
         }
 
         private void AddAccess(int start, (int, TypeDefinition?, bool) access)

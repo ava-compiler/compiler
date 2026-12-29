@@ -19,6 +19,16 @@ internal static class LoopInvariantsTests
         Moves("a length in the header", "4 | | store call", [Length(4)], [Store(2, 0, 0), CommonSubexpressionsTests.Call()]),
         Moves("a length in the body", "| | 4", [], [Length(4)]),
         Moves("a length in the body of an array that the header uses", "4 6 | 5 |", [Length(4), Load(5, 2, 4)], [Length(6)]),
+        Moves("a length in the body of an array parameter", "4 | |", [], [Length(4)], arrays: [2]),
+        Moves("a length in the body of another parameter", "| | 4", [], [Length(4)], arrays: [3]),
+        Moves("a type index in the body of an array parameter", "| | 4", [], [TypeIndex(4)], arrays: [2]),
+        ("loop invariants: lengths of arrays from other places", () => AssertBlocks("call 5 7 9 | | call |",
+            Block(0, [], new MirGoto(1), new MirCall([4], "F", [], new ArrayType(AvaType.Int)), Array(5) with { Memory = MirMemory.Shared }),
+            Block(1, [0, 2], new MirBranch(0, 2, 3)),
+            Block(2, [1], new MirGoto(1), CommonSubexpressionsTests.Call(), LengthOf(7, 4), LengthOf(9, 5)),
+            Block(3, [1], new MirReturn([])))),
+        ("loop invariants: lengths of arrays that take each other's place", () => AssertBlocks("4 5 | | 8 9 | | | |", ArraysThatSwap(isOtherArray: true))),
+        ("loop invariants: a length of what may not be an array", () => AssertBlocks("4 5 | | | | 8 9 | |", ArraysThatSwap(isOtherArray: false))),
         Moves("a type index in the header, which a call follows", "4 | call |", [TypeIndex(4), CommonSubexpressionsTests.Call()], []),
         Moves("a type index in the body", "| | 4", [], [TypeIndex(4)]),
         Moves("a field in the header", "4 | |", [Field(4)], []),
@@ -64,6 +74,12 @@ internal static class LoopInvariantsTests
         ("loop invariants: a loop that pauses", () => Assert.Equal("| 4 | |", Describe(LoopInvariants.Run, new Optimizer.Context(new HashSet<int> { 2 }, 4),
             [Block(0, [], new MirGoto(1)), Block(1, [0, 2], new MirBranch(0, 2, 3), Not(4, 0)), Block(2, [1], new MirGoto(1)), Block(3, [1], new MirReturn([]))]))),
 
+        Runs("lengths of parameters, results, and swapped arrays", "",
+            "static int[] Make(int n) => new int[n](i => i); static int F(int[] a, int[]? b, int n) { var c = Make(n); var d = new int[n]; for (var r = 0; r < 3; r++) { for (var i = 0; i < n; i++) { d[i] = c[i] + a[i]; if (b != null) { d[i] = d[i] + b.Length; } } (c, d) = (d, c); } return c[n - 1]; } " +
+            "static int Main() => F(new int[] { 1, 2, 3 }, null, 3) + F(new int[] { 1, 2 }, new int[7], 2) + 3;", 11 + 28 + 3),
+        Runs("no array and no pass", "",
+            "static int F(int[]? a, bool isKnown, int n) { var sum = 0; while (n > 0) { if (isKnown && a != null) { sum = sum + a.Length; } n--; } return sum; } static int Main() => F(null, true, 4) + F(null, false, 4) + F(new int[21], true, 2);", 42),
+
         // The next ones read from null, or from the wrong place, if a load moves out of its branch.
         Runs("a field after a null check", "class C { public int N = 14; }",
             "static int F(C? c, int n) { var sum = 0; for (var i = 0; i < n; i++) { if (c != null) { sum = sum + c.N; } } return sum; } static int Main() => F(null, 5) + F(new C(), 3);", 42),
@@ -81,14 +97,17 @@ internal static class LoopInvariantsTests
             "static int F(Node n) { var sum = 0; for (var i = 0; i < n.Items.Length; i++) { var other = new Node(); sum = sum + n.Items[i] + other.Items[i]; } return sum; } static int Main() => F(new Node());", 42),
     ];
 
-    private static MirLoad Length(int destination) => new(destination, new MirAddress(2, null, 1, ArrayType.LengthOffset), ScalarType.Int, MirMemory.Fixed);
+    private static MirLoad Length(int destination) => LengthOf(destination, 2);
+    private static MirLoad LengthOf(int destination, int array) => new(destination, new MirAddress(array, null, 1, ArrayType.LengthOffset), ScalarType.Int, MirMemory.Fixed);
+    private static MirLoad Array(int destination) => new(destination, new MirAddress(3, null, 1, 16), ScalarType.Reference, IsArray: true);
     private static MirLoad TypeIndex(int destination) => new(destination, new MirAddress(2, null, 1, 0), ScalarType.Long, MirMemory.Fixed);
     private static MirLoad Field(int destination) => new(destination, new MirAddress(2, null, 1, 8), ScalarType.Int);
     private static MirCall Call(int destination) => new([destination], "F", [], AvaType.Int);
 
     /// <summary>Gives what is then in the block before a loop, in its header, and in its body.</summary>
-    private static (string, Action) Moves(string name, string expected, MirInstruction[] header, MirInstruction[] body) => ($"loop invariants: {name}", () => AssertBlocks(
+    private static (string, Action) Moves(string name, string expected, MirInstruction[] header, MirInstruction[] body, int[]? arrays = null) => ($"loop invariants: {name}", () => AssertBlocks(
         expected + " |",
+        arrays ?? [],
         Block(0, [], new MirGoto(1)),
         Block(1, [0, 2], new MirBranch(0, 2, 3), header),
         Block(2, [1], new MirGoto(1), body),
@@ -97,6 +116,23 @@ internal static class LoopInvariantsTests
     private static (string, Action) Runs(string name, string types, string members, int expected, string usings = "") =>
         ($"loop invariants: {name}", () => Program.AssertProgram(usings + types, members, expected));
 
-    private static void AssertBlocks(string expected, params MirBasicBlock[] blocks) =>
-        Assert.Equal(expected, Describe(LoopInvariants.Run, new Optimizer.Context(new HashSet<int>(), 4), blocks));
+    /// <summary>The outer loop swaps two references, and the inner one reads their lengths if it gets to its body.</summary>
+    private static MirBasicBlock[] ArraysThatSwap(bool isOtherArray) =>
+    [
+        Block(0, [], new MirGoto(1), Array(4), Array(5) with { IsArray = isOtherArray }),
+        Block(1, [0, 5], new MirBranch(0, 2, 6)) with
+        {
+            Phis = [new MirPhi(6, ScalarType.Reference, new() { [0] = 4, [5] = 7 }), new MirPhi(7, ScalarType.Reference, new() { [0] = 5, [5] = 6 })],
+        },
+        Block(2, [1], new MirGoto(3)),
+        Block(3, [2, 4], new MirBranch(0, 4, 5)),
+        Block(4, [3], new MirGoto(3), LengthOf(8, 6), LengthOf(9, 7)),
+        Block(5, [3], new MirGoto(1)),
+        Block(6, [1], new MirReturn([])),
+    ];
+
+    private static void AssertBlocks(string expected, params MirBasicBlock[] blocks) => AssertBlocks(expected, [], blocks);
+
+    private static void AssertBlocks(string expected, int[] arrays, params MirBasicBlock[] blocks) =>
+        Assert.Equal(expected, Describe(LoopInvariants.Run, new Optimizer.Context(new HashSet<int>(), 4) { Arrays = arrays }, blocks));
 }
