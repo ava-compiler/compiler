@@ -12,7 +12,9 @@ internal static class LoopInvariantsTests
         Moves("arithmetic without a check", "4 | |", [], [Add(4, 0, 1) with { IsUnchecked = true }]),
         Moves("what a call gives", "| | call 5", [], [new MirCall([4], "F", [], AvaType.Int), Not(5, 4)]),
         Moves("a division", "| | 4", [], [new MirBinary(4, MirBinaryOperator.Remainder, 0, 1, ScalarType.UInt)]),
-        Moves("a bounds check", "| check | check", [Check(0, 1)], [Check(1, 0)]),
+        Moves("checks at the start, and others", "check 4 | MirSafepoint | check 5", [new MirSafepoint(), Check(0, 1), Add(4, 0, 1)], [Check(1, 0), Add(5, 1, 0)]),
+        Moves("a check after a store", "| store 4 |", [Store(2, 0, 0), Add(4, 0, 1)], []),
+        Moves("a check after a check that stays", "5 | 4 check 6 |", [Load(4, 2, 0), Not(5, 0), Check(4, 1), Add(6, 0, 1)], []),
         Moves("only constants", "| | call", [], [Constant(4, 1), CommonSubexpressionsTests.Call()]),
         Moves("a constant along with its use", "5 | | call", [], [Constant(4, 1), new MirBinary(5, MirBinaryOperator.Xor, 0, 4, ScalarType.Int), CommonSubexpressionsTests.Call()]),
 

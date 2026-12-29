@@ -114,8 +114,7 @@ internal static class JumpThreading
             if (copies.Count == 0)
                 return false;
             RemoveUnreachable();
-            foreach (var value in copies.Values.First().Keys)
-                Rename(value, block, copies);
+            nextValue = Renaming.Run(blocks, block, copies, nextValue);
             return true;
         }
 
@@ -162,71 +161,6 @@ internal static class JumpThreading
                 foreach (var successor in MirValues.Successors(blocks[id].Terminator).Where(reached.Contains).Distinct())
                     RemoveEdge(id, successor);
                 blocks.Remove(id);
-            }
-        }
-
-        /// <summary>
-        /// The block no longer comes before all uses of its values, so these now depend on the way that control took. Adds
-        /// a phi where such ways meet. Some may always get the same value, which <see cref="CopyPropagation"/> removes.
-        /// </summary>
-        private void Rename(int value, MirBasicBlock origin, Dictionary<int, Dictionary<int, int>> copies)
-        {
-            var type = origin.Phis.Where(phi => phi.Destination == value).Select(phi => (ScalarType?)phi.Type).SingleOrDefault() ??
-                origin.Instructions.SelectMany(located => MirValues.Definitions(located.Instruction)).Single(definition => definition.Value == value).Type;
-            var starts = new Dictionary<int, int>();
-            var unfinished = new Stack<(int Block, MirPhi Phi)>();
-            var phis = new List<(int Block, MirPhi Phi)>();
-            foreach (var (id, block) in blocks.ToArray())
-            {
-                if (id == origin.Id || copies.ContainsKey(id))
-                    continue;
-                foreach (var phi in block.Phis)
-                {
-                    foreach (var (predecessor, _) in phi.Sources.Where(source => source.Value == value).ToArray())
-                        phi.Sources[predecessor] = FindAtEnd(predecessor);
-                }
-                if (block.Instructions.Any(located => MirValues.Uses(located.Instruction).Contains(value)) || MirValues.Uses(block.Terminator).Contains(value))
-                {
-                    var name = FindAtStart(id);
-                    blocks[id] = MirValues.ReplaceUses(blocks[id] with { Phis = [] }, used => used == value ? name : used) with { Phis = block.Phis };
-                }
-            }
-            while (unfinished.TryPop(out var item))
-            {
-                foreach (var predecessor in blocks[item.Block].Predecessors)
-                    item.Phi.Sources.Add(predecessor, FindAtEnd(predecessor));
-            }
-            foreach (var (id, phi) in phis)
-                blocks[id] = blocks[id] with { Phis = [.. blocks[id].Phis, phi] };
-
-            int FindAtEnd(int id) => id == origin.Id ? value : copies.TryGetValue(id, out var names) ? names[value] : FindAtStart(id);
-
-            int FindAtStart(int id)
-            {
-                var way = new List<int>();
-                int name;
-                while (!starts.TryGetValue(id, out name))
-                {
-                    way.Add(id);
-                    if (blocks[id].Predecessors is [var only])
-                    {
-                        if (only == origin.Id || copies.ContainsKey(only))
-                        {
-                            name = FindAtEnd(only);
-                            break;
-                        }
-                        id = only;
-                        continue;
-                    }
-                    name = nextValue++;
-                    var phi = new MirPhi(name, type, []);
-                    phis.Add((id, phi));
-                    unfinished.Push((id, phi));
-                    break;
-                }
-                foreach (var passed in way)
-                    starts[passed] = name;
-                return name;
             }
         }
     }

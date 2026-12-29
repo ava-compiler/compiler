@@ -4,6 +4,7 @@ namespace Suite;
 unsafe sealed class Data : ISendable
 {
     readonly int[] numbers = new int[10000](i => i * 7 % 1000);
+    readonly int width = 100;
     readonly byte[] bytes = new byte[10000](i => (byte)(i % 251));
     readonly double[] matrix = new double[1600](i => i % 17);
     readonly Shape[] shapes = new Shape[1000](i => Create(i));
@@ -18,6 +19,10 @@ unsafe sealed class Data : ISendable
     }
 
     public int[] Numbers() => numbers;
+
+    // The width of the numbers as a table, which the compiler does not know.
+    public int Width() => width;
+
     public byte[] Bytes() => bytes;
     public double[] Matrix() => matrix;
     public Shape[] Shapes() => shapes;

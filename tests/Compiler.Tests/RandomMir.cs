@@ -84,6 +84,20 @@ internal sealed class RandomMir
         return changed;
     }
 
+    /// <summary>Requires that functions do the same after <see cref="LoopInversion"/>.</summary>
+    /// <returns>How many functions it changed.</returns>
+    public static int CompareInverted(int firstSeed, int count)
+    {
+        var changed = 0;
+        CompareRuns(firstSeed, count, blocks =>
+        {
+            var result = LoopInversion.Run(blocks, Context, isForced: true);
+            changed += ReferenceEquals(result, blocks) ? 0 : 1;
+            return result;
+        });
+        return changed;
+    }
+
     private static int CompareRuns(int firstSeed, int count, Func<IReadOnlyList<MirBasicBlock>, IReadOnlyList<MirBasicBlock>> optimize, bool hasTests = false, bool usesObjects = false)
     {
         var finished = 0;

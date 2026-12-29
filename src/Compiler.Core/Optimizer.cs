@@ -34,6 +34,7 @@ internal static class Optimizer
         RangeChecks.Run,
         LoopInvariants.Run,
         ShortLoops.Run,
+        LoopInversion.Run,
         DeadCode.Run,
     ];
 

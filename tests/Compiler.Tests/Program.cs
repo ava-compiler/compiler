@@ -821,6 +821,7 @@ internal static partial class Program
         .. DebugInfoTests.All,
         .. CommonSubexpressionsTests.All,
         .. LoopInvariantsTests.All,
+        .. LoopInversionTests.All,
         .. ShortLoopsTests.All,
         .. ObjectSplittingTests.All,
         .. RangeChecksTests.All,

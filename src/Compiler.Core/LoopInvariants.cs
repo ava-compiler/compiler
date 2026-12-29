@@ -141,10 +141,14 @@ internal static class LoopInvariants
             foreach (var member in order.Where(members.Contains))
             {
                 var stays = new List<LocatedMirInstruction>();
+
+                // What the loop starts with may also panic outside, because that is what every way into the loop does next.
+                var isStart = member == header;
                 foreach (var located in blocks[member].Instructions)
                 {
-                    if (!CanMove(located.Instruction, member))
+                    if (!CanMove(located.Instruction, member, isStart))
                     {
+                        isStart = isStart && (located.Instruction is MirSafepoint || !DeadCode.HasEffect(located.Instruction, constants.GetValueOrDefault));
                         stays.Add(located);
                         continue;
                     }
@@ -166,11 +170,12 @@ internal static class LoopInvariants
                 homes[value] = place;
             hasChanged = true;
 
-            bool CanMove(MirInstruction instruction, int block) => MirValues.Uses(instruction).All(IsFixed) && instruction switch
+            bool CanMove(MirInstruction instruction, int block, bool canPanic) => MirValues.Uses(instruction).All(IsFixed) && instruction switch
             {
                 MirLoad load => IsSame(load) && Exists(load, block),
                 MirConstant or MirSymbolAddress or MirUnary or MirBinary or MirConversion or MirScale or MirOverlay =>
-                    !DeadCode.HasEffect(instruction, constants.GetValueOrDefault),
+                    canPanic || !DeadCode.HasEffect(instruction, constants.GetValueOrDefault),
+                MirBoundsCheck => canPanic,
                 _ => false,
             };
 
