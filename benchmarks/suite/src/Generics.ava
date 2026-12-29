@@ -1,0 +1,381 @@
+namespace Suite;
+
+using Ava.Collections;
+using Ava.Testing;
+
+// The same work with code that is generated for a struct, with code that several classes share, and with functions that
+// are written for one type. They all call themselves, because the compiler never puts such functions in place of calls.
+
+interface IWeighted
+{
+    int Weight();
+}
+
+struct Coin : IWeighted
+{
+    int weight;
+
+    public Coin(int weight)
+    {
+        this.weight = weight;
+    }
+
+    public int Weight() => weight;
+}
+
+sealed class Stone(int weight) : IWeighted
+{
+    readonly int weight = weight;
+    public int Weight() => weight;
+}
+
+sealed class Brick(int width, int height) : IWeighted
+{
+    readonly int width = width;
+    readonly int height = height;
+    public int Weight() => width * height;
+}
+
+// What the generic benchmarks read.
+unsafe sealed class Items : ISendable
+{
+    readonly Coin[] coins = new Coin[1000](i => new Coin(i * 7 % 1000));
+    readonly Stone[] stones = new Stone[1000](i => new Stone(i * 7 % 1000));
+    readonly IWeighted[] mixed = new IWeighted[1000](i => Create(i));
+
+    static IWeighted Create(int index)
+    {
+        if (index * 7 % 3 == 0)
+        {
+            return new Brick(index % 10, 3);
+        }
+        return new Stone(index % 10);
+    }
+
+    public Coin[] Coins() => coins;
+    public Stone[] Stones() => stones;
+    public IWeighted[] Mixed() => mixed;
+}
+
+// Values that depend on the type argument, which shared code has to look up.
+class Limits<T>
+{
+    public static readonly int Largest = new int[] { 500, 1 }[0];
+}
+
+sealed class Node<T>(T value, Node<T>? next)
+{
+    readonly T value = value;
+    readonly Node<T>? next = next;
+
+    public T Value() => value;
+    public Node<T>? Next() => next;
+}
+
+class Generics
+{
+    static readonly Items Shared = new Items();
+
+    // Nobody calls this. It makes a second class use each generic function that should be shared.
+    static void ShareCode()
+    {
+        var items = Shared.Mixed();
+        Reverse(items, 0, 0);
+        Chain(items, 0);
+        CountLimits(items, 0);
+        CountSame(items, items[0], 0, 1);
+        Heaviest(items, 0, 0);
+        Last(items, 0);
+    }
+
+    static int Total<T>(T[] items, int start, int end) where T : IWeighted
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return Total(items, start, middle) + Total(items, middle, end);
+        }
+        var total = 0;
+        for (var i = start; i < end; i++)
+        {
+            total += items[i].Weight();
+        }
+        return total;
+    }
+
+    static int TotalOfCoins(Coin[] items, int start, int end)
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return TotalOfCoins(items, start, middle) + TotalOfCoins(items, middle, end);
+        }
+        var total = 0;
+        for (var i = start; i < end; i++)
+        {
+            total += items[i].Weight();
+        }
+        return total;
+    }
+
+    static int TotalOfStones(Stone[] items, int start, int end)
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return TotalOfStones(items, start, middle) + TotalOfStones(items, middle, end);
+        }
+        var total = 0;
+        for (var i = start; i < end; i++)
+        {
+            total += items[i].Weight();
+        }
+        return total;
+    }
+
+    static int TotalOfMixed(IWeighted[] items, int start, int end)
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return TotalOfMixed(items, start, middle) + TotalOfMixed(items, middle, end);
+        }
+        var total = 0;
+        for (var i = start; i < end; i++)
+        {
+            total += items[i].Weight();
+        }
+        return total;
+    }
+
+    // A method of a struct or class through a type parameter, against the same without one.
+    [Bench]
+    static int ConstrainedOnStruct() => Total(Shared.Coins(), 0, 1000);
+
+    [Bench]
+    static int ConstrainedOnStructByHand() => TotalOfCoins(Shared.Coins(), 0, 1000);
+
+    [Bench]
+    static int ConstrainedOnClass() => Total(Shared.Stones(), 0, 1000);
+
+    [Bench]
+    static int ConstrainedOnClassByHand() => TotalOfStones(Shared.Stones(), 0, 1000);
+
+    [Bench]
+    static int ConstrainedOnInterface() => Total(Shared.Mixed(), 0, 1000);
+
+    [Bench]
+    static int ConstrainedOnInterfaceByHand() => TotalOfMixed(Shared.Mixed(), 0, 1000);
+
+    // Like Total, but only one class ever uses it.
+    static int TotalOfOne<T>(T[] items, int start, int end) where T : IWeighted
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return TotalOfOne(items, start, middle) + TotalOfOne(items, middle, end);
+        }
+        var total = 0;
+        for (var i = start; i < end; i++)
+        {
+            total += items[i].Weight();
+        }
+        return total;
+    }
+
+    [Bench]
+    static int ConstrainedOnOnlyClass() => TotalOfOne(Shared.Stones(), 0, 1000);
+
+    static int CountSame<T>(T[] items, T wanted, int start, int end) where T : IEquatable
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return CountSame(items, wanted, start, middle) + CountSame(items, wanted, middle, end);
+        }
+        var count = 0;
+        for (var i = start; i < end; i++)
+        {
+            if (items[i] == wanted)
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    static int CountSameStones(Stone[] items, Stone wanted, int start, int end)
+    {
+        if (end - start > 10)
+        {
+            var middle = (start + end) / 2;
+            return CountSameStones(items, wanted, start, middle) + CountSameStones(items, wanted, middle, end);
+        }
+        var count = 0;
+        for (var i = start; i < end; i++)
+        {
+            if (items[i] == wanted)
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // Shared code does not know whether it compares strings.
+    [Bench]
+    static int EqualityOfClass() => CountSame(Shared.Stones(), Shared.Stones()[1], 0, 1000);
+
+    [Bench]
+    static int EqualityOfClassByHand() => CountSameStones(Shared.Stones(), Shared.Stones()[1], 0, 1000);
+
+    static void Reverse<T>(T[] items, int start, int end)
+    {
+        if (start < end)
+        {
+            (items[start], items[end]) = (items[end], items[start]);
+            Reverse(items, start + 1, end - 1);
+        }
+    }
+
+    static void ReverseStones(Stone[] items, int start, int end)
+    {
+        if (start < end)
+        {
+            (items[start], items[end]) = (items[end], items[start]);
+            ReverseStones(items, start + 1, end - 1);
+        }
+    }
+
+    // Generic code that needs nothing about the type, so shared code only passes on where to find that.
+    [Bench]
+    static void ReverseClasses() => Reverse(Shared.Stones(), 0, 999);
+
+    [Bench]
+    static void ReverseClassesByHand() => ReverseStones(Shared.Stones(), 0, 999);
+
+    static Node<T>? Chain<T>(T[] items, int index)
+    {
+        if (index == items.Length)
+        {
+            return null;
+        }
+        return new Node<T>(items[index], Chain(items, index + 1));
+    }
+
+    static Node<Stone>? ChainStones(Stone[] items, int index)
+    {
+        if (index == items.Length)
+        {
+            return null;
+        }
+        return new Node<Stone>(items[index], ChainStones(items, index + 1));
+    }
+
+    // Shared code looks up which type of object to create.
+    [Bench]
+    static bool CreateNodesOfClasses() => Chain(Shared.Stones(), 0) == null;
+
+    [Bench]
+    static bool CreateNodesOfClassesByHand() => ChainStones(Shared.Stones(), 0) == null;
+
+    static int CountLimits<T>(T[] items, int index)
+    {
+        if (index == items.Length)
+        {
+            return 0;
+        }
+        if (index < Limits<T>.Largest)
+        {
+            return CountLimits(items, index + 1) + 1;
+        }
+        return CountLimits(items, index + 1);
+    }
+
+    [Bench]
+    static int GenericStaticOfStruct() => CountLimits(Shared.Coins(), 0);
+
+    [Bench]
+    static int GenericStaticOfClass() => CountLimits(Shared.Stones(), 0);
+
+    // The items are in no order, so this looks at all of them.
+    static Option<T> Heaviest<T>(T[] items, int start, int end) where T : IWeighted
+    {
+        if (start == end)
+        {
+            return None;
+        }
+        if (start + 1 == end)
+        {
+            return Some(items[start]);
+        }
+        var middle = (start + end) / 2;
+        if (Heaviest(items, start, middle) is Some(var left) && Heaviest(items, middle, end) is Some(var right))
+        {
+            if (left.Weight() < right.Weight())
+            {
+                return Some(right);
+            }
+            return Some(left);
+        }
+        return None;
+    }
+
+    static Option<Stone> HeaviestStone(Stone[] items, int start, int end)
+    {
+        if (start == end)
+        {
+            return None;
+        }
+        if (start + 1 == end)
+        {
+            return Some(items[start]);
+        }
+        var middle = (start + end) / 2;
+        if (HeaviestStone(items, start, middle) is Some(var left) && HeaviestStone(items, middle, end) is Some(var right))
+        {
+            if (left.Weight() < right.Weight())
+            {
+                return Some(right);
+            }
+            return Some(left);
+        }
+        return None;
+    }
+
+    [Bench]
+    static bool OptionOfStruct() => Heaviest(Shared.Coins(), 0, 1000) is Some(_);
+
+    [Bench]
+    static bool OptionOfClass() => Heaviest(Shared.Stones(), 0, 1000) is Some(_);
+
+    [Bench]
+    static bool OptionOfClassByHand() => HeaviestStone(Shared.Stones(), 0, 1000) is Some(_);
+
+    static Result<T, string> Last<T>(T[] items, int index)
+    {
+        if (index >= items.Length)
+        {
+            return Err("empty");
+        }
+        if (index + 1 == items.Length)
+        {
+            return Ok(items[index]);
+        }
+        return Ok(Last(items, index + 1)?);
+    }
+
+    [Bench]
+    static bool ResultOfClass() => Last(Shared.Stones(), 0) is Ok(_);
+
+    [Bench]
+    static int FillListOfClasses()
+    {
+        var list = new List<Stone>();
+        foreach (var stone in Shared.Stones())
+        {
+            list.Add(stone);
+        }
+        return list.Count;
+    }
+}

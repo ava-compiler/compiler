@@ -1,0 +1,291 @@
+namespace Suite;
+
+using Ava.Testing;
+
+// What calls cost that pass and return more than a few numbers. The functions call themselves, because the compiler never
+// puts such functions in place of calls. Those with a depth make 2^depth - 1 calls.
+
+struct Pair
+{
+    public long First;
+    public long Second;
+
+    public Pair(long first, long second)
+    {
+        First = first;
+        Second = second;
+    }
+}
+
+struct Triple
+{
+    public long First;
+    public long Second;
+    public long Third;
+
+    public Triple(long first, long second, long third)
+    {
+        First = first;
+        Second = second;
+        Third = third;
+    }
+}
+
+struct Quad
+{
+    public long First;
+    public long Second;
+    public long Third;
+    public long Fourth;
+
+    public Quad(long first, long second, long third, long fourth)
+    {
+        First = first;
+        Second = second;
+        Third = third;
+        Fourth = fourth;
+    }
+}
+
+struct Point3
+{
+    public double X;
+    public double Y;
+    public double Z;
+
+    public Point3(double x, double y, double z)
+    {
+        X = x;
+        Y = y;
+        Z = z;
+    }
+}
+
+readonly class Mistake(string text) : IError
+{
+    readonly string text = text;
+    public string Message() => text;
+}
+
+class Calls
+{
+    static readonly Data Shared = new Data();
+
+    [Bench]
+    static int SixArguments()
+    {
+        var n = Shared.Numbers();
+        return Six(10, n[1], n[2], n[3], n[4], n[5]);
+    }
+
+    static int Six(int depth, int a, int b, int c, int d, int e)
+    {
+        if (depth == 1)
+        {
+            return a - b + c - d + e;
+        }
+        return Six(depth - 1, b, a, d, c, e) - Six(depth - 1, a, c, b, e, d);
+    }
+
+    [Bench]
+    static int TenArguments()
+    {
+        var n = Shared.Numbers();
+        return Ten(10, n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9]);
+    }
+
+    static int Ten(int depth, int a, int b, int c, int d, int e, int f, int g, int h, int i)
+    {
+        if (depth == 1)
+        {
+            return a - b + c - d + e - f + g - h + i;
+        }
+        return Ten(depth - 1, b, a, d, c, e, f, h, g, i) - Ten(depth - 1, a, c, b, e, d, g, f, i, h);
+    }
+
+    [Bench]
+    static long PairArguments()
+    {
+        var n = Shared.Numbers();
+        return SumPairs(10, new Pair(n[1], n[2]), new Pair(n[3], n[4]));
+    }
+
+    static long SumPairs(int depth, Pair a, Pair b)
+    {
+        if (depth == 1)
+        {
+            return a.First - a.Second + b.First - b.Second;
+        }
+        return SumPairs(depth - 1, b, a) - SumPairs(depth - 1, a, new Pair(b.Second, b.First));
+    }
+
+    [Bench]
+    static long QuadArguments()
+    {
+        var n = Shared.Numbers();
+        return SumQuads(10, new Quad(n[1], n[2], n[3], n[4]));
+    }
+
+    static long SumQuads(int depth, Quad a)
+    {
+        if (depth == 1)
+        {
+            return a.First - a.Second + a.Third - a.Fourth;
+        }
+        return SumQuads(depth - 1, new Quad(a.Second, a.First, a.Fourth, a.Third)) - SumQuads(depth - 1, a);
+    }
+
+    [Bench]
+    static long PairResults()
+    {
+        var pair = MakePair(Shared.Numbers(), 10);
+        return pair.First + pair.Second;
+    }
+
+    static Pair MakePair(int[] numbers, int depth)
+    {
+        if (depth == 1)
+        {
+            return new Pair(numbers[1], numbers[2]);
+        }
+        var a = MakePair(numbers, depth - 1);
+        var b = MakePair(numbers, depth - 1);
+        return new Pair(a.First - b.Second, a.Second - b.First);
+    }
+
+    [Bench]
+    static long TripleResults()
+    {
+        var triple = MakeTriple(Shared.Numbers(), 10);
+        return triple.First + triple.Second + triple.Third;
+    }
+
+    static Triple MakeTriple(int[] numbers, int depth)
+    {
+        if (depth == 1)
+        {
+            return new Triple(numbers[1], numbers[2], numbers[3]);
+        }
+        var a = MakeTriple(numbers, depth - 1);
+        var b = MakeTriple(numbers, depth - 1);
+        return new Triple(a.First - b.Second, a.Second - b.First, a.Third - b.Third);
+    }
+
+    [Bench]
+    static long QuadResults()
+    {
+        var quad = MakeQuad(Shared.Numbers(), 10);
+        return quad.First + quad.Second + quad.Third + quad.Fourth;
+    }
+
+    static Quad MakeQuad(int[] numbers, int depth)
+    {
+        if (depth == 1)
+        {
+            return new Quad(numbers[1], numbers[2], numbers[3], numbers[4]);
+        }
+        var a = MakeQuad(numbers, depth - 1);
+        var b = MakeQuad(numbers, depth - 1);
+        return new Quad(a.First - b.Second, a.Second - b.First, a.Third - b.Third, a.Fourth - b.Fourth);
+    }
+
+    [Bench]
+    static double PointResults()
+    {
+        var point = Bisect(Shared.Matrix(), 10);
+        return point.X + point.Y + point.Z;
+    }
+
+    static Point3 Bisect(double[] numbers, int depth)
+    {
+        if (depth == 1)
+        {
+            return new Point3(numbers[1], numbers[2], numbers[3]);
+        }
+        var a = Bisect(numbers, depth - 1);
+        var b = Bisect(numbers, depth - 1);
+        return new Point3((a.X + b.Y) * 0.5, (a.Y + b.X) * 0.5, (a.Z + b.Z) * 0.5);
+    }
+
+    [Bench]
+    static int OptionResults() => Position(Shared.Numbers(), 0, 0, 500) switch { Some(var index) => index, None => -1 };
+
+    // Starts at the end, and finds the first number, so this looks at all of them.
+    static Option<int> Position(int[] numbers, int wanted, int start, int end)
+    {
+        if (start + 1 == end)
+        {
+            if (numbers[start] == wanted)
+            {
+                return Some(start);
+            }
+            return None;
+        }
+        var middle = (start + end) / 2;
+        var last = Position(numbers, wanted, middle, end);
+        if (last is Some(_))
+        {
+            return last;
+        }
+        return Position(numbers, wanted, start, middle);
+    }
+
+    [Bench]
+    static long ResultResults() => Evaluate(Shared.Numbers(), 0, 1000) switch { Ok(var sum) => sum, Err(_) => -1L };
+
+    // Like a parser or evaluator, where every step can fail.
+    static Result<long, Mistake> Evaluate(int[] numbers, int start, int end)
+    {
+        if (start == end)
+        {
+            return Err(new Mistake("nothing to evaluate"));
+        }
+        if (start + 1 == end)
+        {
+            return Ok((long)numbers[start]);
+        }
+        var middle = (start + end) / 2;
+        var left = Evaluate(numbers, start, middle)?;
+        var right = Evaluate(numbers, middle, end)?;
+        return Ok(left + right);
+    }
+
+    [Bench]
+    static double FloatsAcrossCalls() => Integrate(Shared.Matrix(), 10, 0.25, 0.75);
+
+    static double Integrate(double[] numbers, int depth, double low, double high)
+    {
+        if (depth == 1)
+        {
+            return low * numbers[1] + high;
+        }
+        var middle = (low + high) * 0.5;
+        var width = high - low;
+        var left = Integrate(numbers, depth - 1, low, middle);
+        var right = Integrate(numbers, depth - 1, middle, high);
+        return (left + right) * width + middle;
+    }
+
+    // Which function is called depends on data, so that the call stays one through a value.
+    static (Pair) -> Pair Choose(int number)
+    {
+        if (number == 1)
+        {
+            return pair => pair;
+        }
+        return pair => new Pair(pair.Second + number, pair.First - number);
+    }
+
+    [Bench]
+    static long FunctionValues()
+    {
+        var numbers = Shared.Numbers();
+        var step = Choose(numbers[1]);
+        var pair = new Pair(numbers[2], numbers[3]);
+        for (var i = 0; i < 1000; i++)
+        {
+            pair = step(pair);
+        }
+        return pair.First + pair.Second;
+    }
+}
