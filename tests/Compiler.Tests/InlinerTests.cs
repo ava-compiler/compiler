@@ -7,7 +7,7 @@ namespace Ava.Compiler.Tests;
 internal static class InlinerTests
 {
     private static readonly ProgramFacts NoFacts = new(
-        new Dictionary<string, IReadOnlyDictionary<int, DispatchTarget>>(), new Dictionary<string, IReadOnlyList<DictionarySlot>>(), new Dictionary<string, IReadOnlySet<int>>());
+        new Dictionary<string, IReadOnlyDictionary<int, DispatchTarget>>(), new Dictionary<string, IReadOnlyList<DictionarySlot>>(), new Dictionary<string, IReadOnlySet<int>>(), new HashSet<string>());
 
     public static (string Name, Action Body)[] All =>
     [

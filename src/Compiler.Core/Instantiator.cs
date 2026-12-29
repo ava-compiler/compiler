@@ -3,7 +3,8 @@ namespace Ava.Compiler;
 /// <summary>
 /// Finds every instantiation the program can reach and generates code for it. Value-type arguments
 /// get code of their own. Instantiations that differ only in reference types share code, which
-/// receives a dictionary of whatever depends on the actual types (D8, D73).
+/// receives a dictionary of whatever depends on the actual types (D8, D73). If there is only one of
+/// them, nothing is gained by sharing, so its code is made for the actual types as well.
 /// </summary>
 internal sealed class Instantiator
 {
@@ -14,6 +15,10 @@ internal sealed class Instantiator
     private readonly Dictionary<CallableSymbol, int> shapeCounts = new();
     private readonly Dictionary<MethodReference, FunctionCode> shapes = new();
     private readonly Dictionary<FunctionSymbol, UnboxingSymbol> unboxingSymbols = new();
+    private readonly Dictionary<string, FrameType> frames = new();
+
+    // The instantiations with reference types whose code no other one shares.
+    private readonly HashSet<MethodReference> unshared = new();
 
     // What the program uses, with actual types. The lists keep the output deterministic.
     private readonly Stack<MethodReference> pendingMethods = new();
@@ -57,8 +62,19 @@ internal sealed class Instantiator
         instantiator.OrderStatics();
     }
 
-    public static bool NeedsDictionary(MethodReference method) =>
-        method.Arguments.Any(argument => argument.Contains(part => part.IsReference));
+    public bool NeedsDictionary(MethodReference method) =>
+        method.Arguments.Any(argument => argument.Contains(part => part.IsReference)) && !unshared.Contains(method);
+
+    /// <summary>What a paused function is kept in. The function can be built twice, but must have only one such type.</summary>
+    public FrameType FrameOf(string symbol)
+    {
+        if (!frames.TryGetValue(symbol, out var frame))
+        {
+            frame = new FrameType(symbol);
+            frames.Add(symbol, frame);
+        }
+        return frame;
+    }
 
     /// <summary>The symbol of the code for a method, which other instantiations may share.</summary>
     public string SymbolOf(MethodReference method)
@@ -114,6 +130,7 @@ internal sealed class Instantiator
     private MirProgram Run()
     {
         GenerateReachable();
+        RebuildUnshared();
         var entryPoint = program.EntryPoint!;
         var thunks = new List<MirThunk>();
         var thunkSymbols = new Dictionary<MethodReference, string>();
@@ -140,7 +157,7 @@ internal sealed class Instantiator
         var lowerings = shapes.Values.Where(shape => shape.Lowering is not null).ToDictionary(shape => shape.Function.Symbol, shape => shape.Lowering!);
         var initializers = OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray();
         var entryPointSymbol = SymbolOf(new MethodReference(entryPoint, []));
-        var facts = tables.Describe(dispatch, objectTypes);
+        var facts = tables.Describe(dispatch, objectTypes, unshared.Select(SymbolOf));
         Phases.Ended?.Invoke("instantiation");
         var optimized = ProgramOptimizer.Optimize(
             [.. shapes.Values.Select(shape => shape.Function)],
@@ -201,11 +218,7 @@ internal sealed class Instantiator
         var shape = Share(method, references);
         if (!shapes.TryGetValue(shape, out var code))
         {
-            Phases.Ended?.Invoke("instantiation");
-            var declared = FindFunction(shape.Symbol);
-            Phases.Ended?.Invoke("binding");
-            var function = new HirRewriter(program.Symbols, new Substitution(shape.Symbol.AllParameters, shape.Arguments)).Rewrite(declared);
-            code = MirBuilder.Build(function, SymbolOf(method), NeedsDictionary(method), this);
+            code = Build(shape, SymbolOf(method), NeedsDictionary(method));
             shapes.Add(shape, code);
         }
 
@@ -236,6 +249,36 @@ internal sealed class Instantiator
                     UseStatic(field);
                     break;
             }
+        }
+    }
+
+    private FunctionCode Build(MethodReference method, string symbol, bool needsDictionary)
+    {
+        Phases.Ended?.Invoke("instantiation");
+        var declared = FindFunction(method.Symbol);
+        Phases.Ended?.Invoke("binding");
+        var function = new HirRewriter(program.Symbols, new Substitution(method.Symbol.AllParameters, method.Arguments)).Rewrite(declared);
+        return MirBuilder.Build(function, symbol, needsDictionary, this);
+    }
+
+    /// <summary>
+    /// Replaces shared code that only one instantiation uses. What the new code uses is already known, but it can
+    /// know more about it: which methods it calls, and that it does not compare strings.
+    /// </summary>
+    private void RebuildUnshared()
+    {
+        var alone = uses.Keys.Where(NeedsDictionary).GroupBy(method => Share(method, null)).Where(group => group.Count() == 1).ToArray();
+        unshared.UnionWith(alone.Select(group => group.Single()));
+        foreach (var group in alone)
+        {
+            var method = group.Single();
+            var code = Build(method, SymbolOf(method), needsDictionary: false);
+            shapes[group.Key] = code;
+            foreach (var dispatch in code.Entities.OfType<DispatchEntity>())
+                UseDispatch(dispatch);
+
+            // The dictionaries of other methods can still mention this one, but nothing reads it.
+            tables.DefineDictionary(method, []);
         }
     }
 

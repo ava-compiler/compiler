@@ -363,7 +363,7 @@ internal static class MirBuilder
             Func<MirFunction, MirFunction>? lowering = null;
             if (pauses.Count != 0)
             {
-                var frame = new FrameType(symbol);
+                var frame = program.FrameOf(symbol);
                 entities.Add(new TypeIndexEntity(frame));
                 var parameters = Enumerable.Range(0, dictionary is null ? 1 : 2).ToHashSet();
                 var frameIndex = (ulong)program.ObjectTypes.IndexOf(frame);
@@ -1127,7 +1127,7 @@ internal static class MirBuilder
         private IReadOnlyList<int> EmitCall(MethodReference method, IReadOnlyList<MirArgument> arguments, AvaType returnType)
         {
             methods.Add(method);
-            int? hidden = Instantiator.NeedsDictionary(method) ? BuildEntity(new DictionaryEntity(method)) : null;
+            int? hidden = program.NeedsDictionary(method) ? BuildEntity(new DictionaryEntity(method)) : null;
             return Emit(new MirCall(
                 returnType.Leaves.Select(_ => NextRegister()).ToArray(),
                 program.SymbolOf(method),

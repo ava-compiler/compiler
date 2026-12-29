@@ -128,7 +128,10 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         return create(rewritten, ((IFieldContainer)rewritten.Type).Fields[field.Index]);
     }
 
-    /// <summary>A receiver that turns out to be a struct is called directly and without boxing (D73).</summary>
+    /// <summary>
+    /// A receiver that turns out to be a struct is called directly and without boxing (D73). For one that turns out
+    /// to be of a class, only the methods of that class and those derived from it are possible.
+    /// </summary>
     private HirExpression RewriteDispatchedCall(HirDispatchedCall call)
     {
         var arguments = Rewrite(call.Arguments);
@@ -136,7 +139,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
         var returnType = Rewrite(call.ReturnType);
         return parameterTypes[0] is StructType receiver
             ? new HirCall(symbols.FindImplementation(receiver, call.Method), arguments, parameterTypes, returnType)
-            : new HirDispatchedCall(Rewrite(call.Owner), call.Method, arguments, parameterTypes, returnType);
+            : new HirDispatchedCall(parameterTypes[0] is ClassType ? parameterTypes[0] : Rewrite(call.Owner), call.Method, arguments, parameterTypes, returnType);
     }
 
     private HirPattern Rewrite(HirPattern pattern) => pattern switch

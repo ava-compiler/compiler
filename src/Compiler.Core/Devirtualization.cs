@@ -58,6 +58,10 @@ internal static class Devirtualization
                     }
                     instruction = call with { Symbol = target.Symbol, Hidden = dictionary };
                 }
+                else if (instruction is MirCall { Symbol: { } symbol, Hidden: not null } direct && facts.Unshared.Contains(symbol))
+                {
+                    instruction = direct with { Hidden = null };
+                }
                 changed |= !ReferenceEquals(instruction, located.Instruction);
                 LearnFrom(instruction);
                 instructions.Add(located with { Instruction = instruction });

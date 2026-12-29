@@ -13,7 +13,9 @@ internal readonly record struct DictionarySlot(ulong Number, string? Label);
 /// </param>
 /// <param name="Dictionaries">By the label of each dictionary: its slots, which take 8 bytes each.</param>
 /// <param name="TypeTests">By the label of each type test: the type indexes for which its byte is 1. For others it is 0.</param>
+/// <param name="Unshared">The functions that ignore the dictionary which some of their callers still pass.</param>
 internal sealed record ProgramFacts(
     IReadOnlyDictionary<string, IReadOnlyDictionary<int, DispatchTarget>> Dispatch,
     IReadOnlyDictionary<string, IReadOnlyList<DictionarySlot>> Dictionaries,
-    IReadOnlyDictionary<string, IReadOnlySet<int>> TypeTests);
+    IReadOnlyDictionary<string, IReadOnlySet<int>> TypeTests,
+    IReadOnlySet<string> Unshared);

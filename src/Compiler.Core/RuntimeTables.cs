@@ -118,13 +118,15 @@ internal sealed class RuntimeTables
         return label;
     }
 
-    public void DefineDictionary(MethodReference method, IReadOnlyList<RuntimeEntity> slots) => dictionaries.Add(method, slots);
+    public void DefineDictionary(MethodReference method, IReadOnlyList<RuntimeEntity> slots) => dictionaries[method] = slots;
 
     /// <param name="functions">What to call for each type index.</param>
     public void DefineDispatch(DispatchEntity entity, SortedDictionary<int, string> functions) => dispatchRows.Add(entity, functions);
 
     /// <summary>What the dictionaries and type tests will contain. All code has to exist by now.</summary>
-    public ProgramFacts Describe(IReadOnlyDictionary<string, IReadOnlyDictionary<int, DispatchTarget>> dispatch, ObjectTypeTable objectTypes)
+    /// <param name="unshared">The functions that ignore the dictionary which some of their callers still pass.</param>
+    public ProgramFacts Describe(
+        IReadOnlyDictionary<string, IReadOnlyDictionary<int, DispatchTarget>> dispatch, ObjectTypeTable objectTypes, IEnumerable<string> unshared)
     {
         var slots = dictionaries.ToDictionary(
             pair => LabelOf(new DictionaryEntity(pair.Key)),
@@ -132,7 +134,7 @@ internal sealed class RuntimeTables
         var tests = labels.Where(pair => pair.Key is TypeTestEntity).ToDictionary(
             pair => pair.Value,
             IReadOnlySet<int> (pair) => objectTypes.Types.Where(((TypeTestEntity)pair.Key).Matches).Select(objectTypes.IndexOf).ToHashSet());
-        return new ProgramFacts(dispatch, slots, tests);
+        return new ProgramFacts(dispatch, slots, tests, unshared.ToHashSet());
     }
 
     private DictionarySlot DescribeSlot(RuntimeEntity slot, ObjectTypeTable objectTypes) => slot switch
