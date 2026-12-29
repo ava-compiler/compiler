@@ -7,18 +7,20 @@ public sealed record RegisterAllocation(
     int SpillSlotCount);
 
 /// <summary>
-/// Linear scan over one live interval per group of <see cref="RegisterCoalescing"/>. A value lives in one register or one
-/// spill slot for its whole life, and values live across a call use only callee-saved registers.
-/// rax and rdx are left to the instruction selector, r11, xmm14, and xmm15 to the emitter. Calls
-/// change every register for floating-point numbers.
+/// Gives each group of <see cref="RegisterCoalescing"/> one register or one spill slot for its whole life. Groups can share
+/// a register if they are never needed at the same time, and those that are used most for their length choose first.
+/// r11, xmm14, and xmm15 are left to the emitter.
 /// </summary>
 public static class RegisterAllocator
 {
+    // The registers with the shortest instructions come first.
     public static readonly IReadOnlyList<PhysicalRegister> AllRegisters =
     [
+        PhysicalRegister.Rax,
+        PhysicalRegister.Rcx,
+        PhysicalRegister.Rdx,
         PhysicalRegister.Rsi,
         PhysicalRegister.Rdi,
-        PhysicalRegister.Rcx,
         PhysicalRegister.R8,
         PhysicalRegister.R9,
         PhysicalRegister.R10,
@@ -43,191 +45,139 @@ public static class RegisterAllocator
         PhysicalRegister.Xmm13,
     ];
 
-    private sealed class Interval(int register)
+    /// <summary>What a function does to save a register that belongs to its caller: a store and a load.</summary>
+    private const double SaveCost = 2;
+
+    private sealed class Group(int register, LiveRanges ranges)
     {
         public int Register { get; } = register;
-        public int Start { get; private set; } = int.MaxValue;
-        public int End { get; private set; } = -1;
+        public LiveRanges Ranges { get; } = ranges;
+
+        /// <summary>How often something reads or writes it.</summary>
         public double Weight { get; set; }
-        public bool CrossesCall { get; set; }
-        public List<MachineOperand> Hints { get; } = new();
+
+        /// <summary>What it is copied from or to, and how often.</summary>
+        public List<(MachineOperand Other, double Weight)> Copies { get; } = [];
+
         public PhysicalRegister? Assigned { get; set; }
-
-        /// <summary>Short, frequently used intervals are the most expensive to spill.</summary>
-        public double SpillCost => Weight / (End - Start + 1);
-
-        public void Include(int position)
-        {
-            Start = Math.Min(Start, position);
-            End = Math.Max(End, position);
-        }
     }
 
     public static RegisterAllocation Allocate(MachineFunction function, IReadOnlyList<PhysicalRegister> registers)
     {
-        var liveOut = Liveness.ComputeLiveOut(function);
-        var loopDepths = ComputeLoopDepths(function);
-        var groups = RegisterCoalescing.Run(function, liveOut, loopDepths);
-        var intervals = BuildIntervals(function, groups, liveOut, loopDepths);
-        var active = new List<Interval>();
-        foreach (var current in intervals.Where(interval => interval.End >= 0).OrderBy(interval => interval.Start))
+        var weights = FindWeights(function);
+        var ranges = LiveRanges.Find(function, Liveness.ComputeLiveOut(function));
+        var groupOf = RegisterCoalescing.Run(function, ranges, weights);
+        var groups = new Group[ranges.Length];
+        foreach (var register in groupOf.Distinct())
+            groups[register] = new Group(register, ranges[register]);
+        for (var register = 0; register < ranges.Length; register++)
+            groups[register] = groups[groupOf[register]];
+        CountAccesses(function, groups, weights);
+
+        var length = LiveRanges.LengthOf(function);
+        var occupied = registers.ToDictionary(register => register, _ => new PositionSet(length));
+        foreach (var (register, range) in FixedRegisters.FindRanges(function))
         {
-            active.RemoveAll(interval => interval.End < current.Start);
-            var isFloat = function.RegisterTypes[current.Register].IsFloat();
-            var allowed = registers.Where(register => IsFloat(register) == isFloat && (!current.CrossesCall || IsCalleeSaved(register))).ToArray();
-            var free = allowed.Where(register => active.All(interval => interval.Assigned != register)).ToArray();
-            if (free.Length != 0)
-            {
-                current.Assigned = ChooseRegister(current, free, intervals, groups);
-                active.Add(current);
-                continue;
-            }
-
-            var cheapest = active
-                .Where(interval => allowed.Contains(interval.Assigned!.Value))
-                .MinBy(interval => interval.SpillCost);
-            if (cheapest is null || cheapest.SpillCost >= current.SpillCost)
-                continue;
-            current.Assigned = cheapest.Assigned;
-            cheapest.Assigned = null;
-            active.Remove(cheapest);
-            active.Add(current);
+            if (occupied.TryGetValue(register, out var positions))
+                positions.Add(range);
         }
-
-        var spillSlotCount = 0;
-        var locations = new MachineOperand[intervals.Length];
-        foreach (var interval in intervals.Where(interval => groups[interval.Register] == interval.Register))
-        {
-            locations[interval.Register] = interval.Assigned is { } register
-                ? new FixedRegister(register)
-                : new SpillSlot(interval.End < 0 ? 0 : spillSlotCount++);
-        }
-
-        for (var register = 0; register < locations.Length; register++)
-            locations[register] = locations[groups[register]];
 
         // The collector cannot find what C code saves, so its caller must save everything that C may.
-        var saved = (function.CallsForeign ? AllRegisters : intervals.Select(interval => interval.Assigned).OfType<PhysicalRegister>())
-            .Where(IsCalleeSaved)
-            .Distinct()
-            .Order()
-            .ToArray();
-        return new RegisterAllocation(locations, saved, spillSlotCount);
+        var saved = function.CallsForeign ? AllRegisters.Where(IsCalleeSaved).ToHashSet() : [];
+        var order = groups.Distinct().Where(group => !group.Ranges.IsEmpty).OrderByDescending(group => group.Weight / group.Ranges.Length).ToArray();
+        foreach (var group in order)
+            Assign(group, group.Weight > SaveCost);
+
+        // Others may have made a register worth saving.
+        foreach (var group in order.Where(group => group.Assigned is null && saved.Count != 0))
+            Assign(group, maySave: false);
+
+        var spillSlotCount = 0;
+        var locations = new MachineOperand[groups.Length];
+        foreach (var group in order)
+            locations[group.Register] = group.Assigned is { } register ? new FixedRegister(register) : new SpillSlot(spillSlotCount++);
+        for (var register = 0; register < locations.Length; register++)
+            locations[register] = locations[groupOf[register]] ?? new SpillSlot(0);
+        var allocation = new RegisterAllocation(locations, saved.Order().ToArray(), spillSlotCount);
+        AllocationVerifier.Check(function, allocation);
+        return allocation;
+
+        void Assign(Group group, bool maySave)
+        {
+            var isFloat = function.RegisterTypes[group.Register].IsFloat();
+            PhysicalRegister? best = null;
+            var bestGain = 0.0;
+            foreach (var register in registers)
+            {
+                if (IsFloat(register) != isFloat || !maySave && IsCalleeSaved(register) && !saved.Contains(register))
+                    continue;
+                var gain = CopiesWith(group, register) - (IsCalleeSaved(register) && !saved.Contains(register) ? SaveCost : 0);
+                if ((best is null || gain > bestGain) && !occupied[register].Overlaps(group.Ranges))
+                    (best, bestGain) = (register, gain);
+            }
+            if (best is not { } assigned)
+                return;
+            group.Assigned = assigned;
+            occupied[assigned].Add(group.Ranges);
+            if (IsCalleeSaved(assigned))
+                saved.Add(assigned);
+        }
+
+        double CopiesWith(Group group, PhysicalRegister register) => group.Copies
+            .Where(copy => (copy.Other is VirtualRegister other ? groups[other.Id].Assigned : (copy.Other as FixedRegister)?.Register) == register)
+            .Sum(copy => copy.Weight);
     }
 
-    private static PhysicalRegister ChooseRegister(
-        Interval current,
-        IReadOnlyList<PhysicalRegister> free,
-        IReadOnlyList<Interval> intervals,
-        int[] groups)
+    private static void CountAccesses(MachineFunction function, Group[] groups, double[] weights)
     {
-        foreach (var hint in current.Hints)
+        foreach (var (index, block) in function.Blocks.Index())
         {
-            var wanted = hint switch
+            foreach (var (instruction, _) in block.Instructions)
             {
-                FixedRegister physical => physical.Register,
-                VirtualRegister other => intervals[groups[other.Id]].Assigned,
-                _ => null,
-            };
-            if (wanted is { } register && free.Contains(register))
-                return register;
+                foreach (var register in instruction.Uses.Concat(instruction.Definitions).OfType<VirtualRegister>())
+                    groups[register.Id].Weight += weights[index];
+                if (instruction is MachineMove single)
+                    AddCopy(single, weights[index]);
+                foreach (var move in (instruction as MachineParallelMove)?.Moves ?? [])
+                    AddCopy(move, weights[index]);
+            }
         }
-        return free[0];
+
+        void AddCopy(MachineMove move, double weight)
+        {
+            if (move.Destination is VirtualRegister destination && move.Source is not Immediate)
+                groups[destination.Id].Copies.Add((move.Source, weight));
+            if (move.Source is VirtualRegister source)
+                groups[source.Id].Copies.Add((move.Destination, weight));
+        }
     }
 
     /// <summary>
-    /// Instruction i reads its operands at position 2i and writes its results at 2i + 1, so a
-    /// result may reuse the register of an operand that ends there.
+    /// Estimates how often each block runs: ten times as often for each loop around it, which is a jump back in emission
+    /// order, and never if it leads to a panic.
     /// </summary>
-    private static Interval[] BuildIntervals(MachineFunction function, int[] groups, ulong[][] liveOut, int[] loopDepths)
+    private static double[] FindWeights(MachineFunction function)
     {
-        var intervals = Enumerable.Range(0, function.RegisterTypes.Count).Select(id => new Interval(id)).ToArray();
-        var calls = new List<int>();
-        var position = 0;
-
-        for (var index = 0; index < function.Blocks.Count; index++)
+        var blocks = function.Blocks;
+        var indices = Enumerable.Range(0, blocks.Count).ToDictionary(index => blocks[index].Id);
+        var ends = new int[blocks.Count];
+        for (var source = 0; source < blocks.Count; source++)
         {
-            var block = function.Blocks[index];
-            var blockStart = position;
-            var weight = Math.Pow(10, Math.Min(loopDepths[index], 6));
-            var defined = new HashSet<int>();
-            foreach (var (instruction, _) in block.Instructions)
-            {
-                foreach (var use in instruction.Uses.OfType<VirtualRegister>())
-                {
-                    var interval = intervals[groups[use.Id]];
-                    if (!defined.Contains(interval.Register))
-                        interval.Include(blockStart);
-                    interval.Include(position);
-                    interval.Weight += weight;
-                }
-                foreach (var definition in instruction.Definitions.OfType<VirtualRegister>())
-                {
-                    var interval = intervals[groups[definition.Id]];
-                    defined.Add(interval.Register);
-                    interval.Include(position + 1);
-                    interval.Weight += weight;
-                }
-                switch (instruction)
-                {
-                    case MachineCall or MachineRuntimeCall or MachineForeignCall:
-                        calls.Add(position);
-                        break;
-                    case MachineMove move:
-                        AddHints(intervals, groups, move);
-                        break;
-                    case MachineParallelMove parallel:
-                        foreach (var move in parallel.Moves)
-                            AddHints(intervals, groups, move);
-                        break;
-                }
-                position += 2;
-            }
-
-            // Values that pass through without being mentioned still occupy the whole block.
-            foreach (var id in Liveness.SetBits(liveOut[index]).Select(register => groups[register]))
-            {
-                if (!defined.Contains(id))
-                    intervals[id].Include(blockStart);
-                intervals[id].Include(position);
-            }
-            position += 2;
+            foreach (var successor in blocks[source].Terminator!.Successors.Where(successor => indices[successor] <= source))
+                ends[indices[successor]] = source + 1;
         }
-
-        foreach (var interval in intervals)
+        var weights = new double[blocks.Count];
+        for (var index = 0; index < blocks.Count; index++)
         {
-            var next = calls.BinarySearch(interval.Start);
-            next = next < 0 ? ~next : next;
-            interval.CrossesCall = next < calls.Count && calls[next] < interval.End;
+            var depth = 0;
+            for (var start = 0; start <= index; start++)
+                depth += ends[start] > index ? 1 : 0;
+            weights[index] = blocks[index].Terminator is MachinePanic ? 0 : Math.Pow(10, Math.Min(depth, 6));
         }
-        return intervals;
+        return weights;
     }
 
-    private static void AddHints(Interval[] intervals, int[] groups, MachineMove move)
-    {
-        if (move.Destination is VirtualRegister destination)
-            intervals[groups[destination.Id]].Hints.Add(move.Source);
-        if (move.Source is VirtualRegister source)
-            intervals[groups[source.Id]].Hints.Add(move.Destination);
-    }
-
-    /// <summary>Counts, for each block, the backward jumps in emission order that span it.</summary>
-    private static int[] ComputeLoopDepths(MachineFunction function)
-    {
-        var indices = Enumerable.Range(0, function.Blocks.Count).ToDictionary(index => function.Blocks[index].Id);
-        var depths = new int[function.Blocks.Count];
-        for (var source = 0; source < function.Blocks.Count; source++)
-        {
-            foreach (var successor in function.Blocks[source].Terminator!.Successors)
-            {
-                for (var index = indices[successor]; index <= source; index++)
-                    depths[index]++;
-            }
-        }
-        return depths;
-    }
-
-    private static bool IsCalleeSaved(PhysicalRegister register) =>
+    internal static bool IsCalleeSaved(PhysicalRegister register) =>
         register is PhysicalRegister.Rbx or >= PhysicalRegister.R12 and <= PhysicalRegister.R15;
 
     public static bool IsFloat(PhysicalRegister register) => register >= PhysicalRegister.Xmm0;

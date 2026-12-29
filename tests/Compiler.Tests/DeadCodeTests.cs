@@ -226,7 +226,7 @@ internal static class DeadCodeTests
         function = function[..function.IndexOf(".size", StringComparison.Ordinal)];
         var lines = Regex.Matches(function, @"\.loc \d+ (\d+)").Select(match => match.Groups[1].Value);
         // The jump of the 'break' has no code. All that is left of the empty 'if' is the move of 'x' into the loop. The end is the panic and the safepoint call, which are out of line.
-        Assert.Equal("2 4 6 7 8 12 8 6 7", string.Join(' ', lines));
+        Assert.Equal("2 4 6 7 8 12 6 7", string.Join(' ', lines));
     }
 
     private static IReadOnlyList<MirBasicBlock> Run(IReadOnlyList<MirBasicBlock> blocks, int? pause = null)

@@ -13,6 +13,7 @@ internal static class NativeMirTests
     [
         [.. RegisterAllocator.AllRegisters],
         [PhysicalRegister.Rsi, PhysicalRegister.Rdi, PhysicalRegister.Rcx, PhysicalRegister.Rbx, PhysicalRegister.R12],
+        [PhysicalRegister.Rax, PhysicalRegister.Rcx, PhysicalRegister.Rdx, PhysicalRegister.Rbx],
         [PhysicalRegister.Rcx, PhysicalRegister.Rbx],
         [],
     ];

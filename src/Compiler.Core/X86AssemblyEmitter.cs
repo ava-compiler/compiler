@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace Ava.Compiler;
@@ -6,13 +7,8 @@ namespace Ava.Compiler;
 /// <summary>Prints register-allocated machine IR as Intel-syntax assembly.</summary>
 internal sealed class X86AssemblyEmitter
 {
-    // Never allocated: r11 stands in when an instruction cannot take a memory operand. rax and
-    // rdx hold selected values only around calls, divisions, and returns, so parallel moves may
-    // break cycles with rax, and loads and stores may use both to reach spilled operands.
+    // Never allocated: r11 and xmm15 stand in when an instruction cannot take a memory operand, or needs one more register.
     private static readonly FixedRegister Scratch = new(PhysicalRegister.R11);
-    private static readonly FixedRegister CycleBreaker = new(PhysicalRegister.Rax);
-    private static readonly FixedRegister SpilledIndex = new(PhysicalRegister.Rax);
-    private static readonly FixedRegister SpilledValue = new(PhysicalRegister.Rdx);
     private static readonly FixedRegister FloatScratch = new(PhysicalRegister.Xmm15);
     private static readonly FixedRegister OtherFloatScratch = new(PhysicalRegister.Xmm14);
 
@@ -638,18 +634,48 @@ internal sealed class X86AssemblyEmitter
             return;
         }
         var isEncodable = source is FixedRegister or Immediate { Value: >= int.MinValue and <= int.MaxValue };
-        if (!isEncodable)
+        if (isEncodable)
         {
-            EmitMove(SpilledValue, source, store.Type.Is64Bit());
-            source = SpilledValue;
+            var address = AddressText(store.Address);
+            Line($"mov {SizeKeyword(size)} {address}, {SizedText(source, size)}");
         }
-        var address = AddressText(store.Address);
-        Line($"mov {SizeKeyword(size)} {address}, {SizedText(source, size)}");
+        else if (!store.Address.Operands.Any(operand => Locate(operand) is SpillSlot))
+        {
+            EmitMove(Scratch, source, size == 8);
+            Line($"mov {SizeKeyword(size)} {AddressText(store.Address)}, {SizedText(Scratch, size)}");
+        }
+        else if (size >= 4)
+        {
+            EmitMove(Scratch, source, size == 8);
+            EmitMove(FloatScratch, Scratch, size == 8);
+            var address = AddressText(store.Address);
+            Line($"{(size == 8 ? "movsd" : "movss")} {SizeKeyword(size)} {address}, {FloatName(FloatScratch)}");
+        }
+        else
+        {
+            // Only registers for integers can store less, so one is saved meanwhile.
+            var borrowed = new FixedRegister(PhysicalRegister.Rax);
+            var address = AddressText(store.Address);
+            Line($"lea {Text(Scratch, true)}, {address}");
+            EmitMove(FloatScratch, borrowed, is64Bit: true);
+            EmitMove(borrowed, source, is64Bit: false);
+            Line($"mov {SizeKeyword(size)} [{Text(Scratch, true)}], {SizedText(borrowed, size)}");
+            EmitMove(borrowed, FloatScratch, is64Bit: true);
+        }
     }
 
-    /// <summary>Formats an address, first loading any spilled part of it into a scratch register.</summary>
+    /// <summary>Formats an address, first loading or adding any spilled parts of it in the scratch register.</summary>
     private string AddressText(MachineAddress address)
     {
+        if (address.Index is not null && Locate(address.Index) is SpillSlot index && Locate(address.Base) is SpillSlot start)
+        {
+            EmitMove(Scratch, index, !address.IsIndex32Bit);
+            if (address.Scale != 1)
+                Line($"shl {Text(Scratch, true)}, {BitOperations.Log2((uint)address.Scale)}");
+            Line($"add {Text(Scratch, true)}, {Text(start, true)}");
+            return $"[{Text(Scratch, true)}{Offset(address.Displacement)}]";
+        }
+
         var (baseText, displacement) = address.Base switch
         {
             FrameBase { Area: FrameArea.IncomingArguments } => ("rbp", 16),
@@ -657,27 +683,32 @@ internal sealed class X86AssemblyEmitter
             FrameBase { Area: FrameArea.ReturnBuffer } => ("rbp", -ReturnBufferDepth),
             FrameBase { Area: FrameArea.ForeignCall } => ("rbp", -ForeignCallDepth),
             SymbolBase { Symbol: var name } => ($"rip + {name}", 0),
-            var register => (InRegister(register, Scratch, is64Bit: true), 0),
+            var register => (InRegister(register, is64Bit: true), 0),
         };
         displacement += address.Displacement;
         var text = baseText;
         if (address.Index is not null)
-            text += $" + {InRegister(address.Index, SpilledIndex, !address.IsIndex32Bit)}*{address.Scale}";
-        if (displacement != 0)
-            text += displacement > 0 ? $" + {Number(displacement)}" : $" - {Number(-displacement)}";
-        return $"[{text}]";
+            text += $" + {InRegister(address.Index, !address.IsIndex32Bit)}*{address.Scale}";
+        return $"[{text}{Offset(displacement)}]";
 
-        string InRegister(MachineOperand operand, FixedRegister scratch, bool is64Bit)
+        string InRegister(MachineOperand operand, bool is64Bit)
         {
             var location = Locate(operand);
             if (location is not FixedRegister)
             {
-                EmitMove(scratch, location, is64Bit);
-                location = scratch;
+                EmitMove(Scratch, location, is64Bit);
+                location = Scratch;
             }
             return Text(location, is64Bit: true);
         }
     }
+
+    private static string Offset(long value) => value switch
+    {
+        0 => "",
+        < 0 => $" - {Number(-value)}",
+        _ => $" + {Number(value)}",
+    };
 
     private void EmitParallelMove(MachineParallelMove parallel)
     {
@@ -695,10 +726,21 @@ internal sealed class X86AssemblyEmitter
                 continue;
             }
 
-            // Only cycles remain. Saving one source frees the location that another move writes.
-            var saved = pending[0];
-            EmitMove(CycleBreaker, saved.Source, saved.Is64Bit);
-            pending[0] = saved with { Source = CycleBreaker };
+            // Only cycles remain, in which each location is read once.
+            var move = pending[0];
+            if (move is { Destination: FixedRegister destination, Source: FixedRegister source } && !IsFloat(destination) && !IsFloat(source))
+            {
+                Line($"xchg {Text(destination, true)}, {Text(source, true)}");
+                pending.RemoveAt(0);
+                var other = pending.FindIndex(other => other.Source == destination);
+                pending[other] = pending[other] with { Source = source };
+                pending.RemoveAll(rest => rest.Destination == rest.Source);
+                continue;
+            }
+
+            // Saving one source frees the location that another move writes.
+            EmitMove(FloatScratch, move.Source, move.Is64Bit);
+            pending[0] = move with { Source = FloatScratch };
         }
     }
 
@@ -771,8 +813,8 @@ internal sealed class X86AssemblyEmitter
         var addend = (binary.Operator, Locate(binary.Right)) switch
         {
             (MachineBinaryOperator.Add, FixedRegister register) => $" + {Text(register, is64Bit: true)}",
-            (MachineBinaryOperator.Add, Immediate { Value: var value }) => value < 0 ? $" - {Number(-value)}" : $" + {Number(value)}",
-            (MachineBinaryOperator.Subtract, Immediate { Value: var value }) => value < 0 ? $" + {Number(-value)}" : $" - {Number(value)}",
+            (MachineBinaryOperator.Add, Immediate { Value: var value }) => Offset(value),
+            (MachineBinaryOperator.Subtract, Immediate { Value: var value }) => Offset(-value),
             _ => null,
         };
         if (addend is null)

@@ -955,9 +955,9 @@ internal static partial class Program
                 .Where(line => line.StartsWith($"{sourcePath}:", StringComparison.Ordinal))
                 .Select(line => int.Parse(line[(sourcePath.Length + 1)..].Split(' ')[0]))
                 .ToArray();
-            // Line 3 only names a constant, so it has no code. The last 9 is the out-of-line overflow panic.
+            // Line 3 only names a constant, so it has no code. The test of the loop on line 8 comes after its body. The last 9 is the out-of-line overflow panic.
             // The 2 and 8 before it are the out-of-line safepoint calls of the function and the loop. The second 5 is the empty else path, which must not map to the then body on line 6.
-            Assert.Equal("2,4,5,6,8,9,11,2,8,9", string.Join(',', lines));
+            Assert.Equal("2,4,5,6,9,8,11,2,8,9", string.Join(',', lines));
         }
         finally
         {

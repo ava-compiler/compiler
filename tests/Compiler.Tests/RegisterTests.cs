@@ -26,8 +26,8 @@ internal static class RegisterTests
         }),
         ("registers: blocks that lead to a panic come last", () =>
         {
-            var code = CodeOf("static int F(int n) { var sum = 0; while (sum < 100) { if (n < 0) { panic(); } sum = sum + n; } return sum; } static int Main() => F(42) - 84;");
-            Assert.True(code.IndexOf("call ava_panic\n", StringComparison.Ordinal) > code.IndexOf("ret", StringComparison.Ordinal), code);
+            var code = CodeOf("static int F(int[] a) { var sum = 0; while (sum < 100) { if (a[0] < 0) { panic(); } sum = sum + a[0]; } return sum; } static int Main() => F(new int[] { 42 }) - 84;");
+            Assert.True(code.IndexOf("call ava_panic\n", StringComparison.Ordinal) > code.LastIndexOf("ret", StringComparison.Ordinal), code);
         }),
         Runs("values that take each other's place", "static int Main() { var a = 1; var b = 2; var c = 3; for (var i = 0; i < 100; i++) { (a, b, c) = (b, c, a); } return a * 10 + b * 7 + c; }", 20 + 21 + 1),
         Runs("the last value and the one before", "static int F(int n) { var a = 0; var b = 1; while (n > 0) { var next = a + b; a = b; b = next; n--; } return a * 2 - b; } static int Main() => F(9) + 42 - 13;", 34 * 2 - 55 + 42 - 13),
