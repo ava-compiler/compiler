@@ -66,6 +66,17 @@ class Libraries
     }
 
     [Bench]
+    static int UpdateDictionary()
+    {
+        var sums = new Dictionary<int, int>();
+        for (var i = 0; i < 10000; i++)
+        {
+            sums[i % 100] = i;
+        }
+        return sums.Count;
+    }
+
+    [Bench]
     static int BuildText()
     {
         var builder = new TextBuilder();

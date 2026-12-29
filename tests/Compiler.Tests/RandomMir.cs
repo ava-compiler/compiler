@@ -86,12 +86,18 @@ internal sealed class RandomMir
 
     /// <summary>Requires that functions do the same after <see cref="LoopInversion"/>.</summary>
     /// <returns>How many functions it changed.</returns>
-    public static int CompareInverted(int firstSeed, int count)
+    public static int CompareInverted(int firstSeed, int count) => CompareChanged(firstSeed, count, blocks => LoopInversion.Run(blocks, Context, isForced: true));
+
+    /// <summary>Requires that functions do the same after <see cref="DeadStores"/>.</summary>
+    /// <returns>How many functions it changed.</returns>
+    public static int CompareWithoutDeadStores(int firstSeed, int count) => CompareChanged(firstSeed, count, blocks => DeadStores.Run(blocks, Context));
+
+    private static int CompareChanged(int firstSeed, int count, Func<IReadOnlyList<MirBasicBlock>, IReadOnlyList<MirBasicBlock>> pass)
     {
         var changed = 0;
         CompareRuns(firstSeed, count, blocks =>
         {
-            var result = LoopInversion.Run(blocks, Context, isForced: true);
+            var result = pass(blocks);
             changed += ReferenceEquals(result, blocks) ? 0 : 1;
             return result;
         });
@@ -142,12 +148,14 @@ internal sealed class RandomMir
         inputs.CopyTo(values, 0);
         var byId = blocks.ToDictionary(block => block.Id);
         var seen = new List<ulong>();
-        var memory = new SortedDictionary<ulong, byte>();
+        var memory = new SortedDictionary<(ulong Target, uint Place), byte>();
         var current = blocks[0];
 
-        // Objects have numbers above all arrays, whose number is their length. These can end up in arrays, so they do not
-        // depend on how many other objects there are.
+        // Objects have numbers above all arrays that are parameters, whose number is their length. These can end up in arrays,
+        // so they do not depend on how many other objects there are. New arrays have their place among these above the
+        // length, because no pass removes them.
         var created = new Dictionary<int, ulong>();
+        var arrayCount = 0UL;
         for (var step = 0; step < MaximumSteps; step++)
         {
             foreach (var (instruction, _) in current.Instructions)
@@ -158,25 +166,28 @@ internal sealed class RandomMir
                         created[allocation.Destination] = created.GetValueOrDefault(allocation.Destination) + 1;
                         values[allocation.Destination] = (1UL << 31) + (ulong)allocation.Destination * 256 + created[allocation.Destination];
                         for (var index = 0; index < 8; index++)
-                            memory[(values[allocation.Destination] << 32) + (ulong)index] = (byte)(values[allocation.TypeIndex] >> index * 8);
+                            memory[(values[allocation.Destination], (uint)index)] = (byte)(values[allocation.TypeIndex] >> index * 8);
                         break;
                     case MirSafepoint:
                         break;
                     case MirLoad load when load.Memory != MirMemory.Fixed || load.Address.Displacement == 0:
                     {
-                        var bytes = Enumerable.Range(0, load.Type.Size()).Select(index => memory.GetValueOrDefault(AddressOf(load.Address) + (ulong)index));
+                        var bytes = Enumerable.Range(0, load.Type.Size()).Select(index => memory.GetValueOrDefault(AddressOf(load.Address, index)));
                         values[load.Destination] = ConstantEvaluator.Normalize(bytes.Index().Aggregate(0UL, (bits, item) => bits | (ulong)item.Item << item.Index * 8), load.Type);
                         break;
                     }
                     case MirStore store:
                         for (var index = 0; index < store.Type.Size(); index++)
-                            memory[AddressOf(store.Address) + (ulong)index] = (byte)(values[store.Value] >> index * 8);
+                            memory[AddressOf(store.Address, index)] = (byte)(values[store.Value] >> index * 8);
                         if (store.Memory == MirMemory.Shared)
                             LetOthersRun();
                         break;
                     case MirCall call:
                         seen.AddRange(call.Arguments.Select(argument => ConstantEvaluator.Normalize(values[argument.Values[0]], ScalarType.Int)));
                         LetOthersRun();
+                        break;
+                    case MirAllocateArray allocation when values[allocation.Length] <= int.MaxValue:
+                        values[allocation.Destination] = values[allocation.Length] + (++arrayCount << 32);
                         break;
                     default:
                         if (Execute(instruction, values))
@@ -195,16 +206,18 @@ internal sealed class RandomMir
         }
         return (seen, null);
 
-        ulong AddressOf(MirAddress address) => unchecked((values[address.Base] << 32) +
-            (uint)((address.Index is int index ? values[index] * (ulong)address.Scale : 0) + (ulong)address.Displacement));
+        (ulong Target, uint Place) AddressOf(MirAddress address, int offset) =>
+            (values[address.Base], unchecked((uint)((address.Index is int index ? values[index] * (ulong)address.Scale : 0) + (ulong)(address.Displacement + offset))));
 
-        // Sees all memory but that of the objects, and changes some of it.
+        // Sees all memory but that of the objects, and changes some of it. Whether zero was stored makes no difference.
         void LetOthersRun()
         {
-            seen.Add(memory.Where(item => item.Value != 0 && item.Key >> 32 <= int.MaxValue).Aggregate(17UL, (sum, item) => unchecked((sum * 31 + item.Key) * 31 + item.Value)));
-            foreach (var place in memory.Keys.Where(key => key % 8 == 0 && key >> 32 <= int.MaxValue).ToArray())
+            seen.Add(memory.Where(item => item.Value != 0 && IsArray(item.Key.Target)).Aggregate(17UL, (sum, item) => unchecked(((sum * 31 + item.Key.Target) * 31 + item.Key.Place) * 31 + item.Value)));
+            foreach (var (place, _) in memory.Where(item => item.Value != 0 && item.Key.Place % 8 == 0 && IsArray(item.Key.Target)).ToArray())
                 memory[place] = (byte)(memory[place] + seen.Count);
         }
+
+        static bool IsArray(ulong target) => target is <= int.MaxValue or > uint.MaxValue;
     }
 
     /// <returns>How many checks that were removed ran.</returns>
@@ -613,7 +626,7 @@ internal sealed class RandomMir
             case MirBoundsCheck check:
                 return ConstantEvaluator.Succeeds(check, values[check.Index], values[check.Limit]);
             case MirLoad load:
-                values[load.Destination] = values[load.Address.Base];
+                values[load.Destination] = values[load.Address.Base] & uint.MaxValue;
                 return true;
             case MirAllocateArray allocation:
                 values[allocation.Destination] = values[allocation.Length];

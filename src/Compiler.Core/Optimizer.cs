@@ -31,6 +31,7 @@ internal static class Optimizer
     private static readonly Pass[] Passes =
     [
         CommonSubexpressions.Run,
+        DeadStores.Run,
         RangeChecks.Run,
         LoopInvariants.Run,
         ShortLoops.Run,

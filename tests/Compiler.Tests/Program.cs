@@ -820,6 +820,7 @@ internal static partial class Program
         .. DevirtualizationTests.All,
         .. DebugInfoTests.All,
         .. CommonSubexpressionsTests.All,
+        .. DeadStoresTests.All,
         .. LoopInvariantsTests.All,
         .. LoopInversionTests.All,
         .. ShortLoopsTests.All,
