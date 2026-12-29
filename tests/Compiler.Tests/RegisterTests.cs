@@ -39,6 +39,14 @@ internal static class RegisterTests
             Assert.True(addition.Success && addition.Groups[1].Value != "xmm15", code); // The emitter uses it for values in memory.
             Program.AssertProgram("", Members, 42);
         }),
+        ("registers: a function that only calls the runtime in rare cases has no frame", () =>
+        {
+            const string Members = "static int Main() { var i = 0; while (i < 42) { i++; } return i; }";
+            var code = CodeOf(Members);
+            code = code[code.IndexOf("Ava_Program_Main:", StringComparison.Ordinal)..];
+            Assert.True(code.IndexOf("push rbp", StringComparison.Ordinal) > code.IndexOf("ret", StringComparison.Ordinal), code);
+            Program.AssertProgram("", Members, 42);
+        }),
         ("registers: the check of an allocation", () =>
         {
             VirtualRegister[] registers = [new(0), new(1)];

@@ -23,6 +23,7 @@ internal sealed class X86AssemblyEmitter
     private readonly List<SlowPath> slowPaths = new();
     private readonly Dictionary<long, string> floatLabels = new();
     private readonly Dictionary<int, int> targets = new();
+    private readonly bool hasFrame;
     private int currentBlock;
 
     /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
@@ -41,6 +42,7 @@ internal sealed class X86AssemblyEmitter
         safepointReferences = Liveness.FindSafepointReferences(function);
         this.allocation = allocation;
         symbol = function.Symbol;
+        hasFrame = NeedsFrame();
     }
 
     public static string Emit(
@@ -143,9 +145,12 @@ internal sealed class X86AssemblyEmitter
         {
             output.AppendLine($"{path.Label}:");
             debugInfo.SetLocation(path.SourceOffset);
+            EmitLateFrame();
             foreach (var line in path.Code)
                 Line(line);
             RecordSafepoint(path.Safepoint, path.BlockId);
+            if (!hasFrame)
+                Line("pop rbp");
             Line($"jmp {path.ReturnLabel}");
         }
 
@@ -154,6 +159,7 @@ internal sealed class X86AssemblyEmitter
         {
             output.AppendLine($"{label}:");
             debugInfo.SetLocation(sourceOffset);
+            EmitLateFrame();
             Line($"call {PanicSymbol(kind)}");
         }
         debugInfo.EndFunction();
@@ -214,6 +220,8 @@ internal sealed class X86AssemblyEmitter
     /// </summary>
     private void EmitPrologue()
     {
+        if (!hasFrame)
+            return;
         Line("push rbp");
         Line("mov rbp, rsp");
         var frameSize = (ReturnBufferDepth + function.OutgoingArgumentSize + 15) & ~15;
@@ -221,6 +229,25 @@ internal sealed class X86AssemblyEmitter
             Line($"sub rsp, {Number(frameSize)}");
         for (var index = 0; index < allocation.SavedRegisters.Count; index++)
             Line($"mov {FrameSlot(index)}, {RegisterName(allocation.SavedRegisters[index], is64Bit: true)}");
+    }
+
+    /// <summary>
+    /// Whether the function needs its frame all the time. One that only calls the runtime in rare cases makes a frame then,
+    /// so that the collector and the trace of a panic find it and its caller.
+    /// </summary>
+    private bool NeedsFrame() =>
+        allocation.SavedRegisters.Count + allocation.SpillSlotCount + function.ReturnBufferSize + function.OutgoingArgumentSize != 0 ||
+        function.Blocks.Any(block => block.Instructions.Exists(located =>
+            located.Instruction is MachineCall or MachineRuntimeCall or MachineForeignCall or MachineAllocateArray ||
+            located.Instruction.Uses.Any(use => use is FrameBase)));
+
+    /// <summary>Makes a frame before a call into the runtime if there is none yet.</summary>
+    private void EmitLateFrame()
+    {
+        if (hasFrame)
+            return;
+        Line("push rbp");
+        Line("mov rbp, rsp");
     }
 
     private void EmitTerminator(MachineTerminator terminator, int next)
@@ -243,10 +270,12 @@ internal sealed class X86AssemblyEmitter
             case MachineReturn:
                 for (var index = 0; index < allocation.SavedRegisters.Count; index++)
                     Line($"mov {RegisterName(allocation.SavedRegisters[index], is64Bit: true)}, {FrameSlot(index)}");
-                Line("leave");
+                if (hasFrame)
+                    Line("leave");
                 Line("ret");
                 break;
             case MachinePanic panic:
+                EmitLateFrame();
                 Line($"call {PanicSymbol(panic.Kind)}");
                 break;
             default:
