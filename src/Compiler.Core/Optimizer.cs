@@ -33,6 +33,7 @@ internal static class Optimizer
         CommonSubexpressions.Run,
         RangeChecks.Run,
         LoopInvariants.Run,
+        ShortLoops.Run,
         DeadCode.Run,
     ];
 
