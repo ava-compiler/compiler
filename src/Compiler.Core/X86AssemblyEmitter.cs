@@ -23,22 +23,22 @@ internal sealed class X86AssemblyEmitter
     private readonly List<SlowPath> slowPaths = new();
     private readonly Dictionary<long, string> floatLabels = new();
     private readonly Dictionary<int, int> targets = new();
+    private int currentBlock;
 
     /// <summary>A rarely taken call into the runtime, placed after the function's normal code.</summary>
-    private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int SourceOffset);
+    private sealed record SlowPath(string Label, string ReturnLabel, string[] Code, MachineInstruction Safepoint, int BlockId, int SourceOffset);
 
     private X86AssemblyEmitter(
         StringBuilder output,
-        MachineFunction function,
         RegisterAllocation allocation,
         DebugInfo debugInfo,
         GcMetadata metadata)
     {
         this.debugInfo = debugInfo;
         this.metadata = metadata;
-        safepointReferences = Liveness.FindSafepointReferences(function);
         this.output = output;
-        this.function = function;
+        function = allocation.Function;
+        safepointReferences = Liveness.FindSafepointReferences(function);
         this.allocation = allocation;
         symbol = function.Symbol;
     }
@@ -83,7 +83,7 @@ internal sealed class X86AssemblyEmitter
             Phases.Ended?.Invoke(nameof(InstructionSelector));
             var allocation = RegisterAllocator.Allocate(function, registers);
             Phases.Ended?.Invoke(nameof(RegisterAllocator));
-            new X86AssemblyEmitter(output, function, allocation, debugInfo, metadata).EmitFunction();
+            new X86AssemblyEmitter(output, allocation, debugInfo, metadata).EmitFunction();
             Phases.Ended?.Invoke("emission");
         }
 
@@ -124,6 +124,7 @@ internal sealed class X86AssemblyEmitter
         {
             var block = blocks[index];
             var next = index + 1 < blocks.Length ? blocks[index + 1].Id : -1;
+            currentBlock = block.Id;
             output.AppendLine($"{BlockLabel(block.Id)}:");
             for (var place = 0; place < block.Instructions.Count; place++)
             {
@@ -144,7 +145,7 @@ internal sealed class X86AssemblyEmitter
             debugInfo.SetLocation(path.SourceOffset);
             foreach (var line in path.Code)
                 Line(line);
-            RecordSafepoint(path.Safepoint);
+            RecordSafepoint(path.Safepoint, path.BlockId);
             Line($"jmp {path.ReturnLabel}");
         }
 
@@ -173,6 +174,7 @@ internal sealed class X86AssemblyEmitter
     {
         foreach (var block in function.Blocks.Skip(1))
         {
+            currentBlock = block.Id;
             if (block.Terminator is MachineJump jump && block.Instructions.TrueForAll(located => HasNoCode(located.Instruction)))
                 targets.Add(block.Id, jump.Target);
         }
@@ -361,7 +363,7 @@ internal sealed class X86AssemblyEmitter
                 break;
             case MachineCall call:
                 Line($"call {call.Symbol ?? "r10"}");
-                RecordSafepoint(call);
+                RecordSafepoint(call, currentBlock);
                 break;
             case MachineRuntimeCall call:
                 Line($"call {call.Symbol}");
@@ -381,7 +383,7 @@ internal sealed class X86AssemblyEmitter
                 Line("mov eax, 8");
                 Line($"call \"{call.Symbol}\"");
                 output.AppendLine($"{ForeignReturnLabel}:");
-                RecordSafepoint(call);
+                RecordSafepoint(call, currentBlock);
                 break;
             case MachineForeignCallEnd:
                 Line($"mov r11, {ForeignCallField(0)}");
@@ -393,7 +395,7 @@ internal sealed class X86AssemblyEmitter
             case MachineAllocateArray allocate:
                 Line($"mov r11d, {Text(Locate(allocate.TypeIndex), is64Bit: false)}");
                 Line("call ava_allocate_array");
-                RecordSafepoint(allocate);
+                RecordSafepoint(allocate, currentBlock);
                 break;
             case MachineSafepoint:
                 Line("cmp DWORD PTR ava_safepoint_requested[rip], 0");
@@ -455,23 +457,23 @@ internal sealed class X86AssemblyEmitter
     {
         var label = $".L{symbol}_slow{slowPaths.Count}";
         var returnLabel = $".L{symbol}_resume{slowPaths.Count}";
-        slowPaths.Add(new SlowPath(label, returnLabel, code, safepoint, sourceOffset));
+        slowPaths.Add(new SlowPath(label, returnLabel, code, safepoint, currentBlock, sourceOffset));
         Line($"{jump} {label}");
         emitFastPath?.Invoke();
         output.AppendLine($"{returnLabel}:");
     }
 
     /// <summary>Describes the frame to the collector as of the call just emitted.</summary>
-    private void RecordSafepoint(MachineInstruction safepoint)
+    private void RecordSafepoint(MachineInstruction safepoint, int blockId)
     {
         var registers = new List<PhysicalRegister>();
         var slotDepths = new List<int>();
-        foreach (var id in safepointReferences[safepoint])
+        foreach (var location in safepointReferences[safepoint].SelectMany(id => allocation.FindReferences(id, blockId)))
         {
-            if (allocation.Locations[id] is SpillSlot slot)
+            if (location is SpillSlot slot)
                 slotDepths.Add(SpillSlotDepth(slot));
             else
-                registers.Add(((FixedRegister)allocation.Locations[id]).Register);
+                registers.Add(((FixedRegister)location).Register);
         }
         output.AppendLine($"{metadata.AddSafepoint(registers, allocation.SavedRegisters, slotDepths)}:");
     }
@@ -876,8 +878,7 @@ internal sealed class X86AssemblyEmitter
         Line($"mov {Text(destination, is64Bit)}, {Text(Scratch, is64Bit)}");
     }
 
-    private MachineOperand Locate(MachineOperand operand) =>
-        operand is VirtualRegister register ? allocation.Locations[register.Id] : operand;
+    private MachineOperand Locate(MachineOperand operand) => allocation.Locate(operand, currentBlock);
 
     private string Text(MachineOperand operand, bool is64Bit) => SizedText(operand, is64Bit ? 8 : 4);
 

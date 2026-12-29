@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 
 namespace Ava.Compiler;
@@ -8,85 +9,109 @@ namespace Ava.Compiler;
 /// </summary>
 internal static class AllocationVerifier
 {
-    [Conditional("DEBUG")]
-    public static void Check(MachineFunction function, RegisterAllocation allocation)
+    /// <summary>The virtual registers whose value is in each place, however the code is reached.</summary>
+    private sealed class State(Dictionary<MachineOperand, ImmutableHashSet<int>> contents)
     {
-        if (FindProblem(function, allocation) is { } problem)
-            throw new InvalidOperationException($"Wrong registers in {function.Symbol}: {problem}.");
+        public Dictionary<MachineOperand, ImmutableHashSet<int>> Contents { get; } = contents;
+
+        public bool Has(int register, MachineOperand location) => Contents.TryGetValue(location, out var registers) && registers.Contains(register);
+
+        /// <summary>Keeps what is also in the other state, and returns whether that is less than before.</summary>
+        public bool Restrict(State other)
+        {
+            var isLess = false;
+            foreach (var (location, registers) in Contents.ToArray())
+            {
+                var common = other.Contents.TryGetValue(location, out var others) ? registers.Intersect(others) : [];
+                isLess |= common.Count != registers.Count;
+                Contents[location] = common;
+            }
+            return isLess;
+        }
     }
 
-    public static string? FindProblem(MachineFunction function, RegisterAllocation allocation)
+    [Conditional("DEBUG")]
+    public static void Check(RegisterAllocation allocation)
     {
+        if (FindProblem(allocation) is { } problem)
+            throw new InvalidOperationException($"Wrong registers in {allocation.Function.Symbol}: {problem}.");
+    }
+
+    public static string? FindProblem(RegisterAllocation allocation)
+    {
+        var function = allocation.Function;
         var blocks = function.Blocks;
         var indices = Enumerable.Range(0, blocks.Count).ToDictionary(index => blocks[index].Id);
-        var locations = allocation.Locations;
-        var sharing = Enumerable.Range(0, locations.Count).GroupBy(register => locations[register]).ToDictionary(group => group.Key, group => group.ToArray());
-
-        // For each block, which virtual registers are in their location however the block is reached.
-        var valid = new HashSet<int>?[blocks.Count];
-        valid[0] = [];
+        var before = new State?[blocks.Count];
+        before[0] = new State([]);
         var pending = new Stack<int>([0]);
         while (pending.TryPop(out var index))
         {
-            HashSet<int> state = [.. valid[index]!];
+            var state = new State(new(before[index]!.Contents));
             foreach (var (instruction, _) in blocks[index].Instructions)
-                Execute(instruction, state);
+                Execute(instruction, state, blocks[index].Id);
             foreach (var successor in blocks[index].Terminator!.Successors.Select(successor => indices[successor]))
             {
-                if (valid[successor] is not { } known)
-                    valid[successor] = [.. state];
-                else if (known.RemoveWhere(register => !state.Contains(register)) == 0)
+                if (before[successor] is not { } known)
+                    before[successor] = new State(new(state.Contents));
+                else if (!known.Restrict(state))
                     continue;
                 pending.Push(successor);
             }
         }
 
         var references = Liveness.FindSafepointReferences(function);
-        for (var index = 0; index < blocks.Count; index++)
+        foreach (var (block, state) in blocks.Zip(before).Where(pair => pair.Second is not null))
         {
-            if (valid[index] is not { } state)
-                continue;
-            foreach (var (instruction, _) in blocks[index].Instructions)
+            foreach (var (instruction, _) in block.Instructions)
             {
                 foreach (var use in instruction.Uses.OfType<VirtualRegister>())
                 {
-                    if (!state.Contains(use.Id))
-                        return $"{instruction} in block {blocks[index].Id} reads {use}, which is not in {locations[use.Id]}";
-                    if (FixedRegisters.ChangesEarly(instruction) && FixedRegisters.ChangedBy(instruction).Any(register => locations[use.Id] == new FixedRegister(register)))
-                        return $"{instruction} in block {blocks[index].Id} changes {use} before it reads it";
+                    var location = allocation.Locate(use, block.Id);
+                    if (!state!.Has(use.Id, location))
+                        return $"{instruction} in block {block.Id} reads {use}, which is not in {location}";
+                    if (FixedRegisters.ChangesEarly(instruction) && FixedRegisters.ChangedBy(instruction).Any(register => location == new FixedRegister(register)))
+                        return $"{instruction} in block {block.Id} changes {use} before it reads it";
                 }
-                Execute(instruction, state);
-                if (instruction is ISafepoint && references[instruction].Except(instruction.Definitions.OfType<VirtualRegister>().Select(definition => definition.Id))
-                    .Where(register => !state.Contains(register)).Select(register => (int?)register).FirstOrDefault() is int lost)
-                    return $"register {lost} does not survive {instruction} in block {blocks[index].Id}";
+                Execute(instruction, state!, block.Id);
+                foreach (var reference in instruction is ISafepoint ? references[instruction] : [])
+                {
+                    foreach (var location in allocation.FindReferences(reference, block.Id).Where(location => !state!.Has(reference, location)))
+                        return $"register {reference} is not in {location} during {instruction} in block {block.Id}";
+                }
             }
         }
         return null;
 
-        void Execute(MachineInstruction instruction, HashSet<int> state)
+        void Execute(MachineInstruction instruction, State state, int blockId)
         {
             foreach (var register in FixedRegisters.ChangedBy(instruction))
-                Overwrite(new FixedRegister(register), state);
+                state.Contents.Remove(new FixedRegister(register));
             var moves = instruction switch
             {
                 MachineMove move => [move],
                 MachineParallelMove parallel => parallel.Moves,
                 _ => [],
             };
-            foreach (var definition in instruction.Definitions)
+            var results = instruction.Definitions.Select(definition => (Definition: definition, Location: allocation.Locate(definition, blockId),
+                Copied: moves.FirstOrDefault(move => move.Destination == definition) is { } move
+                    ? state.Contents.GetValueOrDefault(allocation.Locate(move.Source, blockId)) : null)).ToArray();
+            foreach (var (_, location, _) in results)
+                state.Contents.Remove(location);
+            foreach (var (definition, location, copied) in results)
             {
-                // A copy to the same place leaves what is there.
-                var location = definition is VirtualRegister { Id: var register } ? locations[register] : definition;
-                if (!moves.Any(move => move.Destination == definition && move.Source is VirtualRegister { Id: var source } && locations[source] == location))
-                    Overwrite(location, state);
+                // A new value makes the ones before useless wherever they are.
+                if (definition is VirtualRegister { Id: var register })
+                {
+                    foreach (var (other, registers) in state.Contents.ToArray())
+                        state.Contents[other] = registers.Remove(register);
+                    state.Contents[location] = (copied ?? []).Add(register);
+                }
+                else if (copied is not null)
+                {
+                    state.Contents[location] = copied;
+                }
             }
-            state.UnionWith(instruction.Definitions.OfType<VirtualRegister>().Select(definition => definition.Id));
-        }
-
-        void Overwrite(MachineOperand location, HashSet<int> state)
-        {
-            if (sharing.TryGetValue(location, out var registers))
-                state.ExceptWith(registers);
         }
     }
 }

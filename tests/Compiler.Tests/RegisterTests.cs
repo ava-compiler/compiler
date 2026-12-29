@@ -29,6 +29,36 @@ internal static class RegisterTests
             var code = CodeOf("static int F(int[] a) { var sum = 0; while (sum < 100) { if (a[0] < 0) { panic(); } sum = sum + a[0]; } return sum; } static int Main() => F(new int[] { 42 }) - 84;");
             Assert.True(code.IndexOf("call ava_panic\n", StringComparison.Ordinal) > code.LastIndexOf("ret", StringComparison.Ordinal), code);
         }),
+        ("registers: a sum that is live across a call is in a register during a loop", () =>
+        {
+            const string Members = "static double G(double x, int n) { if (n > 0) { return G(x, n - 1); } return x; } " +
+                "static double F(double[] a) { var sum = 0.0; for (var i = 0; i < 3; i++) { for (var j = 0; j < a.Length; j++) { sum += a[j]; } sum = sum + G(1.0, i); } return sum; } " +
+                "static int Main() => (int)F(new double[] { 6.0, 7.0 });";
+            var code = AvaCompiler.CompileToAssembly(Program.WrapClass(Members));
+            var addition = Regex.Match(code, @"addsd (\w+), QWORD PTR \[r\w+ \+ r\w+\*8 \+ 16\]");
+            Assert.True(addition.Success && addition.Groups[1].Value != "xmm15", code); // The emitter uses it for values in memory.
+            Program.AssertProgram("", Members, 42);
+        }),
+        ("registers: the check of an allocation", () =>
+        {
+            VirtualRegister[] registers = [new(0), new(1)];
+            var block = new MachineBlock(0) { Terminator = new MachineReturn() };
+            foreach (var register in registers)
+                block.Instructions.Add(new(new MachineMove(register, new Immediate(1), Is64Bit: false), 0));
+            block.Instructions.Add(new(new MachineCompare(registers[0], registers[1], Is64Bit: false), 0));
+            var function = new MachineFunction("F", [block], [ScalarType.Int, ScalarType.Int], 0, 0, 0);
+            Assert.True(AllocationVerifier.FindProblem(Allocate(PhysicalRegister.Rcx)) is null, "Different registers are fine.");
+            Assert.True(AllocationVerifier.FindProblem(Allocate(PhysicalRegister.Rax)) is not null, "Both are in the same register.");
+
+            RegisterAllocation Allocate(PhysicalRegister second) =>
+                new(function, [new FixedRegister(PhysicalRegister.Rax), new FixedRegister(second)], new Dictionary<int, Dictionary<int, LoopLocation>>(), [], 0);
+        }),
+        Runs("references that are in a register and a slot, or only in one of them",
+            "static int G(int n) { if (n > 0) { return G(n - 1); } return 1; } " +
+            "static int F(Node a, Node b, Node c, Node d, Node e, Node f, Node g) { var sum = 0; var last = a; for (var i = 0; i < 4; i++) { sum = sum + G(i); " +
+            "for (var j = 0; j < 5; j++) { last = new Node(j, last); sum = sum + a.N + b.N + c.N + d.N + e.N + f.N + g.N; g = f; f = last; } sum = sum + G(1) + g.N + last.N; } return sum + a.N + b.N + c.N + d.N + e.N; } " +
+            "static int Main() => F(new Node(1, null), new Node(2, null), new Node(3, null), new Node(4, null), new Node(5, null), new Node(6, null), new Node(7, null)) % 200;",
+            39, "sealed class Node(int n, Node? next) { public readonly int N = n; public readonly Node? Next = next; }"),
         Runs("values that take each other's place", "static int Main() { var a = 1; var b = 2; var c = 3; for (var i = 0; i < 100; i++) { (a, b, c) = (b, c, a); } return a * 10 + b * 7 + c; }", 20 + 21 + 1),
         Runs("the last value and the one before", "static int F(int n) { var a = 0; var b = 1; while (n > 0) { var next = a + b; a = b; b = next; n--; } return a * 2 - b; } static int Main() => F(9) + 42 - 13;", 34 * 2 - 55 + 42 - 13),
         Runs("a value that is used after the next one is known", "static int Main() { var sum = 0; var i = 0; while (i < 6) { var next = i + 1; sum = sum + i * next; i = next; } return sum - 28; }", 70 - 28),

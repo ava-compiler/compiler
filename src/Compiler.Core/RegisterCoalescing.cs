@@ -6,10 +6,10 @@ namespace Ava.Compiler;
 /// </summary>
 internal static class RegisterCoalescing
 {
-    /// <param name="ranges">Where each virtual register is live. Those of the one that stands for a group become those of the group.</param>
-    /// <param name="weights">How often each block runs. The copies that run most often come first.</param>
-    /// <returns>For each virtual register the one that stands for its group.</returns>
-    public static int[] Run(MachineFunction function, LiveRanges[] ranges, IReadOnlyList<double> weights)
+    /// <param name="ranges">Where each virtual register is live.</param>
+    /// <param name="weights">The copies that run most often come first.</param>
+    /// <returns>The group of each virtual register.</returns>
+    public static RegisterGroup[] Run(MachineFunction function, LiveRanges[] ranges, BlockWeights weights)
     {
         var groups = Enumerable.Range(0, function.RegisterTypes.Count).ToArray();
         var copies = function.Blocks.Index()
@@ -34,9 +34,13 @@ internal static class RegisterCoalescing
             groups[second] = first;
             ranges[first] = combined;
         }
+        var result = new RegisterGroup[groups.Length];
         for (var register = 0; register < groups.Length; register++)
-            groups[register] = Find(register);
-        return groups;
+        {
+            var first = Find(register);
+            result[register] = result[first] ??= new RegisterGroup(first, ranges[first]);
+        }
+        return result;
 
         int Find(int register)
         {

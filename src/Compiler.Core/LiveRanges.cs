@@ -87,6 +87,17 @@ internal sealed class LiveRanges
         }
     }
 
+    public bool Contains(int position)
+    {
+        var index = ranges.BinarySearch((position, int.MaxValue));
+        index = index < 0 ? ~index - 1 : index;
+        return index >= 0 && ranges[index].End >= position;
+    }
+
+    /// <summary>The parts from one position to another.</summary>
+    public LiveRanges Within(int start, int end) =>
+        new([.. ranges.Where(range => range.End >= start && range.Start <= end).Select(range => (Math.Max(range.Start, start), Math.Min(range.End, end)))]);
+
     /// <summary>Returns the ranges of both together, or null if some overlap.</summary>
     public LiveRanges? Combine(LiveRanges other)
     {
