@@ -88,6 +88,11 @@ _Static_assert(offsetof(struct ava_thread, next) == 0, "allocation pointer offse
 _Static_assert(offsetof(struct ava_thread, limit) == 8, "allocation limit offset");
 _Static_assert(offsetof(struct ava_thread, foreign_calls) == 16, "foreign calls offset");
 
+/* ava_allocate_array uses these too. */
+_Static_assert(offsetof(struct ava_type, size) == 0, "element size offset");
+_Static_assert(offsetof(struct ava_object, length) == 12, "array length offset");
+_Static_assert(sizeof(struct ava_object) == 16, "array elements offset");
+
 struct ava_handle {
     struct ava_object *object;
     bool pinned;
