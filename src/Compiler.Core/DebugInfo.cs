@@ -61,6 +61,9 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
     /// <summary>Says where the code that follows comes from.</summary>
     public void SetLocation(int newLocation)
     {
+        // Most instructions come from the same place as the one before.
+        if (newLocation == location && lastPosition is not null)
+            return;
         location = newLocation;
         var position = sources.Locate(locations.OffsetOf(location));
         if (position == lastPosition)

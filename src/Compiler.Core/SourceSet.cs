@@ -53,9 +53,17 @@ public sealed class SourceSet
     {
         var file = FindLast(starts, position);
         var offset = Math.Clamp(position - starts[file], 0, AllFiles[file].Text.Length);
-        var lines = lineStarts[file] ??= [0, .. AllFiles[file].Text.Index().Where(item => item.Item == '\n').Select(item => item.Index + 1)];
+        var lines = lineStarts[file] ??= FindLines(AllFiles[file].Text);
         var line = FindLast(lines, offset);
         return (file, line + 1, offset - lines[line] + 1);
+    }
+
+    private static int[] FindLines(string text)
+    {
+        var lines = new List<int> { 0 };
+        for (var end = text.IndexOf('\n'); end >= 0; end = text.IndexOf('\n', end + 1))
+            lines.Add(end + 1);
+        return [.. lines];
     }
 
     /// <summary>The index of the last start that is not after the position.</summary>
