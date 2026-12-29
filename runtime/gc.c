@@ -836,16 +836,10 @@ __attribute__((used)) void ava_runtime_allocate_array(struct context *context) {
     if (size > (size_t)(old_end - old_start))
         size = SIZE_MAX / 2;
 
-    struct ava_object *array;
-    if ((size_t)(ava_thread.limit - ava_thread.next) >= size) {
-        array = (struct ava_object *)ava_thread.next;
-        ava_thread.next += size;
-    } else {
-        enter_runtime(context);
-        array = allocate(size);
-        leave_runtime();
-        clear_allocated();
-    }
+    enter_runtime(context);
+    struct ava_object *array = allocate(size);
+    leave_runtime();
+    clear_allocated();
     array->header = type_index;
     array->length = (int32_t)length;
     context->registers[RAX] = (uint64_t)array;
@@ -891,11 +885,42 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     "ret\n" \
     ".size " name ", .-" name "\n"
 
+/* Takes the array from the thread's buffer if it fits, which only needs two registers. The length is in rax and the type
+ * index in r11. Neither factor of the size reaches 2^32, and the buffer ends far below 2^63, so nothing overflows. */
+#define ALLOCATE_ARRAY \
+    ".globl ava_allocate_array\n" \
+    ".type ava_allocate_array, @function\n" \
+    "ava_allocate_array:\n" \
+    "push rcx\n push rdx\n" \
+    "cmp rax, 0x7FFFFFFF\n" \
+    "ja 1f\n" /* Also if it is negative. */ \
+    "lea rcx, ava_types[rip]\n" \
+    "mov rcx, [rcx + r11*8]\n" \
+    "mov ecx, [rcx]\n" \
+    "imul rcx, rax\n" \
+    "add rcx, 16 + 7\n" \
+    "and rcx, -8\n" \
+    "mov rdx, fs:ava_thread@tpoff\n" \
+    "add rcx, rdx\n" \
+    "cmp rcx, fs:ava_thread@tpoff + 8\n" \
+    "ja 1f\n" \
+    "mov fs:ava_thread@tpoff, rcx\n" \
+    "mov [rdx], r11\n" \
+    "mov [rdx + 12], eax\n" \
+    "mov rax, rdx\n" \
+    "pop rdx\n pop rcx\n" \
+    "ret\n" \
+    "1:\n" \
+    "pop rdx\n pop rcx\n" \
+    "jmp ava_allocate_array_slowly\n" \
+    ".size ava_allocate_array, .-ava_allocate_array\n"
+
 __asm__(
     ".pushsection .text\n"
     ".intel_syntax noprefix\n"
     ENTRY_STUB("ava_allocate_object", "ava_runtime_allocate_object")
-    ENTRY_STUB("ava_allocate_array", "ava_runtime_allocate_array")
+    ENTRY_STUB("ava_allocate_array_slowly", "ava_runtime_allocate_array")
+    ALLOCATE_ARRAY
     ENTRY_STUB("ava_safepoint", "ava_runtime_safepoint")
     ".att_syntax prefix\n"
     ".popsection\n");

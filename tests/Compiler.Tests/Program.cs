@@ -348,6 +348,26 @@ internal static partial class Program
                 if (sum == 509500) { return 42; } return 1;
             }
             """)),
+        ("GC arrays of all sizes fit beside each other", () => AssertHeapLimited(8, """
+            static bool AreRight(byte[] a, short[] b, int[] c, long[] d, (long, long)[] e, int n) {
+                if (a.Length != n || b.Length != n + 1 || c.Length != n + 2 || d.Length != n + 3 || e.Length != n + 4) { return false; }
+                // If two of them overlap, what is written to one is found in the other.
+                for (var i = 0; i < a.Length; i++) { if (a[i] != 0) { return false; } a[i] = 255; }
+                for (var i = 0; i < b.Length; i++) { if (b[i] != 0) { return false; } b[i] = -1; }
+                for (var i = 0; i < c.Length; i++) { if (c[i] != 0) { return false; } c[i] = -1; }
+                for (var i = 0; i < d.Length; i++) { if (d[i] != 0L) { return false; } d[i] = -1L; }
+                for (var i = 0; i < e.Length; i++) { var (x, y) = e[i]; if (x != 0L || y != 0L) { return false; } e[i] = (-1L, -1L); }
+                return a.Length == n && b.Length == n + 1 && c.Length == n + 2 && d.Length == n + 3 && e.Length == n + 4;
+            }
+            static int Main() {
+                for (var round = 0; round < 200; round++) {
+                    for (var n = 0; n < 60; n++) {
+                        if (!AreRight(new byte[n], new short[n + 1], new int[n + 2], new long[n + 3], new (long, long)[n + 4], n)) { return 1; }
+                    }
+                }
+                return 42;
+            }
+            """)),
         ("GC identity hashes survive moves", () => AssertHeapLimited(8, """
             static int Main() {
                 var nodes = new Node?[2000]; var hashes = new int[2000]; var i = 0;
