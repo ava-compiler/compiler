@@ -24,9 +24,18 @@ internal static class AllocationVerifier
             {
                 var common = other.Contents.TryGetValue(location, out var others) ? registers.Intersect(others) : [];
                 isLess |= common.Count != registers.Count;
-                Contents[location] = common;
+                Set(location, common);
             }
             return isLess;
+        }
+
+        /// <summary>Places without a known value are left out, so that there is less to copy and compare.</summary>
+        public void Set(MachineOperand location, ImmutableHashSet<int> registers)
+        {
+            if (registers.IsEmpty)
+                Contents.Remove(location);
+            else
+                Contents[location] = registers;
         }
     }
 
@@ -44,9 +53,16 @@ internal static class AllocationVerifier
         var indices = Enumerable.Range(0, blocks.Count).ToDictionary(index => blocks[index].Id);
         var before = new State?[blocks.Count];
         before[0] = new State([]);
-        var pending = new Stack<int>([0]);
-        while (pending.TryPop(out var index))
+
+        // Where each virtual register has been in any state. Large functions have too many places to search them all.
+        var places = new Dictionary<int, HashSet<MachineOperand>>();
+
+        // The order of the blocks, in which most come after those that lead to them, needs the fewest visits.
+        var pending = new SortedSet<int> { 0 };
+        while (pending.Count != 0)
         {
+            var index = pending.Min;
+            pending.Remove(index);
             var state = new State(new(before[index]!.Contents));
             foreach (var (instruction, _) in blocks[index].Instructions)
                 Execute(instruction, state, blocks[index].Id);
@@ -56,7 +72,7 @@ internal static class AllocationVerifier
                     before[successor] = new State(new(state.Contents));
                 else if (!known.Restrict(state))
                     continue;
-                pending.Push(successor);
+                pending.Add(successor);
             }
         }
 
@@ -103,13 +119,27 @@ internal static class AllocationVerifier
                 // A new value makes the ones before useless wherever they are.
                 if (definition is VirtualRegister { Id: var register })
                 {
-                    foreach (var (other, registers) in state.Contents.ToArray())
-                        state.Contents[other] = registers.Remove(register);
-                    state.Contents[location] = (copied ?? []).Add(register);
+                    foreach (var other in places.GetValueOrDefault(register) ?? [])
+                    {
+                        if (state.Contents.TryGetValue(other, out var registers))
+                            state.Set(other, registers.Remove(register));
+                    }
+                    Put((copied ?? []).Add(register), location);
                 }
                 else if (copied is not null)
                 {
-                    state.Contents[location] = copied;
+                    Put(copied, location);
+                }
+            }
+
+            void Put(ImmutableHashSet<int> registers, MachineOperand location)
+            {
+                state.Set(location, registers);
+                foreach (var register in registers)
+                {
+                    if (!places.TryGetValue(register, out var known))
+                        places.Add(register, known = []);
+                    known.Add(location);
                 }
             }
         }
