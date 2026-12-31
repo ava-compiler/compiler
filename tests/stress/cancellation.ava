@@ -1,0 +1,79 @@
+// A group is canceled at the moment when something that a task in it waits for is ready. The task gets that, because it
+// must be disposed of, and passes it on to an inner function. It must then wait for that function to end.
+using Ava.Threading;
+
+// Tasks share it, as they do files.
+unsafe class Resource : IDisposable, ISendable
+{
+    public bool IsDisposed;
+    public void Dispose() { IsDisposed = true; }
+}
+
+class Use(Resource resource) : IDisposable
+{
+    readonly Resource resource = resource;
+
+    public void Dispose()
+    {
+        if (resource.IsDisposed) { Failures.Count.Add(1); }
+    }
+}
+
+class Failures { public static readonly AtomicInt Count = new AtomicInt(0); }
+
+class Program
+{
+    static int Number(string text) => text.ParseInt() switch { Some(var n) => n, None => panic() };
+
+    static int Work(int amount)
+    {
+        var sum = 0;
+        for (var i = 0; i < amount; i++) { sum = (sum + i) % 1000; }
+        return sum;
+    }
+
+    static async Task<int> Inner(Resource resource, Task<int> working)
+    {
+        using var use = new Use(resource);
+        return await working;
+    }
+
+    static async Task<int> Outer(Task<Resource> opening, Task<int> working)
+    {
+        using var resource = await opening;
+        return await Inner(resource, working);
+    }
+
+    static async Task<Resource> Open(Channel<int> start)
+    {
+        await start.Receive();
+        return new Resource();
+    }
+
+    static async Task<int> Main(string[] args)
+    {
+        var rounds = Number(args[1]);
+        for (var round = 0; round < rounds; round++)
+        {
+            var amount = (round * 3701 + Number(args[0]) * 101) % 60000;
+            await TaskGroup.Open(async outside =>
+            {
+                var start = new Channel<int>(1);
+                var opening = Open(start);
+                await TaskGroup.Open(async group =>
+                {
+                    var working = group.Run(() => Work(100000));
+                    var task = group.RunAsync(() => Outer(opening, working));
+                    var starter = outside.RunAsync(() => start.Send(1));
+                    Work(amount);
+                    group.Cancel();
+                    await task.Outcome();
+                    return 0;
+                });
+                return 0;
+            });
+        }
+        if (Failures.Count.Load() != 0) { return 1; }
+        return 42;
+    }
+}

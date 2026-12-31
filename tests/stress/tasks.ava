@@ -1,0 +1,193 @@
+// Tasks send numbers through channels, share locks of each kind, wait, block, and get canceled at random. In the end,
+// everything that was sent must have arrived, and nothing may still be running.
+using Ava.Threading;
+
+class Random(int seed)
+{
+    long state = (long)(seed % 1000000 + 1) * 48271L % 2147483647L;
+
+    public int Next(int limit)
+    {
+        state = state * 48271L % 2147483647L;
+        return (int)(state % (long)limit);
+    }
+}
+
+class Count { public int Value; public bool IsUsed; }
+
+class State
+{
+    public static readonly AtomicInt Running = new AtomicInt(0);
+    public static readonly AtomicInt Added = new AtomicInt(0);
+}
+
+class Running : IDisposable
+{
+    public Running() { State.Running.Add(1); }
+    public void Dispose() { State.Running.Add(-1); }
+}
+
+class Program
+{
+    [Import("usleep"), Blocking]
+    static extern int Sleep(uint microseconds);
+
+    static int Number(string text) => text.ParseInt() switch { Some(var n) => n, None => panic() };
+
+    static async Task Pause(int kind)
+    {
+        if (kind < 3) { await Task.Delay(kind); }
+        else if (kind == 3) { unsafe { Sleep(50u); } }
+        else if (kind == 4) { await Task.CheckCanceled(); }
+    }
+
+    static async Task<int> Send(Channel<int> channel, int seed, int count)
+    {
+        using var running = new Running();
+        var random = new Random(seed);
+        var sum = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var number = random.Next(1000);
+            if (!await channel.Send(number)) { panic(); }
+            sum += number;
+            if (random.Next(20) == 0) { await Pause(random.Next(5)); }
+        }
+        return sum;
+    }
+
+    static async Task<int> Receive(Channel<int> channel, int seed)
+    {
+        using var running = new Running();
+        var random = new Random(seed);
+        var sum = 0;
+        while (await channel.Receive() is Some(var number))
+        {
+            sum += number;
+            if (random.Next(20) == 0) { await Pause(random.Next(5)); }
+        }
+        return sum;
+    }
+
+    static async Task<int> TestChannel(int seed)
+    {
+        var random = new Random(seed);
+        var channel = new Channel<int>(random.Next(5) + 1);
+        return await TaskGroup.Open(async group =>
+        {
+            var receivers = new Task<int>[random.Next(4) + 1](i => group.RunAsync(() => Receive(channel, seed + i)));
+            var senders = new Task<int>[random.Next(4) + 1](i => group.RunAsync(() => Send(channel, seed + 10 + i, 200)));
+            var sent = 0;
+            foreach (var sender in senders) { sent += await sender; }
+            channel.Close();
+            var received = 0;
+            foreach (var receiver in receivers) { received += await receiver; }
+            return sent - received;
+        });
+    }
+
+    static async Task<int> Change(Count count, int kind)
+    {
+        if (count.IsUsed) { panic(); }
+        count.IsUsed = true;
+        using var end = new Unuse(count);
+        var before = count.Value;
+        await Pause(kind);
+        count.Value = before + 1;
+        State.Added.Add(1);
+        return 0;
+    }
+
+    static int ChangeNow(Count count)
+    {
+        if (count.IsUsed) { panic(); }
+        count.IsUsed = true;
+        count.Value++;
+        State.Added.Add(1);
+        count.IsUsed = false;
+        return 0;
+    }
+
+    static async Task<int> UseLocks(Lock<Count> standard, Lock<Count> fair, Lock<Count> spin, int seed)
+    {
+        using var running = new Running();
+        var random = new Random(seed);
+        for (var i = 0; i < 60; i++)
+        {
+            var kind = random.Next(8);
+            var chosen = random.Next(5);
+            if (chosen == 0) { await standard.WithAsync(async count => await Change(count, kind)); }
+            else if (chosen == 1) { await fair.WithAsync(async count => await Change(count, kind)); }
+            else if (chosen == 2) { standard.With(count => ChangeNow(count)); }
+            else if (chosen == 3) { fair.With(count => ChangeNow(count)); }
+            else { spin.With(count => ChangeNow(count)); }
+        }
+        return 0;
+    }
+
+    // Some of the tasks are canceled while they have a lock or wait for one.
+    static async Task<int> TestLocks(int seed)
+    {
+        var random = new Random(seed);
+        var before = State.Added.Load();
+        var standard = new Lock<Count>(() => new Count());
+        var fair = new Lock<Count>(() => new Count(), LockKind.Fair);
+        var spin = new Lock<Count>(() => new Count(), LockKind.Spin);
+        await TaskGroup.Open(async outer =>
+        {
+            var patient = outer.RunAsync(() => UseLocks(standard, fair, spin, seed + 7));
+            var time = random.Next(6) + 1;
+            await Task.Timeout(time, () => TaskGroup.Open(async group =>
+            {
+                var tasks = new Task<int>[6](i => group.RunAsync(() => UseLocks(standard, fair, spin, seed + i)));
+                foreach (var task in tasks) { await task; }
+                return 0;
+            }));
+            return await patient;
+        });
+        var sum = standard.With(count => count.Value) + fair.With(count => count.Value) + spin.With(count => count.Value);
+        return State.Added.Load() - before - sum;
+    }
+
+    // Groups in groups, where one somewhere is canceled.
+    static async Task<int> Tree(int seed, int depth)
+    {
+        using var running = new Running();
+        var random = new Random(seed);
+        if (depth == 0)
+        {
+            await Pause(random.Next(5));
+            return 1;
+        }
+        var canceled = random.Next(6) == 0;
+        return await TaskGroup.Open(async group =>
+        {
+            var parts = new Task<int>[3](i => group.RunAsync(() => Tree(seed * 3 + i, depth - 1)));
+            if (canceled) { group.Cancel(); }
+            var sum = 0;
+            foreach (var part in parts) { sum += await part.Outcome() switch { Some(var n) => n, None => 0 }; }
+            return sum;
+        });
+    }
+
+    static async Task<int> Main(string[] args)
+    {
+        var random = new Random(Number(args[0]));
+        var rounds = Number(args[1]);
+        for (var round = 0; round < rounds; round++)
+        {
+            var seed = random.Next(1000000);
+            if (await TestChannel(seed) != 0) { return 1; }
+            if (await TestLocks(seed) != 0) { return 2; }
+            await Task.Timeout(random.Next(20) + 1, () => Tree(seed, 4));
+            if (State.Running.Load() != 0) { return 3; }
+        }
+        return 42;
+    }
+}
+
+class Unuse(Count count) : IDisposable
+{
+    readonly Count count = count;
+    public void Dispose() { count.IsUsed = false; }
+}

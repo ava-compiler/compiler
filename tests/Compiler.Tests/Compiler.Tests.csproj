@@ -10,6 +10,7 @@
   <ItemGroup>
     <None Include="../../LANGUAGE.md" Link="LANGUAGE.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../conformance/**/*.ava" LinkBase="conformance" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../stress/*.ava" LinkBase="stress" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../examples/*.ava" LinkBase="examples" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

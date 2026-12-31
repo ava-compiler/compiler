@@ -830,6 +830,7 @@ internal static partial class Program
         .. NativeMirTests.All,
         .. ConstantDivisionTests.All,
         .. FuzzTests.All,
+        .. StressTests.All,
     ];
 
     // Every native test also runs with these, so spilling is covered by small programs.
@@ -839,11 +840,13 @@ internal static partial class Program
         [PhysicalRegister.Rsi, PhysicalRegister.Rbx],
     ];
 
-    /// <param name="arguments">Optionally, text that the names of the tests to run must contain, or a part of them such as '1/2'. 'fuzz 0 60' tries changed programs for 60 s from seed 0.</param>
+    /// <param name="arguments">Optionally, text that the names of the tests to run must contain, or a part of them such as '1/2'. 'fuzz 0 60' tries changed programs for 60 s from seed 0, and 'stress 0 60' does the same with the programs in tests/stress.</param>
     public static int Main(string[] arguments)
     {
         if (arguments is ["fuzz", .. var fuzzing] && fuzzing.Length != 0)
             return FuzzTests.RunLong(fuzzing);
+        if (arguments is ["stress", _, _, ..])
+            return StressTests.RunLong(arguments[1..]);
         var failures = 0;
         var tests = Tests.Concat(ForeignTests).Concat(ConformanceTests.FindAll()).Concat(FindDocumentExamples()).Concat(FindExamplePrograms()).ToArray();
         if (arguments is [var part] && part.Split('/') is [var first, var second] && int.TryParse(first, out var number) && int.TryParse(second, out var count))

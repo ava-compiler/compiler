@@ -1,0 +1,53 @@
+// At every moment some large array may not move. Others must be able to use the memory in front of it, because the program
+// would otherwise need more and more, although it keeps almost nothing.
+class Program
+{
+    [Import("usleep"), Blocking]
+    static extern int Sleep(uint microseconds);
+
+    static int Number(string text) => text.ParseInt() switch { Some(var n) => n, None => panic() };
+
+    static int Work(int task, int rounds)
+    {
+        var kept = new int[]?[10];
+        for (var round = 0; round < rounds; round++)
+        {
+            var id = task * 1000000 + round;
+            var buffer = new int[300000 + round % 7 * 50000];
+            unsafe
+            {
+                fixed (int* start = buffer)
+                {
+                    *start = id;
+                    start[buffer.Length - 1] = id;
+                    Sleep((uint)(100 + task * 37));
+                    if (buffer[0] != id || buffer[buffer.Length - 1] != id || buffer[1] != 0) { return 1; }
+                }
+            }
+            // Small ones that become old fill what is left between the large ones.
+            var small = new int[1000](id);
+            kept[round % kept.Length] = small;
+            if (kept[(round + 1) % kept.Length] is int[] old)
+            {
+                foreach (var number in old) { if (number != old[0]) { return 2; } }
+                if (old[0] != id - 9) { return 3; }
+            }
+        }
+        return 0;
+    }
+
+    static async Task<int> Main(string[] args)
+    {
+        var rounds = Number(args[1]);
+        return await TaskGroup.Open(async group =>
+        {
+            var tasks = new Task<int>[8](i => group.Run(() => Work(i, rounds)));
+            foreach (var task in tasks)
+            {
+                var problem = await task;
+                if (problem != 0) { return problem; }
+            }
+            return 42;
+        });
+    }
+}

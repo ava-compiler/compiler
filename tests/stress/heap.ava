@@ -1,0 +1,219 @@
+// Tasks change graphs of objects of all kinds at random. Next to each graph, arrays of numbers say what must be in it.
+using Ava.Collections;
+using Ava.Threading;
+
+abstract class Item(int id)
+{
+    public readonly int Id = id;
+    public Item? Other;
+    public abstract bool IsIntact();
+}
+
+class Numbers(int id, int length) : Item(id)
+{
+    readonly int[] numbers = new int[length](i => id + i % 1000);
+
+    public override bool IsIntact()
+    {
+        // Looking at all of a large array each time would leave no time for anything else.
+        var step = numbers.Length / 64 + 1;
+        for (var i = 0; i < numbers.Length; i += step)
+        {
+            if (numbers[i] != Id + i % 1000) { return false; }
+        }
+        return numbers.Length == 0 || numbers[numbers.Length - 1] == Id + (numbers.Length - 1) % 1000;
+    }
+
+    // Allocates while the array may not move.
+    public bool StaysInPlace()
+    {
+        unsafe
+        {
+            fixed (int* start = numbers)
+            {
+                for (var i = 0; i < 50; i++)
+                {
+                    var junk = new int[i];
+                    if (junk.Length != 0 && junk[i - 1] != 0) { return false; }
+                    if (numbers.Length != 0 && *start != Id) { return false; }
+                }
+                // These are so large that they soon make the collector go through old objects too.
+                for (var i = 0; i < 3; i++)
+                {
+                    var large = new int[100000];
+                    if (large[99999] != 0) { return false; }
+                }
+                fixed (int* again = numbers) { return start == again; }
+            }
+        }
+    }
+}
+
+struct Pair { public byte Small; public string Text; public long Wide; public Item? Item; public Pair(int id, Item? item) { Small = (byte)(id % 256); Text = "p" + id.ToString(); Wide = (long)id * 5L; Item = item; } }
+
+class Pairs(int id, int length) : Item(id)
+{
+    readonly Pair[] pairs = new Pair[length](i => new Pair(id + i, null));
+
+    public void Link(int index, Item? item)
+    {
+        if (pairs.Length != 0) { pairs[index % pairs.Length].Item = item; }
+    }
+
+    public override bool IsIntact()
+    {
+        for (var i = 0; i < pairs.Length; i++)
+        {
+            var pair = pairs[i];
+            if (pair.Small != (byte)((Id + i) % 256) || pair.Text != "p" + (Id + i).ToString() || pair.Wide != (long)(Id + i) * 5L) { return false; }
+            if (pair.Item is Item item && item.Id < 0) { return false; }
+        }
+        return true;
+    }
+}
+
+union Content { Empty, Text(string text), Call(() -> int call), Both(string text, int[] numbers) }
+
+class Mixed(int id) : Item(id)
+{
+    readonly Content content = Create(id);
+    readonly Dictionary<string, int> names = CreateNames(id);
+
+    static Content Create(int id) => (id % 4) switch
+    {
+        0 => Content.Empty,
+        1 => Content.Text("text " + id.ToString()),
+        2 => Content.Call(() => id * 2),
+        _ => Content.Both("both " + id.ToString(), new int[] { id, id + 1 }),
+    };
+
+    static Dictionary<string, int> CreateNames(int id)
+    {
+        var names = new Dictionary<string, int>();
+        for (var i = 0; i < id % 7; i++) { names[id.ToString() + "-" + i.ToString()] = i; }
+        return names;
+    }
+
+    public override bool IsIntact()
+    {
+        for (var i = 0; i < Id % 7; i++)
+        {
+            if (names[Id.ToString() + "-" + i.ToString()] != i) { return false; }
+        }
+        return content switch
+        {
+            Empty => Id % 4 == 0,
+            Text(var text) => text == "text " + Id.ToString(),
+            Call(var call) => call() == Id * 2,
+            Both(var text, var numbers) => text == "both " + Id.ToString() && numbers[0] == Id && numbers[1] == Id + 1,
+        };
+    }
+}
+
+class Random(int seed)
+{
+    long state = (long)(seed % 1000000 + 1) * 48271L % 2147483647L;
+
+    public int Next(int limit)
+    {
+        state = state * 48271L % 2147483647L;
+        return (int)(state % (long)limit);
+    }
+}
+
+class Graph(int seed)
+{
+    readonly Random random = new Random(seed);
+    readonly Item?[] items = new Item?[300];
+    readonly int[] ids = new int[300];       // Of each item, or 0.
+    readonly int[] others = new int[300];    // Of the item that each refers to, or 0.
+    int lastId = seed % 1000 * 1000000;
+
+    Item Create()
+    {
+        lastId++;
+        var kind = random.Next(100);
+        if (kind < 40) { return new Numbers(lastId, random.Next(40)); }
+        if (kind < 45) { return new Numbers(lastId, random.Next(5000)); }
+        if (kind == 45) { return new Numbers(lastId, 200000 + random.Next(300000)); }
+        if (kind < 70) { return new Pairs(lastId, random.Next(20)); }
+        return new Mixed(lastId);
+    }
+
+    public int Run(int steps)
+    {
+        for (var step = 0; step < steps; step++)
+        {
+            var index = random.Next(items.Length);
+            var action = random.Next(100);
+            if (action < 45)
+            {
+                var item = Create();
+                items[index] = item;
+                ids[index] = item.Id;
+                others[index] = 0;
+                // The array is still new, but the object that refers to it may become old meanwhile.
+                if (action == 0 && item is Numbers added && !added.StaysInPlace()) { return 2; }
+            }
+            else if (action < 55)
+            {
+                items[index] = null;
+                ids[index] = 0;
+                others[index] = 0;
+            }
+            else if (action < 80)
+            {
+                // Old objects get to refer to new ones and the other way around.
+                var from = random.Next(items.Length);
+                if (items[from] is Item source)
+                {
+                    source.Other = items[index];
+                    others[from] = ids[index];
+                    if (source is Pairs pairs) { pairs.Link(random.Next(100), items[index]); }
+                }
+            }
+            else if (action < 82)
+            {
+                if (items[index] is Numbers numbers && !numbers.StaysInPlace()) { return 2; }
+            }
+            else if (!IsIntact(index)) { return 1; }
+        }
+        for (var index = 0; index < items.Length; index++)
+        {
+            if (!IsIntact(index)) { return 1; }
+        }
+        return 0;
+    }
+
+    bool IsIntact(int index)
+    {
+        if (items[index] is Item item)
+        {
+            if (item.Id != ids[index] || !item.IsIntact()) { return false; }
+            if (item.Other is Item other) { return other.Id == others[index] && other.IsIntact(); }
+            return others[index] == 0;
+        }
+        return ids[index] == 0;
+    }
+}
+
+class Program
+{
+    static int Number(string text) => text.ParseInt() switch { Some(var n) => n, None => panic() };
+
+    static async Task<int> Main(string[] args)
+    {
+        var seed = Number(args[0]);
+        var steps = Number(args[1]);
+        return await TaskGroup.Open(async group =>
+        {
+            var tasks = new Task<int>[6](i => group.Run(() => new Graph(seed * 10 + i).Run(steps)));
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                var result = await tasks[i];
+                if (result != 0) { return result; }
+            }
+            return 42;
+        });
+    }
+}

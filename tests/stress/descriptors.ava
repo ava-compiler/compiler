@@ -1,0 +1,130 @@
+// Tasks send bytes through many pairs of sockets at once, in both directions, so that two tasks wait for each descriptor.
+// They often give up and try again.
+using Ava.Threading;
+
+class Random(int seed)
+{
+    long state = (long)(seed % 1000000 + 1) * 48271L % 2147483647L;
+
+    public int Next(int limit)
+    {
+        state = state * 48271L % 2147483647L;
+        return (int)(state % (long)limit);
+    }
+}
+
+class Program
+{
+    [Import("socketpair")]
+    static extern int CreatePair(int domain, int type, int protocol, int* ends);
+
+    [Import("read")]
+    static extern long Read(int descriptor, byte* buffer, ulong size);
+
+    [Import("write")]
+    static extern long Write(int descriptor, byte* buffer, ulong size);
+
+    [Import("close")]
+    static extern int Close(int descriptor);
+
+    static int Number(string text) => text.ParseInt() switch { Some(var n) => n, None => panic() };
+
+    static async Task<int> Send(int descriptor, int seed, int total)
+    {
+        var random = new Random(seed);
+        var sent = 0;
+        while (sent < total)
+        {
+            // More than a socket holds, so that this must wait.
+            var size = random.Next(100000) + 1;
+            if (size > total - sent) { size = total - sent; }
+            var start = sent;
+            var bytes = new byte[size](i => (byte)((start + i) % 251));
+            var written = 0L;
+            unsafe { fixed (byte* first = bytes) { written = Write(descriptor, first, (ulong)size); } }
+            if (written > 0L) { sent += (int)written; }
+            else if (random.Next(3) == 0) { await Task.Timeout(1, () => Task.UntilWritable(descriptor)); }
+            else { await Task.UntilWritable(descriptor); }
+        }
+        return 0;
+    }
+
+    static async Task<int> Receive(int descriptor, int seed, int total)
+    {
+        var random = new Random(seed);
+        var received = 0;
+        while (received < total)
+        {
+            var bytes = new byte[random.Next(70000) + 1];
+            var count = 0L;
+            unsafe { fixed (byte* first = bytes) { count = Read(descriptor, first, (ulong)bytes.Length); } }
+            if (count == 0L) { return 2; }
+            if (count > 0L)
+            {
+                for (var i = 0; i < (int)count; i++)
+                {
+                    if ((int)bytes[i] != (received + i) % 251) { return 1; }
+                }
+                received += (int)count;
+            }
+            else if (random.Next(3) == 0) { await Task.Timeout(1, () => Task.UntilReadable(descriptor)); }
+            else { await Task.UntilReadable(descriptor); }
+        }
+        return 0;
+    }
+
+    static async Task<int> Use(int seed, int most)
+    {
+        var ends = new int[2];
+        unsafe
+        {
+            // These are AF_UNIX, and SOCK_STREAM with SOCK_NONBLOCK and SOCK_CLOEXEC.
+            fixed (int* start = ends) { if (CreatePair(1, 526337, 0, start) != 0) { return 3; } }
+        }
+        var random = new Random(seed);
+        var there = random.Next(most);
+        var back = random.Next(most);
+        var left = ends[0];
+        var right = ends[1];
+        var result = await TaskGroup.Open(async group =>
+        {
+            var tasks = new Task<int>[]
+            {
+                group.RunAsync(() => Send(left, seed + 1, there)),
+                group.RunAsync(() => Receive(right, seed + 2, there)),
+                group.RunAsync(() => Send(right, seed + 3, back)),
+                group.RunAsync(() => Receive(left, seed + 4, back)),
+            };
+            foreach (var task in tasks)
+            {
+                var problem = await task;
+                if (problem != 0) { return problem; }
+            }
+            return 0;
+        });
+        unsafe { Close(left); Close(right); }
+        return result;
+    }
+
+    static async Task<int> Main(string[] args)
+    {
+        var random = new Random(Number(args[0]));
+        var most = Number(args[1]) * 100;
+        for (var round = 0; round < 5; round++)
+        {
+            var seed = random.Next(1000000);
+            var result = await TaskGroup.Open(async group =>
+            {
+                var tasks = new Task<int>[20](i => group.RunAsync(() => Use(seed + i * 10, most)));
+                foreach (var task in tasks)
+                {
+                    var problem = await task;
+                    if (problem != 0) { return problem; }
+                }
+                return 0;
+            });
+            if (result != 0) { return result; }
+        }
+        return 42;
+    }
+}
