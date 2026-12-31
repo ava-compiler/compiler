@@ -76,7 +76,7 @@ class Program
 }
 ```
 
-Only the instantiations that a program uses are compiled. Each value-type argument gets code of its own. All reference types share one copy, which receives a hidden pointer, in `r10`, to a dictionary with whatever depends on the actual types: type indexes, dispatch tables, static fields, and the dictionaries of the functions it calls.
+Only the instantiations that a program uses are compiled. Each value-type argument gets code of its own. Reference types share one copy, which receives a hidden pointer, in `r10`, to a dictionary with whatever depends on the actual types: type indexes, dispatch tables, static fields, and the dictionaries of the functions it calls. If the program uses a function with only one set of reference types, there is nothing to share, so its code is made for these types and needs no dictionary.
 
 An interface, virtual, or function-value call loads the target from a table indexed by the object's type. When a type parameter turns out to be a struct, the call is direct and nothing is boxed.
 
@@ -163,7 +163,7 @@ benchmarks/run.sh
 - The unit type `()`, which is the same type as `void`.
 - System V passing and returning of structs, tuples, and slices.
 - Explicit x86-64 machine IR between MIR and assembly, with φ-nodes lowered to parallel moves.
-- Linear-scan register allocation over 11 general and 14 floating-point registers, with callee-saved registers for values live across calls. Floating-point values that are live across calls are kept on the stack.
+- Register allocation over 13 general and 14 floating-point registers by exact live ranges, with callee-saved registers for values live across calls. What does not get one, like every floating-point value that is live across calls, is kept on the stack, but still in a register during loops without calls if one is free.
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
 - Statement-level DWARF line tables that map native code back to the `.ava` source.
 
