@@ -45,14 +45,23 @@ internal unsafe abstract class Work : Shared, ISendable
         {
             var previous = Runtime.FindTaskGroup();
             Runtime.SetTaskGroup(group);
-            isPausing = false;
-            run();
+            RunBody(run);
             while (isPausing && !TryPause())
             {
-                isPausing = false;
-                run();
+                RunBody(run);
             }
             Runtime.SetTaskGroup(previous);
+        }
+    }
+
+    // A thread may still be about to wake this task for what it waited for before, although it has been canceled and
+    // gone on since. An 'await' would then take what it waits for now to be canceled, so this waits on instead.
+    void RunBody(() -> void run)
+    {
+        isPausing = awaited is Work work && !work.isFinished && MustWaitFor(work);
+        if (!isPausing)
+        {
+            run();
         }
     }
 
