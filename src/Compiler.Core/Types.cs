@@ -202,13 +202,31 @@ internal abstract class AvaType : IEquatable<AvaType>
     protected static AvaType[] RewriteAll(IEnumerable<AvaType> types, Func<AvaType, AvaType?> replace) =>
         types.Select(type => type.Rewrite(replace)).ToArray();
 
-    /// <summary>
-    /// Far more parts than programs write by hand, so reaching this means that a generic type or
-    /// function uses itself with ever larger type arguments.
-    /// </summary>
-    public const int MaximumParts = 200;
+    // More than any tuple with as many fields as are allowed.
+    private const int MaximumParts = 2 * AggregateType.MaximumFields;
+    private const int MaximumDepth = 100;
 
-    public int CountParts()
+    /// <summary>
+    /// Whether these are far larger than what programs write by hand, which means that a generic type or function uses
+    /// itself with ever larger type arguments. These are always deeper as well, and that shows sooner than their size.
+    /// </summary>
+    public static bool AreEndless(IReadOnlyList<AvaType> types) =>
+        types.Sum(type => type.CountParts()) > MaximumParts || types.Any(type => type.FindDepth() > MaximumDepth);
+
+    private int FindDepth()
+    {
+        var deepest = 0;
+        Rewrite(part =>
+        {
+            if (ReferenceEquals(part, this))
+                return null;
+            deepest = Math.Max(deepest, part.FindDepth());
+            return part;
+        });
+        return deepest + 1;
+    }
+
+    private int CountParts()
     {
         var count = 0;
         Rewrite(_ =>
@@ -346,9 +364,22 @@ internal interface IFieldContainer
     IReadOnlyList<Field> Fields { get; }
 }
 
+/// <summary>
+/// A tuple, struct, or union has too many fields. Whoever knows what the compiler is working on makes this a
+/// <see cref="CompilationException"/> with its position.
+/// </summary>
+internal sealed class ValueTooLargeException : Exception
+{
+    public CompilationException At(int position) => new(
+        $"A tuple, struct, or union here has more than {AggregateType.MaximumFields} fields, counting those inside of others. Use an array or a class.", position);
+}
+
 /// <summary>A value type made of fields.</summary>
 internal abstract class AggregateType : AvaType, IFieldContainer
 {
+    /// <summary>How many fields a value can have, with those inside of others (D264).</summary>
+    public const int MaximumFields = 1000;
+
     private FieldLayout? layout;
 
     /// <summary>Known before layout, so that types can refer to each other through references.</summary>
@@ -356,7 +387,25 @@ internal abstract class AggregateType : AvaType, IFieldContainer
 
     protected virtual int MaximumAlignment => int.MaxValue;
 
-    private FieldLayout Layout => layout ??= new FieldLayout(Declarations, MaximumAlignment);
+    private FieldLayout Layout => layout ??= CreateLayout();
+
+    /// <summary>The fields with those inside of them, where each value without fields counts as one.</summary>
+    private int fieldCount;
+
+    private FieldLayout CreateLayout()
+    {
+        // Every type inside has at most the maximum, so this ends soon even if each is twice in the next one.
+        var count = 0;
+        foreach (var field in Declarations)
+        {
+            _ = (field.Type as AggregateType)?.Layout;
+            count += Math.Max(1, (field.Type as AggregateType)?.fieldCount ?? 1);
+            if (count > MaximumFields)
+                throw new ValueTooLargeException();
+        }
+        fieldCount = count;
+        return new FieldLayout(Declarations, MaximumAlignment);
+    }
 
     /// <summary>Whether fields share bytes, as in a C union.</summary>
     public bool HasOverlap => Layout.HasOverlap;

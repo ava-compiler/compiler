@@ -752,7 +752,7 @@ class Account(string owner)
 - **Default constructor:** a class without constructors gets a public one without parameters. Declared constructors are private unless marked otherwise.
 - **Initialization:** a constructor must assign every field that has no zero value and no initializer. Until then it cannot use `this` other than to access fields.
 - **`readonly` fields** can be assigned only during construction. What they refer to can still change, unless its type is [readonly](#readonly-types).
-- **Static fields** must be `readonly`, have an initializer, and have a [sendable](#sendable-and-readonly-types) type. They are initialized before `Main`, in the order that their dependencies require. A cycle is an error.
+- **Static fields** must be `readonly` and have a [sendable](#sendable-and-readonly-types) type. They need an initializer unless the type has a [zero value](#zero-values). They are initialized before `Main`, in the order that their dependencies require. A cycle is an error.
 
 ## Structs
 
@@ -784,6 +784,8 @@ class Program
 ```
 
 A struct is copied when assigned, passed, or returned. Its methods work on a copy, so they cannot change its fields; change them from outside, or return a new value. Structs can implement interfaces but have no inheritance and no property setters. `new Point()` gives the zero value if every field has one.
+
+Structs, tuples, and unions can have up to 1,000 fields, counting those inside of others.
 
 ## Enums
 

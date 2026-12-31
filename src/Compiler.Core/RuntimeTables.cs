@@ -57,7 +57,7 @@ internal sealed record ResourceEntity(AvaType Type, AvaType? Disposable) : Runti
     private bool HoldsResource(AvaType type, HashSet<AvaType> visited)
     {
         // A struct can have a list of itself, even with ever larger type arguments.
-        if (!visited.Add(type) || type.CountParts() > AvaType.MaximumParts)
+        if (!visited.Add(type) || AvaType.AreEndless([type]))
             return false;
         if (type.FindInterfaces().Contains(Disposable))
             return true;

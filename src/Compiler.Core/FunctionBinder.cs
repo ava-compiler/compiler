@@ -672,7 +672,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private void BindStatement(StatementSyntax statement, FlowState flow, List<HirStatement> output)
     {
         Nesting.Check(++depth, statement.Position);
-        BindStatementInside(statement, flow, output);
+        try
+        {
+            BindStatementInside(statement, flow, output);
+        }
+        catch (ValueTooLargeException exception)
+        {
+            throw exception.At(statement.Position);
+        }
         depth--;
     }
 
@@ -1331,6 +1338,9 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         Nesting.Check(++depth, expression.Position);
         var bound = BindAnyExpressionInside(expression, flow);
         depth--;
+
+        // Before it becomes part of an even larger one.
+        _ = (bound.Type as AggregateType)?.Size;
         return bound;
     }
 

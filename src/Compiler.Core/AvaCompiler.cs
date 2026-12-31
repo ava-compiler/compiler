@@ -73,9 +73,16 @@ public static class AvaCompiler
         var files = sources.Files.Select((file, index) => Parse(file, sources.StartOf(index)));
         SourceFile[] all = [.. files, .. sources.Library.Parsed];
         Phases.Ended?.Invoke("parsing");
-        var program = Binder.Bind(all, sources.Library.Checked, mode);
-        Phases.Ended?.Invoke("binding");
-        return program;
+        try
+        {
+            var program = Binder.Bind(all, sources.Library.Checked, mode);
+            Phases.Ended?.Invoke("binding");
+            return program;
+        }
+        catch (ValueTooLargeException exception)
+        {
+            throw exception.At(0);
+        }
     }
 
     private static string Emit(HirProgram program, SourceSet sources, IReadOnlyList<PhysicalRegister> registers) =>

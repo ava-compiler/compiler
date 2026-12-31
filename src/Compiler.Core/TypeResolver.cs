@@ -334,11 +334,21 @@ internal sealed class TypeResolver
     {
         if (type is not AggregateType aggregate || finished.Contains(type))
             return;
-        if (!containers.Add(type) || type.CountParts() > AvaType.MaximumParts)
+        if (!containers.Add(type) || AvaType.AreEndless([type]))
             throw new CompilationException($"{start.Kind} '{start.Name}' contains itself.", start.Position);
         foreach (var field in aggregate.Declarations)
             CheckFinite(field.Type, containers, finished, start);
         containers.Remove(type);
         finished.Add(type);
+        if (containers.Count != 0)
+            return;
+        try
+        {
+            _ = type.Size;
+        }
+        catch (ValueTooLargeException exception)
+        {
+            throw exception.At(start.Position);
+        }
     }
 }

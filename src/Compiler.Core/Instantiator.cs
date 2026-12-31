@@ -254,6 +254,18 @@ internal sealed class Instantiator
 
     private FunctionCode Build(MethodReference method, string symbol, bool needsDictionary)
     {
+        try
+        {
+            return BuildInside(method, symbol, needsDictionary);
+        }
+        catch (ValueTooLargeException exception)
+        {
+            throw exception.At(method.Symbol.Position);
+        }
+    }
+
+    private FunctionCode BuildInside(MethodReference method, string symbol, bool needsDictionary)
+    {
         Phases.Ended?.Invoke("instantiation");
         var declared = FindFunction(method.Symbol);
         Phases.Ended?.Invoke("binding");
@@ -286,7 +298,7 @@ internal sealed class Instantiator
     {
         if (!knownMethods.Add(method))
             return;
-        if (method.Arguments.Sum(argument => argument.CountParts()) > AvaType.MaximumParts)
+        if (AvaType.AreEndless(method.Arguments))
         {
             throw new CompilationException(
                 "This needs endlessly many instantiations, because it uses itself with ever larger type arguments.",
