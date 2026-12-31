@@ -2,7 +2,8 @@
  *
  * New objects go in the nursery. A minor collection copies the survivors to the old generation,
  * which leaves the nursery empty. A full collection then also marks the old generation and slides
- * its live objects together. Pinned objects stay put in both, leaving gaps around them.
+ * its live objects together. Pinned objects stay put in both, leaving gaps around them, which are
+ * filled with new objects.
  *
  * Both generations share one reserved range of addresses, nursery first. References always point to
  * the start of an object: a slice is an array reference plus an offset, never an interior pointer.
@@ -134,10 +135,29 @@ static size_t nursery_capacity;
 static size_t nursery_size_per_thread;
 static char *nursery;
 static char *old_start;
-static char *old_top;
 static char *old_end;
 static char *old_untouched; /* Memory from here up has never been written, so it is still zero. */
-static char *old_threshold; /* Growing past this triggers a full collection. */
+static size_t old_threshold; /* Using more than this triggers a full collection. */
+
+/* The free parts of the old generation, by address: those in front of pinned objects, and always the one at
+ * its end. Each is filled from its start. What is left of it holds no objects until a full collection puts
+ * a filler there. */
+struct gap {
+    char *next;
+    char *end;
+    char *scan; /* During a minor collection: where the survivors that it puts here start. */
+    char *visited; /* And how far their references have been visited. */
+};
+
+static struct gap *gaps;
+static size_t gap_count;
+static size_t gap_capacity;
+static size_t current_gap; /* Small objects go here. There is hardly any room in those before it. */
+enum { SMALLEST_GAP = 4096 }; /* Smaller ones are only filled up. */
+
+/* What is free in the current gap, during a minor collection. The gap itself only knows afterwards. */
+static char *survivor_next;
+static char *survivor_end;
 
 /* The part of the nursery that allocation is currently filling. */
 static char *nursery_next;
@@ -252,6 +272,86 @@ static void ensure_capacity(struct ava_object ***items, size_t *capacity, size_t
         out_of_memory();
     *items = grown;
     *capacity = larger;
+}
+
+/* ---- Gaps in the old generation ---- */
+
+static char *old_top(void) {
+    return gaps[gap_count - 1].next;
+}
+
+static size_t space_in(const struct gap *gap) {
+    return (size_t)(gap->end - gap->next);
+}
+
+static void add_gap(char *start, char *end) {
+    if (gap_count == gap_capacity) {
+        size_t larger = gap_capacity == 0 ? 64 : gap_capacity * 2;
+        struct gap *grown = realloc(gaps, larger * sizeof(*gaps));
+        if (grown == NULL)
+            out_of_memory();
+        gaps = grown;
+        gap_capacity = larger;
+    }
+    gaps[gap_count++] = (struct gap){.next = start, .end = end};
+}
+
+/* The size of the old generation without its gaps. */
+static size_t old_used(void) {
+    size_t used = (size_t)(old_top() - old_start);
+    for (size_t index = 0; index + 1 < gap_count; index++)
+        used -= space_in(&gaps[index]);
+    return used;
+}
+
+/* Every survivor of the nursery must fit, which each collection relies on. One gap for all of them is enough,
+ * however they are spread. Returns a gap that has room for the size and leaves such a gap, or null. */
+static struct gap *find_gap(size_t size) {
+    size_t large_count = 0;
+    for (size_t index = current_gap; index < gap_count; index++)
+        large_count += space_in(&gaps[index]) >= nursery_capacity;
+    for (size_t index = size <= LOCAL_BUFFER_SIZE ? current_gap : 0; index < gap_count; index++) {
+        size_t space = space_in(&gaps[index]);
+        if (space < size)
+            continue;
+        size_t others = large_count - (index >= current_gap && space >= nursery_capacity);
+        if (others != 0 || space - size >= nursery_capacity)
+            return &gaps[index];
+    }
+    return NULL;
+}
+
+static bool has_headroom(void) {
+    return find_gap(0) != NULL;
+}
+
+static void open_current_gap(void) {
+    survivor_next = gaps[current_gap].next;
+    survivor_end = gaps[current_gap].end;
+}
+
+/* Takes the memory for a survivor that does not fit in the current gap. */
+__attribute__((noinline)) static char *take_from_other_gap(size_t size) {
+    gaps[current_gap].next = survivor_next;
+    if (size > LOCAL_BUFFER_SIZE) {
+        for (size_t index = 0; index < gap_count; index++) {
+            if (space_in(&gaps[index]) >= size) {
+                char *start = gaps[index].next;
+                gaps[index].next += size;
+                return start;
+            }
+        }
+    } else {
+        while (++current_gap < gap_count) {
+            if (space_in(&gaps[current_gap]) >= size) {
+                open_current_gap();
+                char *start = survivor_next;
+                survivor_next += size;
+                return start;
+            }
+        }
+    }
+    ava_fatal("Ava runtime error: the survivors do not fit\n");
 }
 
 /* ---- Cards ---- */
@@ -419,8 +519,11 @@ static void evacuate(struct ava_object **slot) {
         return;
     }
     size_t size = size_of(object);
-    char *destination = old_top;
-    old_top += size;
+    char *destination = survivor_next;
+    if (__builtin_expect((size_t)(survivor_end - destination) >= size, 1))
+        survivor_next += size;
+    else
+        destination = take_from_other_gap(size);
     copy_object(destination, object, size);
     record_start(destination, size);
     object->header |= FLAG_FORWARDED | forwarding_bits(destination);
@@ -433,10 +536,13 @@ static void evacuate_root(struct ava_object **slot) {
         evacuate(slot);
 }
 
-/* Visits what old objects refer to, but only in the cards that were written to. */
-static void visit_dirty_cards(const char *end) {
+/* Visits what old objects refer to, but only in the cards that were written to. The survivors that already
+ * are in the gaps come later. */
+static void visit_dirty_cards(void) {
+    const char *end = gaps[gap_count - 1].scan;
     size_t card_count = old_card_index(end + CARD_SIZE - 1);
     unsigned char *cards = card_of(old_start);
+    size_t first_gap = 0; /* The first one that does not end before the card. */
     for (size_t card = 0; card < card_count; card++) {
         uint64_t next_eight;
         if (card + 8 <= card_count) {
@@ -451,11 +557,19 @@ static void visit_dirty_cards(const char *end) {
         cards[card] = 0;
         const char *low = old_start + (card << CARD_SHIFT);
         const char *high = low + CARD_SIZE < end ? low + CARD_SIZE : end;
-        struct ava_object *object = find_start(card);
-        while ((const char *)object < high) {
-            size_t size = size_of(object);
+        while (gaps[first_gap].end <= low)
+            first_gap++;
+        const struct gap *gap = &gaps[first_gap];
+        char *position = low >= gap->scan ? gap->scan : (char *)find_start(card);
+        while (position < high) {
+            if (position == gap->scan) {
+                position = gap->end;
+                gap++;
+                continue;
+            }
+            struct ava_object *object = (struct ava_object *)position;
+            position += size_of(object);
             visit_references(object, low, high, evacuate);
-            object = (struct ava_object *)((char *)object + size);
         }
     }
 }
@@ -482,17 +596,34 @@ static void find_pinned(void) {
         qsort(pinned, pinned_count, sizeof(*pinned), compare_addresses);
 }
 
+/* Visits the survivors, which may find more of them. */
+static void visit_survivors(void) {
+    bool is_done;
+    do {
+        is_done = true;
+        for (size_t index = 0; index < gap_count; index++) {
+            char *position = gaps[index].visited;
+            while (position < (index == current_gap ? survivor_next : gaps[index].next)) {
+                struct ava_object *object = (struct ava_object *)position;
+                position += size_of(object);
+                visit_object(object, evacuate);
+                is_done = false;
+            }
+            gaps[index].visited = position;
+        }
+    } while (!is_done);
+}
+
 static void collect_nursery(void) {
-    char *scan = old_top;
+    for (size_t index = 0; index < gap_count; index++)
+        gaps[index].scan = gaps[index].visited = gaps[index].next;
+    open_current_gap();
     visit_roots(evacuate_root);
-    visit_dirty_cards(scan);
-    while (scan < old_top) {
-        struct ava_object *object = (struct ava_object *)scan;
-        visit_object(object, evacuate);
-        scan += size_of(object);
-    }
-    if (old_top > old_untouched)
-        old_untouched = old_top;
+    visit_dirty_cards();
+    visit_survivors();
+    gaps[current_gap].next = survivor_next;
+    if (old_top() > old_untouched)
+        old_untouched = old_top();
 }
 
 /* Moves on to the next gap between pinned nursery objects. */
@@ -523,12 +654,20 @@ static void mark_all(void) {
         visit_object(mark_stack[--mark_count], mark);
 }
 
+static void fill_gaps(void) {
+    for (size_t index = 0; index + 1 < gap_count; index++) {
+        if (space_in(&gaps[index]) != 0)
+            write_filler(gaps[index].next, space_in(&gaps[index]));
+    }
+}
+
 /* Assigns new addresses in address order and merges each run of dead objects into one filler. */
 static void plan_moves(void) {
+    char *top = old_top();
     char *free_space = old_start;
     char *dead = NULL;
     size_t size;
-    for (char *current = old_start; current < old_top; current += size) {
+    for (char *current = old_start; current < top; current += size) {
         struct ava_object *object = (struct ava_object *)current;
         size = size_of(object);
         if (!(object->header & FLAG_MARKED)) {
@@ -546,7 +685,7 @@ static void plan_moves(void) {
         free_space += size;
     }
     if (dead != NULL)
-        write_filler(dead, (size_t)(old_top - dead));
+        write_filler(dead, (size_t)(top - dead));
 }
 
 static void redirect(struct ava_object **slot) {
@@ -556,8 +695,9 @@ static void redirect(struct ava_object **slot) {
 
 static void redirect_all(void) {
     visit_roots(redirect);
+    char *top = old_top();
     size_t size;
-    for (char *current = old_start; current < old_top; current += size) {
+    for (char *current = old_start; current < top; current += size) {
         struct ava_object *object = (struct ava_object *)current;
         size = size_of(object);
         if (object->header & FLAG_MARKED)
@@ -571,18 +711,22 @@ static void mark_card_if_young(struct ava_object **slot) {
 }
 
 static void move_all(void) {
-    memset(card_of(old_start), 0, old_card_index(old_top + CARD_SIZE - 1));
+    char *previous_top = old_top();
+    memset(card_of(old_start), 0, old_card_index(previous_top + CARD_SIZE - 1));
+    gap_count = current_gap = 0;
     char *top = old_start;
     size_t size;
-    for (char *current = old_start; current < old_top; current += size) {
+    for (char *current = old_start; current < previous_top; current += size) {
         struct ava_object *object = (struct ava_object *)current;
         size = size_of(object);
         if (!(object->header & FLAG_MARKED))
             continue;
         char *destination = (char *)forwarding_address(object);
         object->header &= TYPE_MASK;
-        if (destination != top) {
-            /* The gap in front of a pinned object. */
+        /* Those in front of a pinned object. */
+        if (destination - top >= SMALLEST_GAP) {
+            add_gap(top, destination);
+        } else if (destination != top) {
             write_filler(top, (size_t)(destination - top));
             record_start(top, (size_t)(destination - top));
         }
@@ -593,12 +737,12 @@ static void move_all(void) {
             visit_object((struct ava_object *)destination, mark_card_if_young);
         top = destination + size;
     }
-    old_top = top;
+    add_gap(top, old_end);
 }
 
 /* Returns memory that the program is unlikely to need again soon. */
 static void release_unused(void) {
-    size_t live = (size_t)(old_top - old_start);
+    size_t live = (size_t)(old_top() - old_start);
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     size_t keep = (live + live / 2 + MINIMUM_THRESHOLD) & ~(page - 1);
     if (keep >= (size_t)(old_untouched - old_start))
@@ -609,13 +753,14 @@ static void release_unused(void) {
 }
 
 static void set_threshold(size_t needed) {
-    size_t live = (size_t)(old_top - old_start) + needed;
+    size_t live = old_used() + needed;
     size_t threshold = live * 2 > MINIMUM_THRESHOLD ? live * 2 : MINIMUM_THRESHOLD;
     size_t capacity = (size_t)(old_end - old_start);
-    old_threshold = old_start + (threshold < capacity ? threshold : capacity);
+    old_threshold = threshold < capacity ? threshold : capacity;
 }
 
 static void collect_old(void) {
+    fill_gaps();
     mark_all();
     plan_moves();
     redirect_all();
@@ -642,12 +787,6 @@ static void record_pause(double pause) {
     statistics.pauses[statistics.pause_count++] = pause;
 }
 
-/* Fits every survivor of the nursery, which each collection must be able to rely on. */
-static bool has_headroom(size_t size) {
-    size_t available = (size_t)(old_end - old_top);
-    return available >= nursery_capacity && available - nursery_capacity >= size;
-}
-
 /* The caller holds the lock and no other collection is under way. */
 static void collect(bool full) {
     double start = statistics.enabled ? milliseconds() : 0;
@@ -658,21 +797,24 @@ static void collect(bool full) {
             pthread_cond_wait(&thread_stopped, &lock);
     }
 
-    char *promoted_from = old_top;
+    size_t used_before = old_used();
     find_pinned();
     collect_nursery();
-    statistics.promoted += (size_t)(old_top - promoted_from);
-    if ((size_t)(old_top - old_start) > statistics.largest_heap)
-        statistics.largest_heap = (size_t)(old_top - old_start);
+    statistics.promoted += old_used() - used_before;
+    if ((size_t)(old_top() - old_start) > statistics.largest_heap)
+        statistics.largest_heap = (size_t)(old_top() - old_start);
 
-    full |= old_top > old_threshold || !has_headroom(0);
+    full |= old_used() > old_threshold || !has_headroom();
     if (full) {
-        char *previous_top = old_top;
+        char *previous_top = old_top();
         collect_old();
         set_threshold(0);
         if (stress) {
-            size_t freed = (size_t)(previous_top - old_top);
-            memset(old_top, 0xDB, freed < POISON_LIMIT ? freed : POISON_LIMIT);
+            for (size_t index = 0; index < gap_count; index++) {
+                char *end = gaps[index].end < previous_top ? gaps[index].end : previous_top;
+                size_t freed = (size_t)(end - gaps[index].next);
+                memset(gaps[index].next, 0xDB, freed < POISON_LIMIT ? freed : POISON_LIMIT);
+            }
         }
         release_unused();
     }
@@ -703,7 +845,7 @@ static void collect(bool full) {
     collecting = false;
     __atomic_store_n(&ava_safepoint_requested, stress, __ATOMIC_RELAXED);
     pthread_cond_broadcast(&world_resumed);
-    if (!has_headroom(0))
+    if (!has_headroom())
         out_of_memory();
 }
 
@@ -779,9 +921,9 @@ static char *allocate_young(size_t size) {
     return buffer;
 }
 
-static char *allocate_old(size_t size) {
-    char *start = old_top;
-    old_top += size;
+static char *allocate_old(struct gap *gap, size_t size) {
+    char *start = gap->next;
+    gap->next += size;
     record_start(start, size);
     statistics.allocated += size;
     if (start < old_untouched) {
@@ -789,8 +931,8 @@ static char *allocate_old(size_t size) {
         ava_thread.dirty = start;
         ava_thread.dirty_size = dirty < size ? dirty : size;
     }
-    if (old_top > old_untouched)
-        old_untouched = old_top;
+    if (start + size > old_untouched)
+        old_untouched = start + size;
     return start;
 }
 
@@ -820,12 +962,13 @@ static struct ava_object *allocate(size_t size) {
                 continue;
             }
         }
-        if (has_headroom(size)) {
-            if ((size_t)(old_threshold - old_start) >= (size_t)(old_top - old_start) + size)
-                return (struct ava_object *)allocate_old(size);
+        struct gap *gap = find_gap(size);
+        if (gap != NULL) {
+            if (old_threshold >= old_used() + size)
+                return (struct ava_object *)allocate_old(gap, size);
             if (collected_fully) {
                 set_threshold(size);
-                return (struct ava_object *)allocate_old(size);
+                return (struct ava_object *)allocate_old(gap, size);
             }
         } else if (collected_fully) {
             out_of_memory();
@@ -1025,14 +1168,15 @@ static void initialize(void) {
                 out_of_memory();
         }
     }
-    old_start = old_top = old_untouched = nursery + nursery_capacity;
+    old_start = old_untouched = nursery + nursery_capacity;
     old_end = nursery + size;
     unsigned char *cards = (unsigned char *)reserve((size >> CARD_SHIFT) + 1);
     starts = (unsigned char *)reserve((size >> CARD_SHIFT) + 1);
     if (cards == NULL || starts == NULL)
         out_of_memory();
     ava_cards = (unsigned char *)((uintptr_t)cards - ((uintptr_t)nursery >> CARD_SHIFT));
-    if (!has_headroom(0))
+    add_gap(old_start, old_end);
+    if (!has_headroom())
         out_of_memory();
     set_threshold(0);
     advance_nursery();
