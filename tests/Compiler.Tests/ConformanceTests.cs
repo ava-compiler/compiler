@@ -30,6 +30,11 @@ internal static class ConformanceTests
         Assert.True(!lines[0].TrimEnd().EndsWith('?'), "The first line still has to say what is expected.");
         Assert.True(expected.Success, "The first line must be '// exit: 42', '// panic: ...', or '// error: ...'.");
         var (kind, text) = (expected.Groups[1].Value, expected.Groups[2].Value);
+        if (ProjectTests.ReleasedCommand is not null)
+        {
+            CheckReleased(source, lines, kind, text);
+            return;
+        }
         if (kind == "error")
         {
             CheckError(source, lines, text);
@@ -46,9 +51,39 @@ internal static class ConformanceTests
         Assert.Contains(text, error);
     }
 
+    /// <summary>Does the same with the command 'ava' of a release.</summary>
+    private static void CheckReleased(string source, string[] lines, string kind, string text)
+    {
+        var folder = Directory.CreateTempSubdirectory("ava-").FullName;
+        try
+        {
+            ProjectTests.Write(folder, "test.ava", source);
+            var (exitCode, output, error) = ProjectTests.RunAva(null, folder, "build", "test.ava");
+            if (kind == "error")
+            {
+                var marked = FindMarked(lines);
+                Assert.Equal(1, exitCode, output);
+                Assert.Contains(marked == 0 ? "test.ava:" : $"test.ava:{marked}:", error);
+                Assert.Contains(text, error);
+                return;
+            }
+            Assert.Equal(0, exitCode, error);
+            (exitCode, error) = Program.Run(Path.Combine(folder, "test"));
+            Assert.Equal(kind == "exit" ? int.Parse(text) : 134, exitCode, error);
+            Assert.Contains(kind == "exit" ? "" : text, error);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>The number of the line that must have the error, or 0 if none says so.</summary>
+    private static int FindMarked(string[] lines) => Array.FindIndex(lines, line => line.TrimEnd().EndsWith("// here", StringComparison.Ordinal)) + 1;
+
     private static void CheckError(string source, string[] lines, string text)
     {
-        var marked = Array.FindIndex(lines, line => line.TrimEnd().EndsWith("// here", StringComparison.Ordinal)) + 1;
+        var marked = FindMarked(lines);
         try
         {
             AvaCompiler.CompileToAssembly(source);

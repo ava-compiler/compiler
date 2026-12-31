@@ -29,10 +29,10 @@ public static class Program
         """;
 
     /// <summary>The C runtime to link into every program, compiled when this project is built.</summary>
-    public static string RuntimePath { get; } = Path.Combine(AppContext.BaseDirectory, "runtime", "ava_runtime.o");
+    public static string RuntimePath => Path.Combine(Installation.Folder, "runtime", "ava_runtime.o");
 
     /// <summary>Teaches GDB to show values as in Ava.</summary>
-    private static string DebuggerScriptPath { get; } = Path.Combine(AppContext.BaseDirectory, "runtime", "ava_gdb.py");
+    private static string DebuggerScriptPath => Path.Combine(Installation.Folder, "runtime", "ava_gdb.py");
 
     public static async Task<int> Main(string[] args)
     {

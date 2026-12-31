@@ -166,8 +166,7 @@ internal static class NamespaceTests
             Assert.Contains("./second.ava:5", lines);
 
             File.WriteAllText(second, "class A\n{\n    int x = y;\n    public static int F(int x) => x;\n}\n");
-            var cli = Path.Combine(AppContext.BaseDirectory, "ava.dll");
-            Assert.Contains($"{second}:3:13: error: Unknown variable 'y'.", Execute("dotnet", cli, "build", first, second, "-o", program));
+            Assert.Contains($"{second}:3:13: error: Unknown variable 'y'.", Execute(ProjectTests.Command[0], [.. ProjectTests.Command[1..], "build", first, second, "-o", program]));
         }
         finally
         {

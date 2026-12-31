@@ -31,10 +31,33 @@ internal static class ProjectTests
             Check(Ava(folder, "new", "app"), 0, $"Created '{folder}/app'. In it, run 'ava run' or 'ava test'.\n");
             Directory.Move(Path.Combine(folder, "app"), project);
             var quoted = $"'{folder}/it'\\''s an app";
-            Check(Ava(project, "build", "--debug"), 0, $"{project}/build/app\nTo debug it: gdb -x {AppContext.BaseDirectory}runtime/ava_gdb.py -d {quoted}' {quoted}/build/app'\n");
-            Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "runtime/ava_gdb.py")), "The script is missing.");
+            var (exitCode, output, _) = Ava(project, "build", "--debug");
+            var script = Regex.Match(output, "gdb -x (.*/runtime/ava_gdb.py) -d").Groups[1].Value;
+            Check(exitCode, 0);
+            Assert.Equal($"{project}/build/app\nTo debug it: gdb -x {script} -d {quoted}' {quoted}/build/app'\n", output);
+            Assert.True(File.Exists(script), "The script is missing.");
             Check(Ava(project, "run", "--debug"), 0);
             Check(Ava(project, "test", "--debug").ExitCode, 2);
+        })),
+        ("build: without 'as' and 'cc'", () => InFolder(folder =>
+        {
+            // Both are looked for in PATH, and so is 'dotnet', which gets a link.
+            Write(folder, "a.ava", "class Program { static int Main() => 42; }");
+            Directory.CreateDirectory(Path.Combine(folder, "bin"));
+            var program = RunShell(folder, "ln -s \"$(command -v \"$1\")\" bin/ && ln -s \"$(command -v env)\" bin/ && PATH=\"$PWD/bin\" && export PATH && \"$@\" build a.ava", Command);
+            Check(program.ExitCode, 1);
+            Assert.Contains("error: 'as' was not found.", program.Error);
+        })),
+        ("installation: files are written once", () => InFolder(folder =>
+        {
+            (string, byte[])[] files = [("library/a.ava", [1]), ("runtime/b", [2, 3])];
+            var targets = new string[8];
+            Parallel.For(0, targets.Length, index => targets[index] = Installation.Unpack(files, folder));
+            Assert.Equal(1, targets.Distinct().Count());
+            CheckFiles(folder, $"{Path.GetRelativePath(folder, targets[0])}/library/a.ava", $"{Path.GetRelativePath(folder, targets[0])}/runtime/b");
+
+            // Other files must not get in the way of those of another version.
+            Assert.True(Installation.Unpack([("library/a.ava", [2]), ("runtime/b", [2, 3])], folder) != targets[0], "The folder is the same.");
         })),
         ("new: a library", () => InFolder(folder =>
         {
@@ -664,6 +687,14 @@ internal static class ProjectTests
         File.WriteAllText(target, text);
     }
 
+    /// <summary>
+    /// Starts the 'ava' that the tests of the command line and the conformance suite use. With the variable AVA_COMMAND,
+    /// that is the one of a release instead of the one that was built with the tests.
+    /// </summary>
+    internal static string[] Command => ReleasedCommand is { } command ? [command] : ["dotnet", Path.Combine(AppContext.BaseDirectory, "ava.dll")];
+
+    internal static string? ReleasedCommand { get; } = Environment.GetEnvironmentVariable("AVA_COMMAND");
+
     /// <summary>Runs the command line in a process of its own, because it depends on the current folder.</summary>
     private static (int ExitCode, string Output, string Error) Ava(string folder, params string[] arguments) => RunAva(null, folder, arguments);
 
@@ -671,7 +702,12 @@ internal static class ProjectTests
     internal static (int ExitCode, string Output, string Error) RunAva(string? home, string folder, params string[] arguments)
     {
         // Tests that panic must not leave core dumps.
-        var startInfo = new ProcessStartInfo("sh", ["-c", "ulimit -c 0; exec \"$@\"", "sh", "dotnet", Path.Combine(AppContext.BaseDirectory, "ava.dll"), .. arguments])
+        return RunShell(folder, "ulimit -c 0; exec \"$@\"", [.. Command, .. arguments], home);
+    }
+
+    private static (int ExitCode, string Output, string Error) RunShell(string folder, string script, string[] arguments, string? home = null)
+    {
+        var startInfo = new ProcessStartInfo("sh", ["-c", script, "sh", .. arguments])
         {
             WorkingDirectory = folder,
             UseShellExecute = false,

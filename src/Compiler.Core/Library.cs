@@ -11,7 +11,7 @@ public sealed class Library
     /// <summary>The namespace that every file imports, and which only libraries can add to (D189).</summary>
     internal const string Namespace = "Ava";
 
-    private static readonly Lazy<Library> installed = new(() => Load(Path.Combine(AppContext.BaseDirectory, "library")));
+    private static readonly Lazy<Library> installed = new(() => Load(Path.Combine(Installation.Folder, "library")));
     private readonly Lazy<IReadOnlyList<SourceFile>> parsed;
 
     public Library(IReadOnlyList<SourceText> files) : this(files, new HashSet<Package>())

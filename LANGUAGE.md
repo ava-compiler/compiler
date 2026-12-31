@@ -58,7 +58,7 @@ ava build Program.ava
 echo $?   # 42
 ```
 
-`README.md` says how to build the `ava` command. A program of several files is built by naming all of them, as in `ava build Program.ava Body.ava`. It gets the first one's name, in the current folder, unless `-o` gives another. `ava run Program.ava` builds a program, runs it, and leaves nothing behind. Larger programs are easier to build as a [project](#projects).
+`README.md` says how to install the `ava` command. A program of several files is built by naming all of them, as in `ava build Program.ava Body.ava`. It gets the first one's name, in the current folder, unless `-o` gives another. `ava run Program.ava` builds a program, runs it, and leaves nothing behind. Larger programs are easier to build as a [project](#projects).
 
 `Main` returns one of these:
 

@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (272 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (276 decisions). 0.1.0 is the first release.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -296,6 +296,10 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D270 | Where budgets are checked | The **size of the machine code in the normal tests**, since it is always the same. **Time, pauses, and memory with `benchmarks/check.sh`**, before releases and after changes to the optimizer or the collector. The best of up to 5 runs counts. | 2026-12-31 |
 | D271 | Budgets | About **1.5 times the first measurements for times and pauses, 1.25 times for memory, and 1.1 times for size**. The limits are in `benchmarks/compiler/Budgets.cs`; those for times hold for one named processor. | 2026-12-31 |
 | D272 | Long pauses in v1 | **Accepted and documented:** a full collection pauses the program for about 1 ms for each MiB of small live objects. Shorter pauses are the first goal after v1. | 2026-12-31 |
+| D273 | First version | **0.1.0, a preview.** Later versions can change the language and the library. Version 1.0 will promise that programs keep compiling. | 2026-12-31 |
+| D274 | What people download | **One executable of machine code** (Native AOT) for Linux on x86-64, which needs no .NET. The library, the C runtime, and the script for GDB are inside it. It writes them once to `~/.ava/installed`, because `cc` and `gdb` must read them. `as` and `cc` must be installed. | 2026-12-31 |
+| D275 | Making a release | **`release.sh`** makes the package, tries it without .NET, and runs all tests and budgets with it. | 2026-12-31 |
+| D276 | Publishing | On **GitHub**, with the history, where the tests run for each change. Commits show no private e-mail addresses. | 2026-12-31 |
 
 ### 3.1 Accepted outline by area
 
@@ -482,7 +486,6 @@ The high-level shape and cross-cutting semantics are settled. The following need
 | Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling. |
 | Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
 | Q65 | Library types | What `await`, `?`, and `using` require of a type; building without the standard library (D179). |
-| Q64 | Repository layout and first public release | Directory layout for compiler, runtime, stdlib, and tests; conformance-suite organization; first public milestone. (Budgets settled by D270–D272. Name and license settled by D66–D67.) |
 
 ## 6. Compiler shape (D41/D51 accepted; details open)
 
@@ -539,4 +542,4 @@ The sequence stages implementation and validation without reducing the approved 
 | Q62 | Runtime and concurrency details | Open |
 | Q63 | Tooling details | Open |
 | Q65 | Library types | Open |
-| Q64 | Repository layout and first public release | Open (name and license settled by D66–D67) |
+| Q64 | Repository layout and first public release | Settled by D66–D67, D265, and D270–D276 |

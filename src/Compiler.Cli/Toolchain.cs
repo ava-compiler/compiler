@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using Ava.Compiler;
 
@@ -6,6 +7,9 @@ namespace Ava.Cli;
 /// <summary>Turns sources into programs with the compiler, the assembler, and the linker.</summary>
 internal static class Toolchain
 {
+    /// <summary>What Linux calls ENOENT.</summary>
+    private const int NoSuchFile = 2;
+
     /// <summary>Compiles sources, or reports where the first error is.</summary>
     /// <param name="package">What the sources are part of, or null for a program without a project.</param>
     /// <param name="library">The packages that they can use, or null for those that come with Ava.</param>
@@ -68,7 +72,16 @@ internal static class Toolchain
 
     private static async Task RunTool(string fileName, string[] arguments)
     {
-        var (exitCode, output, error) = await Capture(fileName, arguments);
+        int? exitCode;
+        string output, error;
+        try
+        {
+            (exitCode, output, error) = await Capture(fileName, arguments);
+        }
+        catch (Win32Exception exception) when (exception.NativeErrorCode == NoSuchFile)
+        {
+            throw new CommandException($"error: '{fileName}' was not found. Ava makes programs with 'as' and 'cc'. On most systems, they come with the package 'gcc', or with 'clang' and 'binutils'.");
+        }
         Console.Out.Write(output);
         Console.Error.Write(error);
         if (exitCode != 0)

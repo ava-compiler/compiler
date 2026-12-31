@@ -1,5 +1,7 @@
 # Proposal: Documentation, cleanup, and the first release (step 13, part 7)
 
+Approved on 2026-12-31, and recorded in `DESIGN.md` as D273–D276. E-mail addresses in the history are replaced before publishing.
+
 ## What works today
 
 Ava has to be built from the repository, which needs the .NET SDK. A trial on 2026-12-31 made two packages with `dotnet publish` and ran them with an empty environment, where .NET was not found:

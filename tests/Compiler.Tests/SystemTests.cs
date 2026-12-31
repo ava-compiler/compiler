@@ -35,8 +35,8 @@ internal static class SystemTests
         ("arguments: ava run", () => WithPath(path =>
         {
             File.WriteAllText(path + ".ava", "class Program { static int Main(string[] args) { if (args.Length == 2 && args[0] == \"-o\" && args[1] == \"--\") { return 42; } return args.Length; } }");
-            Assert.Equal(42, Run(Path.Combine(AppContext.BaseDirectory, "ava"), ["run", path + ".ava", "--", "-o", "--"]).ExitCode);
-            Assert.Equal(0, Run(Path.Combine(AppContext.BaseDirectory, "ava"), ["run", path + ".ava", "--"]).ExitCode);
+            Assert.Equal(42, Run(ProjectTests.Command[0], [.. ProjectTests.Command[1..], "run", path + ".ava", "--", "-o", "--"]).ExitCode);
+            Assert.Equal(0, Run(ProjectTests.Command[0], [.. ProjectTests.Command[1..], "run", path + ".ava", "--"]).ExitCode);
         })),
         ("arguments: other parameters", () =>
         {

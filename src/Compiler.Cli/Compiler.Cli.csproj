@@ -6,10 +6,17 @@
     <!-- The compiler runs for less than a second. Collecting profiles for better code, and a thread to collect garbage meanwhile, cost more than they give. -->
     <TieredPGO>false</TieredPGO>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <!-- With 'dotnet publish -r linux-x64', most code is compiled in advance, and 'ava' takes about 40% less time. That needs a download. -->
-    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
-    <SelfContained>false</SelfContained>
+    <!-- Messages are the same in every country, and nothing has to be installed for this. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- 'release.sh' sets this. It makes a single file of machine code, which needs no .NET and has all other files in it (D274). -->
+    <PublishAot>$(AvaRelease)</PublishAot>
   </PropertyGroup>
+  <ItemGroup Condition="'$(AvaRelease)' == 'true'">
+    <EmbeddedResource Include="$(IntermediateOutputPath)ava_runtime.o" LogicalName="installed/runtime/ava_runtime.o" />
+    <EmbeddedResource Include="../../runtime/ava_gdb.py" LogicalName="installed/runtime/ava_gdb.py" />
+    <EmbeddedResource Include="../../runtime/ava_runtime.h" LogicalName="installed/runtime/ava_runtime.h" />
+    <EmbeddedResource Include="../../library/**/*.ava" LogicalName="installed/library/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Compiler.Core/Compiler.Core.csproj" />
     <RuntimeSource Include="../../runtime/*.c" />
@@ -23,6 +30,8 @@
   <Target Name="CompileRuntime" BeforeTargets="AssignTargetPaths" Inputs="@(RuntimeSource);@(RuntimeHeader);$(MSBuildProjectFile)" Outputs="$(IntermediateOutputPath)ava_runtime.o">
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <Exec Command="cc -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread -r -nostdlib @(RuntimeSource->'&quot;%(FullPath)&quot;', ' ') -o &quot;$(IntermediateOutputPath)ava_runtime.o&quot;" />
+    <!-- New versions of glibc have variants of these for C23, with which programs could not be linked on older systems. -->
+    <Exec Command="objcopy --redefine-sym __isoc23_strtol=strtol --redefine-sym __isoc23_strtoull=strtoull --redefine-sym __isoc23_sscanf=sscanf &quot;$(IntermediateOutputPath)ava_runtime.o&quot;" />
   </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="Compiler.Tests" />
