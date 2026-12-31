@@ -35,20 +35,20 @@ internal static class DebugInfoTests
         ("inlined calls: addr2line shows the whole chain", () => WithProgram(1, (_, program) =>
         {
             // All but the first are out of line, where the entries of a call and of the one around it cover the same code.
-            const string Outer = "Ava_Program_Outer main.ava:9, Ava_Program_Main main.ava:5";
-            const string Inner = $"Ava_Program_Inner main.ava:14, {Outer}";
+            const string Outer = "Program.Outer main.ava:9, Program.Main main.ava:5";
+            const string Inner = $"Program.Inner main.ava:14, {Outer}";
             Assert.Equal(
                 $"""
                 Ava_Program_Touch: {Inner}
                 ava_safepoint: {Inner}
-                ava_safepoint: Ava_Program_Main main.ava:5
+                ava_safepoint: Program.Main main.ava:5
                 ava_panic_overflow: {Outer}
-                ava_panic_index_out_of_range: Get {Library}:1, Ava_Program_Inner main.ava:13, {Outer}
+                ava_panic_index_out_of_range: Get {Library}:1, Program.Inner main.ava:13, {Outer}
                 """,
                 DescribeCalls(program, "Ava_Program_Main"));
         })),
         ("inlined calls: the function itself is there too", () => WithProgram(1, (_, program) =>
-            Assert.Equal("Ava_Program_Touch: Ava_Program_Inner main.ava:14", DescribeCalls(program, "Ava_Program_Inner")))),
+            Assert.Equal("Ava_Program_Touch: Program.Inner main.ava:14", DescribeCalls(program, "Ava_Program_Inner")))),
         ("inlined calls: the trace of a panic in a called function", () => CheckTrace(1, "Ava panic", 18, 14, 9, 5)),
         ("inlined calls: the trace of a panic in inlined library code", () => CheckTrace(3, "Ava panic: index out of range", 13, 9, 5)),
         ("inlined calls: names tell instances with the same positions apart", () =>
@@ -69,7 +69,7 @@ internal static class DebugInfoTests
         ("names: as in the source", () => WithBuilt(StackSource, RegisterAllocator.AllRegisters, program =>
         {
             var output = RunTool("readelf", "--debug-dump=info", program).Output;
-            foreach (var name in new[] { "Shapes.Program.Main", "Shapes.Square.Area.get", "Shapes.Square.new", "Shapes.Pair<int>.Swap", "Shapes.Pair<T>.Swap", "Shapes.Program.Count<int>", "Shapes.Program.Sum.lambda", "Ava_1_Shapes_Program_Main" })
+            foreach (var name in new[] { "Shapes.Program.Main", "Shapes.Square.Area.get", "Shapes.Square.new", "Shapes.Pair<int>.Swap", "Shapes.Pair<T>.Swap", "Shapes.Program.Count<int>", "Shapes.Program.Sum.lambda" })
                 Assert.Contains($": {name}\n", output);
         })),
         .. new[] { RegisterAllocator.AllRegisters, [PhysicalRegister.Rsi, PhysicalRegister.Rbx], [] }.SelectMany(registers => new[] { false, true }.Select(moves => (

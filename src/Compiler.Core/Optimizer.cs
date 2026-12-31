@@ -45,6 +45,13 @@ internal static class Optimizer
         return function with { Blocks = Optimize(function.Blocks, context) };
     }
 
+    /// <summary>Finds mistakes in code that is to stay as it is.</summary>
+    public static MirFunction Check(MirFunction function)
+    {
+        MirVerifier.Check(function.Blocks, new Context(function.Pauses, function.ParameterCount), "building");
+        return function;
+    }
+
     private static IEnumerable<int> FindArrays(IReadOnlyList<AvaType> parameters)
     {
         var value = 0;

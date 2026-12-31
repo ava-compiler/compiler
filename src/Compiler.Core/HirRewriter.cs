@@ -58,6 +58,7 @@ internal sealed class HirRewriter(ProgramSymbols symbols, Substitution substitut
             Rewrite(ifStatement.Condition), Rewrite(ifStatement.ThenBody), Rewrite(ifStatement.ElseBody), ifStatement.Position),
         HirWhile whileStatement => new HirWhile(
             Rewrite(whileStatement.Condition), Rewrite(whileStatement.Body), Rewrite(whileStatement.Steps), whileStatement.Position),
+        HirScope scope => new HirScope(Rewrite(scope.Body), scope.Position),
         HirUsing use => new HirUsing(Rewrite(use.Body), Rewrite(use.Cleanup), use.Position),
         HirFixed pin => new HirFixed(Rewrite(pin.Pointer), Rewrite(pin.Target), Rewrite(pin.Body), pin.Position),
         HirBreak or HirContinue => statement,

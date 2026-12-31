@@ -33,6 +33,7 @@ internal static class MirValues
         MirLoad load => Uses(load.Address),
         MirStore store => [.. Uses(store.Address), store.Value],
         MirOverlay overlay => overlay.Stores.Select(store => store.Value),
+        MirSetVariable set => [set.Value],
         _ => [],
     };
 
@@ -61,6 +62,7 @@ internal static class MirValues
         MirLoad load => load with { Address = ReplaceUses(load.Address, replace) },
         MirStore store => store with { Address = ReplaceUses(store.Address, replace), Value = replace(store.Value) },
         MirOverlay overlay => overlay with { Stores = [.. overlay.Stores.Select(store => (store.Leaf, replace(store.Value)))] },
+        MirSetVariable set => set with { Value = replace(set.Value) },
         MirConstant or MirSymbolAddress or MirSafepoint or MirPanic => instruction,
         _ => throw new InvalidOperationException($"Unknown MIR instruction {instruction.GetType().Name}."),
     };
@@ -79,7 +81,7 @@ internal static class MirValues
         MirScale scale => scale with { Destination = replace(scale.Destination) },
         MirLoad load => load with { Destination = replace(load.Destination) },
         MirOverlay overlay => overlay with { Loads = [.. overlay.Loads.Select(load => (load.Leaf, replace(load.Destination)))] },
-        MirStore or MirBoundsCheck or MirSafepoint or MirPanic => instruction,
+        MirStore or MirSetVariable or MirBoundsCheck or MirSafepoint or MirPanic => instruction,
         _ => throw new InvalidOperationException($"Unknown MIR instruction {instruction.GetType().Name}."),
     };
 

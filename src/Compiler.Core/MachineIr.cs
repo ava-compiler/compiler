@@ -58,6 +58,9 @@ public enum FrameArea
 
     /// <summary>What the collector needs to know while C code runs: struct foreign_call in gc.c.</summary>
     ForeignCall,
+
+    /// <summary>What a debug build keeps for debuggers.</summary>
+    Variables,
 }
 
 /// <summary>The start of a part of the stack frame. Valid only as the base of an address.</summary>
@@ -354,6 +357,8 @@ public sealed record MachineFunction(
     int ReturnBufferSize,
     int SourceOffset)
 {
+    public VariableArea Variables { get; init; } = VariableArea.None;
+
     /// <summary>Whether this is the wrapper of a C function, which contains a single <see cref="MachineForeignCall"/>.</summary>
     public bool CallsForeign { get; } =
         Blocks.Any(block => block.Instructions.Exists(located => located.Instruction is MachineForeignCall));

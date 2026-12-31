@@ -79,7 +79,7 @@ internal sealed class InstructionSelector
             registerTypes,
             outgoingArgumentSize,
             returnBufferSize,
-            function.SourceOffset);
+            function.SourceOffset) { Variables = function.Variables };
     }
 
     private void SelectParameters()
@@ -456,6 +456,9 @@ internal sealed class InstructionSelector
                     Emit(new MachineWriteBarrier(address));
                 break;
             }
+            case MirSetVariable set:
+                Emit(new MachineStore(new MachineAddress(new FrameBase(FrameArea.Variables), null, 1, set.Offset), Use(set.Value), set.Type));
+                break;
             case MirAllocateObject allocation:
                 Emit(new MachineAllocateObject(Use(allocation.TypeIndex), allocation.Type.ObjectSize));
                 Emit(new MachineMove(registers[allocation.Destination], Rax, Is64Bit: true));

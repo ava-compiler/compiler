@@ -113,7 +113,7 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine();
         program.Tables.Emit(output, program.ObjectTypes);
         metadata.Emit(output, program.ObjectTypes);
-        debugInfo.Emit();
+        debugInfo.Emit(program.ObjectTypes, program.Tables.Statics);
         output.AppendLine();
         output.AppendLine(".section .note.GNU-stack,\"\",@progbits");
         return output.ToString();
@@ -129,7 +129,7 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine($".type {symbol}, @function");
         output.AppendLine($"{symbol}:");
         output.AppendLine(".cfi_startproc");
-        debugInfo.StartFunction(symbol);
+        debugInfo.StartFunction(symbol, VariablesDepth);
         debugInfo.SetLocation(function.SourceOffset);
         EmitPrologue();
 
@@ -230,6 +230,9 @@ internal sealed class X86AssemblyEmitter
     /// <summary>Distance from rbp down to the start of the return buffer.</summary>
     private int ReturnBufferDepth => ForeignCallDepth + ((function.ReturnBufferSize + 7) & ~7);
 
+    /// <summary>Distance from rbp down to the variables of a debug build.</summary>
+    private int VariablesDepth => ReturnBufferDepth + ((function.Variables.Size + 7) & ~7);
+
     /// <summary>Distance from rbp down to the struct foreign_call of gc.c, which only wrappers of C functions have.</summary>
     private int ForeignCallDepth =>
         (allocation.SavedRegisters.Count + allocation.SpillSlotCount + (function.CallsForeign ? 3 : 0)) * 8;
@@ -241,14 +244,14 @@ internal sealed class X86AssemblyEmitter
 
     /// <summary>
     /// Frame, from rbp downwards: saved registers, spill slots, the record of a foreign call, the
-    /// return buffer, then outgoing stack arguments at rsp.
+    /// return buffer, the variables of a debug build, then outgoing stack arguments at rsp.
     /// </summary>
     private void EmitPrologue()
     {
         if (!hasFrame)
             return;
         EmitFrame();
-        var frameSize = (ReturnBufferDepth + function.OutgoingArgumentSize + 15) & ~15;
+        var frameSize = (VariablesDepth + function.OutgoingArgumentSize + 15) & ~15;
         if (frameSize != 0)
             Line($"sub rsp, {Number(frameSize)}");
         for (var index = 0; index < allocation.SavedRegisters.Count; index++)
@@ -257,6 +260,8 @@ internal sealed class X86AssemblyEmitter
             Line($"mov {FrameSlot(index)}, {register}");
             output.AppendLine($".cfi_offset {register}, {Number(-(SavedByCall + (index + 1) * 8))}");
         }
+        foreach (var offset in function.Variables.References)
+            Line($"mov QWORD PTR [rbp - {Number(VariablesDepth - offset)}], 0");
     }
 
     private void EmitFrame()
@@ -273,7 +278,7 @@ internal sealed class X86AssemblyEmitter
     /// so that the collector and the trace of a panic find it and its caller.
     /// </summary>
     private bool NeedsFrame() =>
-        allocation.SavedRegisters.Count + allocation.SpillSlotCount + function.ReturnBufferSize + function.OutgoingArgumentSize != 0 ||
+        allocation.SavedRegisters.Count + allocation.SpillSlotCount + function.ReturnBufferSize + function.OutgoingArgumentSize + function.Variables.Size != 0 ||
         function.Blocks.Any(block => block.Instructions.Exists(located =>
             located.Instruction is MachineCall or MachineRuntimeCall or MachineForeignCall or MachineAllocateArray ||
             located.Instruction.Uses.Any(use => use is FrameBase)));
@@ -551,6 +556,7 @@ internal sealed class X86AssemblyEmitter
             else
                 registers.Add(((FixedRegister)location).Register);
         }
+        slotDepths.AddRange(function.Variables.References.Select(offset => VariablesDepth - offset));
         output.AppendLine($"{metadata.AddSafepoint(registers, allocation.SavedRegisters, slotDepths)}:");
     }
 
@@ -760,6 +766,7 @@ internal sealed class X86AssemblyEmitter
             FrameBase { Area: FrameArea.OutgoingArguments } => ("rsp", 0),
             FrameBase { Area: FrameArea.ReturnBuffer } => ("rbp", -ReturnBufferDepth),
             FrameBase { Area: FrameArea.ForeignCall } => ("rbp", -ForeignCallDepth),
+            FrameBase { Area: FrameArea.Variables } => ("rbp", -VariablesDepth),
             SymbolBase { Symbol: var name } => ($"rip + {name}", 0),
             var register => (InRegister(register, is64Bit: true), 0),
         };

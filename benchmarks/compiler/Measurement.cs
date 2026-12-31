@@ -103,7 +103,7 @@ internal sealed record Measurement(
         foreach (var folder in new[] { "benchmarks", "examples" })
         {
             foreach (var path in Directory.GetFiles(Path.Combine(root, folder), "*.ava").Order(StringComparer.Ordinal))
-                programs.Add((Path.GetFileNameWithoutExtension(path), CreateCompiler([path], AvaCompiler.CompileToAssembly)));
+                programs.Add((Path.GetFileNameWithoutExtension(path), CreateCompiler([path], set => AvaCompiler.CompileToAssembly(set))));
         }
         return programs;
 

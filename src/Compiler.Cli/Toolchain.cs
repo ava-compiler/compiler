@@ -30,10 +30,11 @@ internal static class Toolchain
     }
 
     /// <summary>Compiles a program without a project.</summary>
-    public static string Compile(IReadOnlyList<string> paths) => Compile(paths, AvaCompiler.CompileToAssembly, root: FindSharedFolder(paths));
+    public static string Compile(IReadOnlyList<string> paths, bool isDebug = false) =>
+        Compile(paths, sources => AvaCompiler.CompileToAssembly(sources, isDebug), root: FindSharedFolder(paths));
 
     /// <summary>The innermost folder that contains all files.</summary>
-    private static string FindSharedFolder(IReadOnlyList<string> paths)
+    internal static string FindSharedFolder(IReadOnlyList<string> paths)
     {
         var shared = Path.GetDirectoryName(Path.GetFullPath(paths[0]))!;
         while (paths.Any(path => Path.GetRelativePath(shared, path).StartsWith("../", StringComparison.Ordinal)))

@@ -148,17 +148,21 @@ internal static class PackageTests
         ("reproducible: single files in another folder", () => InFolder(folder =>
         {
             var programs = new List<byte[]>();
-            foreach (var place in new[] { "one", "two/deeper" })
+            foreach (var place in new[] { "one", "two/deeper", "one", "two/deeper" })
             {
                 Write(folder, $"{place}/Program.ava", "class Program { static int Main() => More.X(); }");
                 Write(folder, $"{place}/parts/More.ava", "class More { public static int X() => 42; }");
 
+                string[] options = programs.Count < 2 ? [] : ["--debug"];
+
                 // Neither the current folder nor the way to write a path matters.
-                Check(RunAva(null, folder, "build", $"{place}/Program.ava", Path.Combine(folder, place, "parts/More.ava"), "-o", "program").ExitCode, 0);
+                Check(RunAva(null, folder, ["build", $"{place}/Program.ava", Path.Combine(folder, place, "parts/More.ava"), "-o", "program", .. options]).ExitCode, 0);
                 programs.Add(File.ReadAllBytes(Path.Combine(folder, "program")));
             }
             Assert.True(programs[0].AsSpan().SequenceEqual(programs[1]), "The programs are different.");
+            Assert.True(programs[2].AsSpan().SequenceEqual(programs[3]), "The debug builds are different.");
             AssertNotIn(programs[0], folder, AppContext.BaseDirectory);
+            AssertNotIn(programs[2], folder, AppContext.BaseDirectory);
         })),
         ("packages: one version for all", () => InWorld(world =>
         {

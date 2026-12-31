@@ -45,7 +45,16 @@ internal sealed class Instantiator
     /// <param name="Methods">The methods that are called through it.</param>
     private sealed record DispatchUses(List<AvaType> Types, List<FunctionSymbol> Methods);
 
-    private Instantiator(HirProgram program) => this.program = program;
+    private Instantiator(HirProgram program, bool isDebug)
+    {
+        this.program = program;
+        IsDebug = isDebug;
+    }
+
+    /// <summary>Whether debuggers can show all variables, for which the program is not optimized.</summary>
+    public bool IsDebug { get; }
+
+    public InlinedLocations Locations { get; } = new();
 
     public ObjectTypeTable ObjectTypes => objectTypes;
 
@@ -53,12 +62,12 @@ internal sealed class Instantiator
 
     public ProgramSymbols Symbols => program.Symbols;
 
-    public static MirProgram Instantiate(HirProgram program) => new Instantiator(program).Run();
+    public static MirProgram Instantiate(HirProgram program, bool isDebug = false) => new Instantiator(program, isDebug).Run();
 
     /// <summary>Finds the errors that show only when code is generated. Generic code that nothing uses is not checked.</summary>
     public static void Check(HirProgram program)
     {
-        var instantiator = new Instantiator(program);
+        var instantiator = new Instantiator(program, isDebug: false);
         instantiator.GenerateReachable();
         instantiator.OrderStatics();
     }
@@ -155,17 +164,14 @@ internal sealed class Instantiator
                 dispatch.Add(tables.LabelOf(entity), targets);
             }
         }
-        var locations = new InlinedLocations();
         var lowerings = shapes.Values.Where(shape => shape.Lowering is not null).ToDictionary(shape => shape.Function.Symbol, shape => shape.Lowering!);
         var initializers = OrderStatics().Select(field => DescribeCall(InitializerOf(field))).ToArray();
         var entryPointSymbol = SymbolOf(new MethodReference(entryPoint, []));
         var facts = tables.Describe(dispatch, objectTypes, unshared.Select(SymbolOf));
         Phases.Ended?.Invoke("instantiation");
-        var optimized = ProgramOptimizer.Optimize(
-            [.. shapes.Values.Select(shape => shape.Function)],
-            facts,
-            initializers.Select(initializer => initializer.Symbol).Append(entryPointSymbol),
-            locations);
+        MirFunction[] built = [.. shapes.Values.Select(shape => shape.Function)];
+        var optimized = IsDebug ? built : ProgramOptimizer.Optimize(
+            built, facts, initializers.Select(initializer => initializer.Symbol).Append(entryPointSymbol), Locations);
         Phases.Ended?.Invoke("choice of functions");
         var functions = optimized.Select(function => lowerings.TryGetValue(function.Symbol, out var lower) ? lower(function) : function).ToArray();
         Phases.Ended?.Invoke(nameof(AsyncLowering));
@@ -175,7 +181,7 @@ internal sealed class Instantiator
             initializers,
             objectTypes,
             tables,
-            locations,
+            Locations,
             displayNames,
             entryPointSymbol,
             entryPoint.ReturnType != AvaType.Unit);

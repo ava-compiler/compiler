@@ -819,20 +819,31 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
                 BindLoop(loop.Condition, loop.Body, [], loop.Position, flow, output);
                 break;
             case ForStatement loop:
+            {
                 scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
-                output.AddRange(BindStatements(loop.Initializers, flow));
+                var body = BindStatements(loop.Initializers, flow).ToList();
                 if (flow.CanContinue)
-                    BindLoop(loop.Condition ?? new LiteralExpression(1, ScalarType.Bool, loop.Position), loop.Body, loop.Steps, loop.Position, flow, output);
+                    BindLoop(loop.Condition ?? new LiteralExpression(1, ScalarType.Bool, loop.Position), loop.Body, loop.Steps, loop.Position, flow, body);
                 scopes.RemoveAt(scopes.Count - 1);
+                output.Add(new HirScope(body, loop.Position));
                 break;
+            }
             case ForeachStatement loop:
+            {
                 scopes.Add(new Dictionary<string, VariableSymbol>(StringComparer.Ordinal));
-                BindForeach(loop, flow, output);
+                var body = new List<HirStatement>();
+                BindForeach(loop, flow, body);
                 scopes.RemoveAt(scopes.Count - 1);
+                output.Add(new HirScope(body, loop.Position));
                 break;
+            }
             case UsingStatement usingStatement:
-                BindUsing(usingStatement, flow, output);
+            {
+                var body = new List<HirStatement>();
+                BindUsing(usingStatement, flow, body);
+                output.Add(new HirScope(body, usingStatement.Position));
                 break;
+            }
             case UnsafeStatement unsafeStatement:
             {
                 var wasUnsafe = isUnsafe;

@@ -54,6 +54,8 @@ internal sealed record MirFunction(
     /// <summary>The blocks where an async function pauses.</summary>
     public IReadOnlySet<int> Pauses { get; init; } = new HashSet<int>();
 
+    public VariableArea Variables { get; init; } = VariableArea.None;
+
     /// <summary>The leaves of the parameters and the dictionary.</summary>
     public int ParameterCount => ParameterTypes.Sum(type => type.Leaves.Count) + (Dictionary is null ? 0 : 1);
 
@@ -214,6 +216,10 @@ internal sealed record MirOverlay(
     IReadOnlyList<(Leaf Leaf, int Destination)> Loads,
     int Size) : MirInstruction;
 
+/// <summary>Sets the memory of a variable in a debug build, which only debuggers read.</summary>
+/// <param name="Offset">Where the value is in the <see cref="VariableArea"/>.</param>
+internal sealed record MirSetVariable(int Offset, int Value, ScalarType Type) : MirInstruction;
+
 internal enum ForeignCall
 {
     /// <summary>A call of Ava code or of the runtime.</summary>
@@ -310,6 +316,13 @@ internal static class MirBuilder
         private int registerCount;
         private int sourceOffset;
 
+        // For a debug build: the scope of the last variable that can be used, and where the slots of variables are kept.
+        private DebugScope? scope;
+        private readonly Dictionary<int, (int Offset, ScalarType Type)> kept = new();
+        private readonly List<int> keptReferences = [];
+        private int keptSize;
+        private readonly Dictionary<DebugVariable, (int FirstSlot, AvaType Type)> scopeSlots = new(ReferenceEqualityComparer.Instance);
+
         public FunctionBuilder(HirFunction function, string symbol, bool needsDictionary, Instantiator program)
         {
             this.function = function;
@@ -329,11 +342,16 @@ internal static class MirBuilder
             for (var slot = 0; slot < slotTypes.Count; slot++)
                 WriteSlot(slot, current, slot);
             SealBlock(current);
+            foreach (var parameter in function.Parameters.Where(parameter => !parameter.IsHoisted))
+            {
+                Keep(parameter, isParameter: true);
+                WriteSlots(firstSlots[parameter.Id], ReadSlots(firstSlots[parameter.Id], parameter.Type));
+            }
             foreach (var parameter in function.Parameters.Where(parameter => parameter.IsHoisted))
             {
                 var values = ReadSlots(firstSlots[parameter.Id], parameter.Type);
                 firstSlots.Remove(parameter.Id);
-                DeclareVariable(parameter);
+                DeclareVariable(parameter, isParameter: true);
                 Assign(parameter, values);
             }
             LoadCaptures();
@@ -380,9 +398,9 @@ internal static class MirBuilder
                 dictionary,
                 function.ReturnType,
                 reachable,
-                function.Position) { IsCallback = isCallback, Pauses = pauses.ToHashSet(), IsKept = function.Symbol is FunctionSymbol { Syntax: { IsBenchmark: true } or { IsTest: true } or { IsStatic: true, Name: "Main" } } };
+                function.Position) { IsCallback = isCallback, Variables = new VariableArea(keptSize, keptReferences), Pauses = pauses.ToHashSet(), IsKept = function.Symbol is FunctionSymbol { Syntax: { IsBenchmark: true } or { IsTest: true } or { IsStatic: true, Name: "Main" } } };
             Phases.Ended?.Invoke("instantiation");
-            return new FunctionCode(Optimizer.Optimize(code), dictionarySlots, entities, methods, staticReads, lowering);
+            return new FunctionCode(program.IsDebug ? Optimizer.Check(code) : Optimizer.Optimize(code), dictionarySlots, entities, methods, staticReads, lowering);
         }
 
         /// <summary>What 'return' takes, which for an async function is the result of its task.</summary>
@@ -399,6 +417,7 @@ internal static class MirBuilder
             {
                 var firstSlot = AddSlots(field.Type);
                 firstSlots.Add(variable.Id, firstSlot);
+                Keep(variable);
                 WriteSlots(firstSlot, Load(new ObjectPlace(self, ObjectType.FieldsOffset + field.Offset), field.Type));
             }
         }
@@ -418,15 +437,17 @@ internal static class MirBuilder
 
         private void BuildStatements(IEnumerable<HirStatement> statements)
         {
+            var outer = scope;
             foreach (var statement in statements)
             {
                 if (current is null)
-                    return;
+                    break;
                 sourceOffset = statement.Position;
                 BuildStatement(statement);
                 if (current?.Terminator is MirUnreachable)
                     current = null;
             }
+            scope = outer;
         }
 
         private void BuildStatement(HirStatement statement)
@@ -434,13 +455,24 @@ internal static class MirBuilder
             switch (statement)
             {
                 case HirLocalDeclaration declaration:
+                {
+                    // While it gets its value, debuggers do not know it yet.
+                    var outer = scope;
                     DeclareVariable(declaration.Variable);
+                    var inner = scope;
                     if (declaration.Initializer is not null)
                     {
+                        scope = outer;
                         var values = BuildExpression(declaration.Initializer, declaration.Variable.Type);
                         Assign(declaration.Variable, values);
+                        scope = inner == outer ? scope : scope == outer ? inner : new DebugScope(scope, inner!.Variable);
+                    }
+                    else if (program.IsDebug && !declaration.Variable.IsHoisted)
+                    {
+                        WriteSlots(firstSlots[declaration.Variable.Id], [.. declaration.Variable.Type.Leaves.Select(leaf => EmitConstant(0, leaf.Type))]);
                     }
                     break;
+                }
                 case HirAssignment assignment:
                 {
                     var places = assignment.Targets.Select(target => BuildPlace(target.Place)).ToArray();
@@ -468,18 +500,29 @@ internal static class MirBuilder
                     current = null;
                     break;
                 }
+                case HirScope block:
+                    BuildStatements(block.Body);
+                    break;
                 case HirIf ifStatement:
                     BuildIf(ifStatement);
                     break;
                 case HirWhile whileStatement:
+                {
+                    var outer = scope;
                     BuildWhile(whileStatement);
+                    scope = outer;
                     break;
+                }
                 case HirUsing use:
                     BuildUsing(use);
                     break;
                 case HirFixed pin:
+                {
+                    var outer = scope;
                     BuildFixed(pin);
+                    scope = outer;
                     break;
+                }
                 case HirBreak:
                     EmitCleanups(loops.Peek().CleanupCount);
                     EmitGoto(current!, blocks[loops.Peek().Exit]);
@@ -564,6 +607,7 @@ internal static class MirBuilder
             CallTask(OwnTask, "Stop");
             SetTerminator(current, new MirReturn([]));
             current = next;
+            KeepAgain();
             return CallTask((type, awaited), LanguageTypes.TaskResult);
         }
 
@@ -702,7 +746,7 @@ internal static class MirBuilder
             {
                 case HirPanic panic:
                     if (current!.Terminator is null)
-                        current.Instructions.Add(new LocatedMirInstruction(new MirPanic(panic.Kind), sourceOffset));
+                        current.Instructions.Add(new LocatedMirInstruction(new MirPanic(panic.Kind), Location));
                     SetTerminator(current, new MirUnreachable());
                     return [];
                 case HirLiteral literal:
@@ -1284,6 +1328,7 @@ internal static class MirBuilder
             {
                 if (current!.Terminator is MirUnreachable)
                     break;
+                var outer = scope;
                 DeclarePatternVariables(arm.Pattern);
                 var next = CreateBlock();
                 BuildMatch(arm.Pattern, choice.Operand.Type, operand, next);
@@ -1299,6 +1344,7 @@ internal static class MirBuilder
                     if (current.Terminator is not MirUnreachable)
                         results.Add((current, values));
                 }
+                scope = outer;
                 SealBlock(next);
                 current = next;
                 if (next.Predecessors.Count == 0)
@@ -1450,6 +1496,7 @@ internal static class MirBuilder
             {
                 AvaType type = variable.IsHoisted ? new CellType(variable.Type) : variable.Type;
                 firstSlots.Add(variable.Id, AddSlots(type));
+                Keep(variable);
                 var count = 0;
                 foreach (var leaf in type.Leaves)
                 {
@@ -1457,7 +1504,7 @@ internal static class MirBuilder
                     blocks[0].Instructions.Add(new LocatedMirInstruction(zero, sourceOffset));
                     var slot = firstSlots[variable.Id] + count++;
                     WriteSlot(slot, blocks[0], zero.Destination);
-                    WriteSlot(slot, current!, zero.Destination);
+                    WriteSlots(slot, [zero.Destination]);
                 }
                 if (!variable.IsHoisted)
                     return;
@@ -1725,20 +1772,51 @@ internal static class MirBuilder
         private T Emit<T>(T instruction) where T : MirInstruction
         {
             if (current!.Terminator is null)
-                current.Instructions.Add(new LocatedMirInstruction(instruction, sourceOffset));
+                current.Instructions.Add(new LocatedMirInstruction(instruction, Location));
             return instruction;
         }
 
         /// <summary>Gives a variable slots, or an object if it is shared with lambdas. Each run of the declaration makes a new one.</summary>
-        private void DeclareVariable(VariableSymbol variable)
+        private void DeclareVariable(VariableSymbol variable, bool isParameter = false)
         {
-            if (!variable.IsHoisted)
-            {
-                firstSlots.Add(variable.Id, AddSlots(variable.Type));
+            firstSlots.Add(variable.Id, AddSlots(variable.IsHoisted ? new CellType(variable.Type) : variable.Type));
+            Keep(variable, isParameter);
+            if (variable.IsHoisted)
+                CreateCell(variable);
+        }
+
+        /// <summary>The place that code comes from, and in a debug build also the variables that it can use.</summary>
+        private int Location => scope is null ? sourceOffset : program.Locations.Add(sourceOffset, scope);
+
+        /// <summary>
+        /// Gives a variable memory in a debug build, which <see cref="WriteSlots"/> keeps up to date. The code from here
+        /// on is in its scope. This leaves out variables that only the compiler knows.
+        /// </summary>
+        private void Keep(VariableSymbol variable, bool isParameter = false)
+        {
+            if (!program.IsDebug || variable.Name.StartsWith('$') || variable.Position < 0 && variable.Name != "this")
                 return;
+            AvaType type = variable.IsHoisted ? new CellType(variable.Type) : variable.Type;
+            var start = (keptSize + type.Alignment - 1) / type.Alignment * type.Alignment;
+            keptSize = start + type.Size;
+            foreach (var (index, leaf) in type.Leaves.Index())
+            {
+                kept.Add(firstSlots[variable.Id] + index, (start + leaf.Offset, leaf.Type));
+                if (leaf.Type == ScalarType.Reference)
+                    keptReferences.Add(start + leaf.Offset);
             }
-            firstSlots.Add(variable.Id, AddSlots(new CellType(variable.Type)));
-            CreateCell(variable);
+            scope = new DebugScope(scope, new DebugVariable(variable.Name, variable.Type, start, isParameter, variable.IsHoisted));
+            scopeSlots.Add(scope.Variable, (firstSlots[variable.Id], type));
+        }
+
+        /// <summary>An async function that goes on has a new stack frame, so all variables that can be used must be set again.</summary>
+        private void KeepAgain()
+        {
+            for (var inner = scope; inner is not null; inner = inner.Outer)
+            {
+                var (firstSlot, type) = scopeSlots[inner.Variable];
+                WriteSlots(firstSlot, ReadSlots(firstSlot, type));
+            }
         }
 
         private int AddSlots(AvaType type)
@@ -1751,7 +1829,11 @@ internal static class MirBuilder
         private void WriteSlots(int firstSlot, IReadOnlyList<int> values)
         {
             for (var index = 0; index < values.Count; index++)
+            {
                 WriteSlot(firstSlot + index, current!, values[index]);
+                if (kept.TryGetValue(firstSlot + index, out var memory))
+                    Emit(new MirSetVariable(memory.Offset, values[index], memory.Type));
+            }
         }
 
         private int ReadSlot(int slot, Block block)
@@ -1835,7 +1917,7 @@ internal static class MirBuilder
             if (block.Terminator is MirUnreachable)
                 return;
             block.Terminator = terminator;
-            block.TerminatorOffset = sourceOffset;
+            block.TerminatorOffset = Location;
         }
 
         private int NextRegister() => registerCount++;

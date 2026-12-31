@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (266 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (269 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -290,6 +290,9 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D264 | Size of values | Tuples, structs, and unions can have up to **1,000 fields**, counting those inside of others. | 2026-12-31 |
 | D265 | Conformance suite | **`tests/conformance`** has a folder for each chapter of `LANGUAGE.md`. Each test is an `.ava` file whose **first line says what must happen**, so that it does not depend on this compiler. | 2026-12-31 |
 | D266 | Order of step 13 | Fuzzing the compiler; conformance suite; stress tests of the runtime and the garbage collector; reproducible builds and verification of packages; debugging; budgets; documentation, cleanup, and the first release. | 2026-12-31 |
+| D267 | Variables in debuggers | **`--debug`** for `ava build` and `ava run`. It turns off all optimization of the program and gives every variable **memory in the stack frame that always has its value**. Optimized programs only have functions, lines, and callers. | 2026-12-31 |
+| D268 | Values in debuggers | A **script for GDB comes with Ava** and shows strings, collections, unions, and objects as they are written in Ava. `ava build --debug` prints the command that uses it. | 2026-12-31 |
+| D269 | Tests of debugging | The tests **run programs in GDB**, which is part of the development container. Where it is missing, they are skipped and say so. | 2026-12-31 |
 
 ### 3.1 Accepted outline by area
 
@@ -341,7 +344,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - AOT only initially; backend reusable for future JIT/hot reload.
 - Compiler: typed HIR → SSA mid-level IR → machine IR, with constant folding, copy propagation, DCE, and simple inlining first. GC reference classification and safepoint metadata are designed before GC activation.
 - C# codebase: layered solution (`Compiler.Core`, `Compiler.Cli`, runtime sources, stdlib sources, test projects). Early native output includes DWARF line/source information.
-- Still open: full variable/type debug information, further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
+- Still open: further optimization priorities, runtime startup details, pass list, machine-IR/instruction-selection split, exact repo layout.
 
 **Concurrency, safety, and runtime (D14–D16, D18, D22, D45, D46, D50, D59, D68–D72, D75, D76, D82, D131–D137, D152–D177, D181–D188).**
 
@@ -471,7 +474,7 @@ The high-level shape and cross-cutting semantics are settled. The following need
 
 | ID | Topic | Key questions to settle |
 |----|-------|-------------------------|
-| Q60 | Compiler internals | Exact pass list and ordering; capability/definite-assignment analysis boundaries; split between machine IR, instruction selection, and register allocation; full DWARF variable/type information; optimization priorities; repo/directory layout. |
+| Q60 | Compiler internals | Exact pass list and ordering; capability/definite-assignment analysis boundaries; split between machine IR, instruction selection, and register allocation; optimization priorities; repo/directory layout. |
 | Q61 | Concrete type/declaration specification | Panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
 | Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
 | Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
@@ -508,7 +511,7 @@ source files → lexer → parser → AST
                                                          concurrency, etc.)
 ```
 
-D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structure. D75 requires the IR reference classifications and safepoint metadata needed by the moving GC, and D83 selects early DWARF line/source output. Still open (Q60): exact machine-IR/instruction-selection split, further optimization priorities, full debug-variable/type information, and pass boundaries.
+D41 fixes the three-level IR strategy. D51 fixes the layered C# solution structure. D75 requires the IR reference classifications and safepoint metadata needed by the moving GC, and D83 selects early DWARF line/source output. Still open (Q60): exact machine-IR/instruction-selection split, further optimization priorities, and pass boundaries.
 
 ## 7. Accepted working sequence (D85)
 

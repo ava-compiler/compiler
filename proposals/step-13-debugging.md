@@ -1,5 +1,7 @@
 # Proposal: Debugging (step 13, part 5)
 
+All recommendations were approved on 2026-12-31 and are recorded in `DESIGN.md` as D267–D269.
+
 ## What works today
 
 Debuggers know which line each instruction comes from, also in functions that were put in place of calls. Three things are missing:

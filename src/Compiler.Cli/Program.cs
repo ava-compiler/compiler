@@ -23,12 +23,16 @@ public static class Program
 
         Options of 'build':              -o <output>
         Options of 'build' and 'run':    <file.o> <file.a> -l <library> -L <directory>
+                                         --debug, so that debuggers can show all variables
         Options of 'test' and 'bench':   --timeout <seconds>
         Options of 'bench':              --save, to compare later runs with this one
         """;
 
     /// <summary>The C runtime to link into every program, compiled when this project is built.</summary>
     public static string RuntimePath { get; } = Path.Combine(AppContext.BaseDirectory, "runtime", "ava_runtime.o");
+
+    /// <summary>Teaches GDB to show values as in Ava.</summary>
+    private static string DebuggerScriptPath { get; } = Path.Combine(AppContext.BaseDirectory, "runtime", "ava_gdb.py");
 
     public static async Task<int> Main(string[] args)
     {
@@ -116,8 +120,8 @@ public static class Program
         {
             var output = Path.GetFullPath(arguments.Output ?? Path.GetFileNameWithoutExtension(arguments.Sources[0]));
             RequireNoInput(output, [.. arguments.Sources, .. arguments.LinkInputs]);
-            await Toolchain.Link(Toolchain.Compile(arguments.Sources), arguments.LinkInputs, output);
-            Console.WriteLine(output);
+            await Toolchain.Link(Toolchain.Compile(arguments.Sources, arguments.IsDebug), arguments.LinkInputs, output);
+            ReportProgram(output, arguments.IsDebug, Toolchain.FindSharedFolder(arguments.Sources));
             return output;
         }
 
@@ -138,13 +142,25 @@ public static class Program
         }
         var program = arguments.Output is null ? project.ProgramPath : Path.GetFullPath(arguments.Output);
         RequireNoInput(program, [.. sources, .. arguments.LinkInputs]);
-        var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library, project.Directory);
+        var assembly = Toolchain.Compile(sources, set => AvaCompiler.CompileToAssembly(set, arguments.IsDebug), packages.CreateProgram(), packages.Library, project.Directory);
         if (arguments.Output is null)
             Directory.CreateDirectory(project.BuildDirectory);
         await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], program);
-        Console.WriteLine(program);
+        ReportProgram(program, arguments.IsDebug, project.Directory);
         return program;
     }
+
+    /// <param name="root">The folder that the names of the source files start from.</param>
+    private static void ReportProgram(string path, bool isDebug, string root)
+    {
+        Console.WriteLine(path);
+        if (isDebug)
+            Console.WriteLine($"To debug it: gdb -x {Quote(DebuggerScriptPath)} -d {Quote(root)} {Quote(path)}");
+    }
+
+    /// <summary>Makes a path one word for a shell.</summary>
+    private static string Quote(string path) =>
+        path.All(character => char.IsAsciiLetterOrDigit(character) || "/._-+".Contains(character)) ? path : $"'{path.Replace("'", "'\\''")}'";
 
     /// <summary>Prevents that a wrong '-o' replaces a source file with the program.</summary>
     private static void RequireNoInput(string output, IReadOnlyList<string> inputs)
@@ -162,7 +178,7 @@ public static class Program
                 throw new CommandException("A library cannot be run. Its tests can, with 'ava test'.");
             var sources = RequireSources(project);
             var packages = await Packages.Load(project);
-            var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library, project.Directory);
+            var assembly = Toolchain.Compile(sources, set => AvaCompiler.CompileToAssembly(set, arguments.IsDebug), packages.CreateProgram(), packages.Library, project.Directory);
             Directory.CreateDirectory(project.BuildDirectory);
             await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], project.ProgramPath);
             return await Start(project.ProgramPath, programArguments);
@@ -171,7 +187,7 @@ public static class Program
         try
         {
             var program = Path.Combine(directory, Path.GetFileNameWithoutExtension(arguments.Sources[0]));
-            await Toolchain.Link(Toolchain.Compile(arguments.Sources), arguments.LinkInputs, program);
+            await Toolchain.Link(Toolchain.Compile(arguments.Sources, arguments.IsDebug), arguments.LinkInputs, program);
             return await Start(program, programArguments);
         }
         finally

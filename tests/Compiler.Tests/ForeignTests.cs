@@ -503,13 +503,13 @@ internal static partial class Program
             var environment = new[] { ("AVA_GC_NURSERY", "1") };
             var result = Run(executablePath, [], environment);
             AssertSurvivesStress(executablePath, [], result);
-            foreach (var registers in ScarceRegisters)
+            foreach (var variant in Variants)
             {
-                var assemblyPath = Path.Combine(directory, "scarce.s");
-                File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(source, sourcePath, registers));
-                Assert.Equal(0, BuildNative(executablePath, assemblyPath, objectPath), "Scarce-register build failed.");
-                var scarce = Run(executablePath, [], environment);
-                Assert.True(scarce == result, $"With {registers.Length} registers: {scarce}; with all: {result}.");
+                var assemblyPath = Path.Combine(directory, "variant.s");
+                File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(new SourceSet([new SourceText(sourcePath, source)]), variant.Registers, variant.IsDebug));
+                Assert.Equal(0, BuildNative(executablePath, assemblyPath, objectPath), $"The build with {variant.Name} failed.");
+                var other = Run(executablePath, [], environment);
+                Assert.True(other == result, $"With {variant.Name}: {other}; normally: {result}.");
                 AssertSurvivesStress(executablePath, [], result);
             }
             return result;

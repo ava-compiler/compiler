@@ -77,6 +77,9 @@ internal sealed record HirIf(
 internal sealed record HirWhile(HirExpression Condition, IReadOnlyList<HirStatement> Body, IReadOnlyList<HirStatement> Steps, int Position)
     : HirStatement(Position);
 
+/// <summary>Statements whose variables nothing after them can use.</summary>
+internal sealed record HirScope(IReadOnlyList<HirStatement> Body, int Position) : HirStatement(Position);
+
 /// <summary>Runs the body, and then the cleanup however the body is left, other than by a panic.</summary>
 /// <param name="Cleanup">A call, which may be generated more than once.</param>
 internal sealed record HirUsing(IReadOnlyList<HirStatement> Body, HirExpression Cleanup, int Position)

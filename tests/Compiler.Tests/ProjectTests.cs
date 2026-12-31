@@ -25,6 +25,17 @@ internal static class ProjectTests
             Check(Ava(project, "run"), 0);
             CheckTests(Ava(project, "test"), 0, "PASS ProgramTests.Adds\n1 of 1 tests passed\n");
         })),
+        ("build: --debug says how to start the debugger", () => InFolder(folder =>
+        {
+            var project = Path.Combine(folder, "it's an app");
+            Check(Ava(folder, "new", "app"), 0, $"Created '{folder}/app'. In it, run 'ava run' or 'ava test'.\n");
+            Directory.Move(Path.Combine(folder, "app"), project);
+            var quoted = $"'{folder}/it'\\''s an app";
+            Check(Ava(project, "build", "--debug"), 0, $"{project}/build/app\nTo debug it: gdb -x {AppContext.BaseDirectory}runtime/ava_gdb.py -d {quoted}' {quoted}/build/app'\n");
+            Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "runtime/ava_gdb.py")), "The script is missing.");
+            Check(Ava(project, "run", "--debug"), 0);
+            Check(Ava(project, "test", "--debug").ExitCode, 2);
+        })),
         ("new: a library", () => InFolder(folder =>
         {
             var project = Path.Combine(folder, "my-ava-lib");

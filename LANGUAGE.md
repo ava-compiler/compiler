@@ -132,8 +132,8 @@ Any other field is an error.
 | Command | What it does | Options |
 |---|---|---|
 | `ava new <name>` | Creates a project in a new folder | `--library` for a library |
-| `ava build` | Builds the program as `build/<name>`. A library is only checked for errors. | `-o <output>`, and those for linking |
-| `ava run` | Builds the program and runs it. The exit code is the program's. | Those for linking |
+| `ava build` | Builds the program as `build/<name>`. A library is only checked for errors. | `-o <output>`, `--debug` for a [debugger](#debugging), and those for linking |
+| `ava run` | Builds the program and runs it. The exit code is the program's. | `--debug`, and those for linking |
 | `ava test [<text>]` | Runs the [tests](#tests), or those with this text in their names | `--timeout <seconds>` |
 | `ava bench [<text>]` | Measures the [benchmarks](#benchmarks), or those with this text in their names | `--save`, `--timeout <seconds>` |
 | `ava add <address> [<version>]` | Adds a [package](#packages), or changes its version | |
@@ -158,6 +158,35 @@ sha256sum build/game
 ```
 
 The program contains the names of its source files for debuggers, but no names of folders outside of the project. Files of the project are named as in `src/Program.ava`, those of the library as in `ava/core/src/Option.ava`, and those of packages start with the address, as in `github.com/bob/physics/src/Body.ava`. Start a debugger in the project's folder, so that it finds the project's files. The programs that `ava test` and `ava bench` run are not meant for others, and have full paths.
+
+### Debugging
+
+`ava build` optimizes programs. Debuggers such as GDB then know functions and lines, but no variables. With `--debug`, they can show every variable at every line. The program does the same, but is slower and larger:
+
+```sh
+$ ava build --debug
+/home/ann/game/build/game
+To debug it: gdb -x /opt/ava/runtime/ava_gdb.py -d /home/ann/game /home/ann/game/build/game
+```
+
+The last line is the command that starts GDB. The script `ava_gdb.py` comes with Ava and makes GDB show values as they are written in Ava:
+
+```text
+(gdb) break Program.Main
+(gdb) break Program.ava:12
+(gdb) run
+(gdb) info locals
+ages = {["ann"] = 30, ["bob"] = 41}
+found = Some("ann")
+(gdb) print node->Next
+$1 = Node = {Name = "a", Next = null}
+```
+
+- Functions have the names from the source, with those of their namespace and class: `Geo.Body.Move`. Lambdas and the bodies of async functions are named after the function that they are in, as in `Program.Main.lambda`.
+- A variable can be shown from the line after its declaration on. Static fields need quotes: `print 'Program.limit'`.
+- In expressions, `->` leads from an object to its fields, and `.` to those of a struct.
+- Changing a variable in the debugger does not change what the program does, because the program uses its own copy in a register.
+- Objects that are inside of others are shown as `Node {...}`. Print them on their own to see their fields.
 
 ## Tests
 

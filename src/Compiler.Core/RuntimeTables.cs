@@ -108,6 +108,10 @@ internal sealed class RuntimeTables
         return label;
     }
 
+    /// <summary>The static fields that the program uses, and where they are.</summary>
+    public IEnumerable<(StaticEntity Field, string Label)> Statics =>
+        labels.Where(item => item.Key is StaticEntity).Select(item => ((StaticEntity)item.Key, item.Value));
+
     public string LabelOf(string text)
     {
         if (!strings.TryGetValue(text, out var label))

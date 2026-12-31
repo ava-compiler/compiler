@@ -29,12 +29,11 @@ public static class AvaCompiler
         IReadOnlyList<PhysicalRegister> registers) =>
         CompileToAssembly(new SourceSet([new SourceText(sourceName, source)]), registers);
 
-    public static string CompileToAssembly(SourceSet sources) => CompileToAssembly(sources, RegisterAllocator.AllRegisters);
+    /// <param name="isDebug">Whether debuggers can show all variables, for which the program is not optimized.</param>
+    public static string CompileToAssembly(SourceSet sources, bool isDebug = false) => CompileToAssembly(sources, RegisterAllocator.AllRegisters, isDebug);
 
-    public static string CompileToAssembly(SourceSet sources, IReadOnlyList<PhysicalRegister> registers)
-    {
-        return Emit(Bind(sources, CompilationMode.Program), sources, registers);
-    }
+    public static string CompileToAssembly(SourceSet sources, IReadOnlyList<PhysicalRegister> registers, bool isDebug = false) =>
+        Emit(Bind(sources, CompilationMode.Program), sources, registers, isDebug);
 
     /// <summary>Finds the errors of a library, which has no Main.</summary>
     public static void Check(SourceSet sources) => Instantiator.Check(Bind(sources, CompilationMode.Library));
@@ -85,8 +84,8 @@ public static class AvaCompiler
         }
     }
 
-    private static string Emit(HirProgram program, SourceSet sources, IReadOnlyList<PhysicalRegister> registers) =>
-        X86AssemblyEmitter.Emit(Instantiator.Instantiate(program), sources, registers);
+    private static string Emit(HirProgram program, SourceSet sources, IReadOnlyList<PhysicalRegister> registers, bool isDebug = false) =>
+        X86AssemblyEmitter.Emit(Instantiator.Instantiate(program, isDebug), sources, registers);
 
     internal static SourceFile Parse(SourceText file, int start)
     {

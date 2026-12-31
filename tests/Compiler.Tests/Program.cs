@@ -819,6 +819,7 @@ internal static partial class Program
         .. InlinerTests.All,
         .. DevirtualizationTests.All,
         .. DebugInfoTests.All,
+        .. DebuggerTests.All,
         .. CommonSubexpressionsTests.All,
         .. DeadStoresTests.All,
         .. LoopInvariantsTests.All,
@@ -833,11 +834,15 @@ internal static partial class Program
         .. StressTests.All,
     ];
 
-    // Every native test also runs with these, so spilling is covered by small programs.
-    private static readonly PhysicalRegister[][] ScarceRegisters =
+    /// <summary>Another way to compile a program, which must not change what it does.</summary>
+    private sealed record Variant(string Name, IReadOnlyList<PhysicalRegister> Registers, bool IsDebug = false);
+
+    // Every native test also runs with these, so spilling and debug builds are covered by small programs.
+    private static readonly Variant[] Variants =
     [
-        [],
-        [PhysicalRegister.Rsi, PhysicalRegister.Rbx],
+        new("no registers", []),
+        new("2 registers", [PhysicalRegister.Rsi, PhysicalRegister.Rbx]),
+        new("--debug", RegisterAllocator.AllRegisters, IsDebug: true),
     ];
 
     /// <param name="arguments">Optionally, text that the names of the tests to run must contain, or a part of them such as '1/2'. 'fuzz 0 60' tries changed programs for 60 s from seed 0, and 'stress 0 60' does the same with the programs in tests/stress.</param>
@@ -1375,7 +1380,7 @@ internal static partial class Program
         ["Ava_Program_Make", "Ava_Program_Block", "Ava_Program_Wrap", "Ava_Program_Holds", "Ava_Program_Churn"],
         result => Assert.Equal(0, result.ExitCode, $"Host failed: {result}."));
 
-    /// <summary>Links Ava functions into a C program, with each set of registers, and checks what it does.</summary>
+    /// <summary>Links Ava functions into a C program, in each way, and checks what it does.</summary>
     private static void RunWithHost(
         string source,
         string driver,
@@ -1391,10 +1396,10 @@ internal static partial class Program
             var assemblyPath = Path.Combine(directory, "ava.s");
             var executablePath = Path.Combine(directory, "host");
             File.WriteAllText(driverPath, driver);
-            foreach (var registers in ScarceRegisters.Append(RegisterAllocator.AllRegisters))
+            foreach (var variant in Variants.Append(new Variant("all registers", RegisterAllocator.AllRegisters)))
             {
                 // Functions have no export syntax yet, so the test exports them and drops Ava's own main.
-                var assembly = AvaCompiler.CompileToAssembly(Import(source), "host.ava", registers)
+                var assembly = AvaCompiler.CompileToAssembly(new SourceSet([new SourceText("host.ava", Import(source))]), variant.Registers, variant.IsDebug)
                     .Replace(".globl main", $".globl {string.Join(", ", exports)}", StringComparison.Ordinal);
                 File.WriteAllText(assemblyPath, assembly);
                 var include = $"-I{Path.GetDirectoryName(CliProgram.RuntimePath)}";
@@ -1445,13 +1450,13 @@ internal static partial class Program
             var result = Run(executablePath, [], environment);
             if (stress)
                 AssertSurvivesStress(executablePath, environment ?? [], result);
-            foreach (var registers in ScarceRegisters)
+            foreach (var variant in Variants)
             {
-                var assemblyPath = Path.Combine(directory, "scarce.s");
-                File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(sources, registers));
-                Assert.Equal(0, BuildNative(executablePath, assemblyPath), "Scarce-register build failed.");
-                var scarce = Run(executablePath, [], environment);
-                Assert.True(scarce == result, $"With {registers.Length} registers: {scarce}; with all: {result}.");
+                var assemblyPath = Path.Combine(directory, "variant.s");
+                File.WriteAllText(assemblyPath, AvaCompiler.CompileToAssembly(sources, variant.Registers, variant.IsDebug));
+                Assert.Equal(0, BuildNative(executablePath, assemblyPath), $"The build with {variant.Name} failed.");
+                var other = Run(executablePath, [], environment);
+                Assert.True(other == result, $"With {variant.Name}: {other}; normally: {result}.");
                 if (stress)
                     AssertSurvivesStress(executablePath, environment ?? [], result);
             }
