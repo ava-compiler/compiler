@@ -1773,7 +1773,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         if (Match(TokenKind.Panic))
         {
             Expect(TokenKind.LeftParen, "Expected '(' after 'panic'.");
-            Expect(TokenKind.RightParen, "panic() does not take arguments in this slice.");
+            Expect(TokenKind.RightParen, "panic() does not take arguments.");
             return new PanicExpression(token.Position);
         }
         if (Match(TokenKind.Unchecked))
