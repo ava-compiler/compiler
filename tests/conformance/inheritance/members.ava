@@ -1,0 +1,30 @@
+// exit: 42
+abstract class Animal(string name)
+{
+    public string Name { get; } = name;
+    public abstract int Legs { get; }
+    public virtual int Shoes(int spare) => Legs + spare;
+    protected int secret = 5;
+}
+class Dog : Animal
+{
+    public Dog() : base("dog") { }
+    public override int Legs => 4;
+    public int Secret() => secret;
+}
+sealed class Puppy : Dog { public override int Shoes(int spare) => base.Shoes(spare) + 2; }
+
+class Program
+{
+    static int Main()
+    {
+        Animal a = new Puppy();
+        if (!(a.Shoes(1) == 7)) { return 1; }
+        if (!(a.Name == "dog")) { return 2; }
+        if (!(a.Legs == 4)) { return 3; }
+        if (!(new Puppy().Secret() == 5)) { return 4; }
+        if (!(a is Dog)) { return 5; }
+        if (!(a is Puppy)) { return 6; }
+        return 42;
+    }
+}

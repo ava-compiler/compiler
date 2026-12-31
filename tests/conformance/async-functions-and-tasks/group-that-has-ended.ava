@@ -1,0 +1,10 @@
+// panic: the task group has already ended
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var kept = await TaskGroup.Open(async group => group);
+        return await kept.Run(() => 1);
+    }
+}

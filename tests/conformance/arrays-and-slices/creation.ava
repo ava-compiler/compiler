@@ -1,0 +1,20 @@
+// exit: 42
+class C(int n) { public readonly int N = n; }
+
+class Program
+{
+    static int Main()
+    {
+        var z = new int[3]; var calls = 0; () -> int seven = () => { calls++; return 7; }; var s = new int[3](seven()); var q = new int[4](i => i * i); var l = new int[] { 1, 2, 3 }; var n = new C[2](i => new C(i)); var same = new C[2](new C(1)); var e = new int[0];
+        if (!(z[2] == 0)) { return 1; }
+        if (!(s[1] == 7)) { return 2; }
+        if (!(q[3] == 9)) { return 3; }
+        if (!(l.Length == 3)) { return 4; }
+        if (!(calls == 1)) { return 5; }
+        if (!(n[1].N == 1)) { return 6; }
+        if (!(n[0] != n[1])) { return 7; }
+        if (!(same[0] == same[1])) { return 8; }
+        if (!(e.Length == 0)) { return 9; }
+        return 42;
+    }
+}

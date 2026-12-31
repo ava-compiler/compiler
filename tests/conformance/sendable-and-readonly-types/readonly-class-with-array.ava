@@ -1,0 +1,13 @@
+// error: Readonly class 'A' cannot contain 'n' of type 'int[]', whose elements can change
+readonly class A(int[] n)
+{
+    readonly int[] n = n; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

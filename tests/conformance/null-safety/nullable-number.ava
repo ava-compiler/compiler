@@ -1,0 +1,13 @@
+// error: '?' applies only to reference types, not 'int'
+class Node(int value) { public readonly int Value = value; public Node? Next; public readonly Node? Fixed; public Node? P => Next; }
+
+class Program
+{
+    static Node? Get() => null;
+
+    static int Main()
+    {
+        int? n = null; // here
+        return 1;
+    }
+}

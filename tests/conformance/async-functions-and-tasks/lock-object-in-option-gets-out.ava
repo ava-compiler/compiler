@@ -1,0 +1,17 @@
+// error: 'Option<Account>' is not sendable, which 'R' requires: it can contain 'Account', whose field 'Balance' can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        var a = l.With(x => Some(x)); // here
+        return 1;
+    }
+}

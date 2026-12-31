@@ -1,0 +1,11 @@
+// error: 'A' must be a 'readonly class', because 'I' is readonly
+readonly interface I { }
+class A : I { public int N; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

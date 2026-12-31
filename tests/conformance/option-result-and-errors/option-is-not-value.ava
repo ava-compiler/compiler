@@ -1,0 +1,9 @@
+// error: Expected a numeric type, found 'Option<int>'
+class Program
+{
+    static int Main()
+    {
+        Option<int> o = Some(1);
+        return o + 1; // here
+    }
+}

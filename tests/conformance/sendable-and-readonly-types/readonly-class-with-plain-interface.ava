@@ -1,0 +1,17 @@
+// exit: 42
+interface IPlain { int N(); }
+readonly interface IFixed { int N(); }
+readonly class A : IPlain, IFixed { public int N() => 1; }
+
+class Program
+{
+    static IFixed Share(IFixed x) => x;
+
+    static int Main()
+    {
+        IPlain p = new A(); IFixed q = Share(new A());
+        if (!(p.N() == 1)) { return 1; }
+        if (!(q.N() == 1)) { return 2; }
+        return 42;
+    }
+}

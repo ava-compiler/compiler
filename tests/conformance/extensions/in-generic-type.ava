@@ -1,0 +1,13 @@
+// error: A type with type parameters cannot contain extensions
+class X<T>
+{
+    public static int F(this int x) => x; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

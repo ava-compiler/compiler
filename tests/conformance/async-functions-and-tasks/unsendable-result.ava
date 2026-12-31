@@ -1,0 +1,11 @@
+// error: The result of this task has type 'int[]', which is not sendable: its elements can change
+class Program
+{
+    static async Task<int[]> Make() { await Task.Delay(1); return new int[1]; }
+
+    static async Task<int> Main()
+    {
+        var task = Make(); // here
+        return (await task)[0];
+    }
+}

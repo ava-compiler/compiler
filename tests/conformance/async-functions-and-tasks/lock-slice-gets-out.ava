@@ -1,0 +1,11 @@
+// error: 'Slice<int>' is not sendable, which 'R' requires: its elements can change
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<int[]>(() => new int[3]);
+        var s = l.With(a => a[0..1]); // here
+        return s[0];
+    }
+}

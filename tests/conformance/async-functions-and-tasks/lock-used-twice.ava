@@ -1,0 +1,12 @@
+// panic: this code already holds the lock
+using Ava.Threading;
+class Box { public int N; }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var box = new Lock<Box>(() => new Box());
+        return box.With(b => box.With(c => c.N));
+    }
+}

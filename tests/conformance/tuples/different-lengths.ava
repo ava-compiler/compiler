@@ -1,0 +1,9 @@
+// error: Expected '(int, int)', found '(int, int, int)'
+class Program
+{
+    static int Main()
+    {
+        (int, int) a = (1, 2, 3); // here
+        return 1;
+    }
+}

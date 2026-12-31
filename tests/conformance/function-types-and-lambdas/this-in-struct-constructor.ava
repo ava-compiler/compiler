@@ -1,0 +1,18 @@
+// error: A lambda in the constructor of a struct cannot use 'this' or its members
+struct S
+{
+    public int N;
+    public S(int n)
+    {
+        N = n;
+        () -> int f = () => N; // here
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

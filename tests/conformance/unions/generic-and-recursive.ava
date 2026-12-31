@@ -1,0 +1,21 @@
+// exit: 42
+union Tree<T> { Leaf(T value), Node(Tree<T>[] children) }
+
+class Program
+{
+    static int Sum(Tree<int> t)
+    {
+        if (t is Leaf(var v)) { return v; }
+        var sum = 0;
+        if (t is Node(var children)) { foreach (var child in children) { sum += Sum(child); } }
+        return sum;
+    }
+
+    static int Main()
+    {
+        var t = Tree<int>.Node(new Tree<int>[] { Leaf(40), Tree<int>.Node(new Tree<int>[] { Leaf(2) }) });
+        if (!(Sum(t) == 42)) { return 1; }
+        if (!(Tree<int>.Leaf(1) is Leaf(1))) { return 2; }
+        return 42;
+    }
+}

@@ -1,0 +1,15 @@
+// error: This call starts a task that shares a '() -> Task<int>' with the code here, which is not sendable: it could have captured something that can change, unlike 'Sendable<() -> Task<int>>'
+class Program
+{
+    static async Task<int> Main()
+    {
+        return await TaskGroup.Open(async group =>
+        {
+            var n = 0;
+            () -> Task<int> f = async () => { await Task.Delay(1); n++; return n; };
+            _ = f(); // here
+            n++;
+            return n;
+        });
+    }
+}

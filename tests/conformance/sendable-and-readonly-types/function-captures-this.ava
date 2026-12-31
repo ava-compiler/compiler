@@ -1,0 +1,14 @@
+// error: This lambda is not sendable, because it captures 'this', whose type 'A' is not sendable: its field 'n' can change
+class A
+{
+    int n = 1;
+    public Sendable<() -> int> Get() => () => n; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

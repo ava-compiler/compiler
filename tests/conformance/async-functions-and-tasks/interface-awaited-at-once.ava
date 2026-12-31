@@ -1,0 +1,12 @@
+// exit: 42
+interface IWork { Task<int> Do(); }
+class Work : IWork { int n = 1; public async Task<int> Do() { await Task.Delay(1); n++; return n; } }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        IWork w = new Work();
+        return await w.Do() + 40;
+    }
+}

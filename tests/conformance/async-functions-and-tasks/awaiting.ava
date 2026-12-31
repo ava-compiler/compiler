@@ -1,0 +1,18 @@
+// exit: 42
+class Program
+{
+    static async Task<int> Fetch(int id) { await Task.Delay(1); return id * 10; }
+    static async Task<string> Name() { await Task.Delay(0); return "ab"; }
+
+    static async Task<int> Main()
+    {
+        var first = Fetch(1);
+        var second = Fetch(2);
+        if (await first + await second != 30) { return 1; }
+        if (await first != 10) { return 2; }
+        (int) -> Task<int> g = async x => await Fetch(x) + 1;
+        if (await g(1) != 11) { return 3; }
+        if ((await Name()).Length != 2) { return 4; }
+        return 42;
+    }
+}

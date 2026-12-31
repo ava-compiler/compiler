@@ -1,0 +1,13 @@
+// error: 'int[]' already has an indexer, which would always be used instead of this one
+class X
+{
+    public static int this[this int[] a, int i] => 1; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

@@ -1,0 +1,12 @@
+// error: This does not cover every 'Shape'
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        Shape x = Circle(1);
+        return x switch { Circle(var r) when r > 0 => 1, Box(_, _) => 2, Point => 3 }; // here
+    }
+}

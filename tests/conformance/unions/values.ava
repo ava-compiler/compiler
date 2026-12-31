@@ -1,0 +1,21 @@
+// exit: 42
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Area(Shape s) => s switch { Circle(var r) => 3 * r * r, Box(var w, var h) when w == h => 1, Box(var w, var h) => w * h, Point => 0 };
+
+    static int Main()
+    {
+        if (!(Area(Circle(3)) == 27)) { return 1; }
+        if (!(Area(Shape.Box(5, 3)) == 15)) { return 2; }
+        if (!(Area(Shape.Box(5, 5)) == 1)) { return 3; }
+        if (!(Area(Shape.Point) == 0)) { return 4; }
+        if (!(Shape.Box(1, 2) == Shape.Box(1, 2))) { return 5; }
+        if (!(Shape.Box(1, 2) != Shape.Box(2, 1))) { return 6; }
+        if (!(new Shape[1][0] == Shape.Point)) { return 7; }
+        if (!(Shape.Box(1, 2).GetHashCode() == Shape.Box(1, 2).GetHashCode())) { return 8; }
+        return 42;
+    }
+}

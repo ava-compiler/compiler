@@ -1,0 +1,13 @@
+// error: This call starts a task that shares a 'Base' with the code here, which is not sendable: it is not declared as a 'readonly class'
+abstract class Base { public abstract Task<int> Do(); }
+class Derived : Base { int n = 1; public override async Task<int> Do() { await Task.Delay(1); n++; return n; } }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        Base b = new Derived();
+        var task = b.Do(); // here
+        return await task;
+    }
+}

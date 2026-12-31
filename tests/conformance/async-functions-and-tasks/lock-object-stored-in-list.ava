@@ -1,0 +1,18 @@
+// error: This lambda is not sendable, because it captures 'list', whose type 'List<Account>' is not sendable: its field 'items' can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        var list = new Ava.Collections.List<Account>();
+        l.With(x => { list.Add(x); return 0; }); // here
+        return 1;
+    }
+}

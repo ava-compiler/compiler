@@ -1,0 +1,14 @@
+// error: A value of type 'Circle' is never 'Square'
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        var c = new Circle(1);
+        if (c is Square) { return 1; } // here
+        return 2;
+    }
+}

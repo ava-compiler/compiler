@@ -1,0 +1,19 @@
+// exit: 42
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var channel = new Channel<int>(2);
+        var sum = await TaskGroup.Open(async group =>
+        {
+            _ = group.RunAsync(async () => { for (var i = 1; i < 9; i++) { await channel.Send(i); } channel.Close(); return 0; });
+            var last = 0; var sum = 0;
+            while (await channel.Receive() is Some(var value)) { if (value <= last) { return 0; } last = value; sum += value; }
+            return sum;
+        });
+        if (await channel.Send(1)) { return 1; }
+        if (await channel.Receive() is Some(_)) { return 2; }
+        return sum + 6;
+    }
+}

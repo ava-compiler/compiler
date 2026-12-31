@@ -1,0 +1,14 @@
+// error: Variable 'c' might not be assigned
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        Shape s = new Circle(1);
+        if (s is Circle c) { return 1; }
+        return c.Radius; // here
+    }
+}

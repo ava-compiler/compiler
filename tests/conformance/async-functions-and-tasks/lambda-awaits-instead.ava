@@ -1,0 +1,17 @@
+// exit: 42
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var account = new Account();
+        () -> Task f = async () => await account.Add(42L);
+        await f();
+        return (int)account.Balance;
+    }
+}

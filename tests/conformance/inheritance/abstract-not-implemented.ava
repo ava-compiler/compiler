@@ -1,0 +1,27 @@
+// error: 'Fish' must override 'Animal.Legs.get' or be abstract
+abstract class Animal(string name)
+{
+    public string Name { get; } = name;
+    public abstract int Legs { get; }
+    public virtual int Shoes(int spare) => Legs + spare;
+    protected int secret = 5;
+}
+class Dog : Animal
+{
+    public Dog() : base("dog") { }
+    public override int Legs => 4;
+    public int Secret() => secret;
+}
+sealed class Puppy : Dog { public override int Shoes(int spare) => base.Shoes(spare) + 2; }
+class Fish : Animal // here
+{
+    public Fish() : base("fish") { }
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

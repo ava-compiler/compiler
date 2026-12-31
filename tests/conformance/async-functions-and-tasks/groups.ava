@@ -1,0 +1,16 @@
+// exit: 42
+class Program
+{
+    static int Sum(int from, int to) { var sum = 0; for (var i = from; i < to; i++) { sum += i; } return sum; }
+
+    static async Task<int> Main()
+    {
+        var total = await TaskGroup.Open(async group =>
+        {
+            var left = group.Run(() => Sum(0, 5));
+            var right = group.RunAsync(async () => { await Task.Delay(1); return Sum(5, 9); });
+            return await left + await right;
+        });
+        return total + 6;
+    }
+}

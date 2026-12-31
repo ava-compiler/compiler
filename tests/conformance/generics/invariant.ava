@@ -1,0 +1,14 @@
+// error: Expected 'Box<A>', found 'Box<B>'
+class A { }
+class B : A { }
+class Box<T>(T v) { public T V = v; }
+interface IShape { int Area(); }
+
+class Program
+{
+    static int Main()
+    {
+        Box<A> x = new Box<B>(new B()); // here
+        return 1;
+    }
+}

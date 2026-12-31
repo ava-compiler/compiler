@@ -1,0 +1,16 @@
+// error: This call starts a task that shares a 'T' with the code here, which is not sendable: it could stand for any type without 'where T : ISendable'
+class Program
+{
+    static async Task<T> Id<T>(T x) { await Task.Delay(1); return x; }
+    static async Task<T> Twice<T>(T x)
+    {
+        var first = Id(x); // here
+        return await first;
+    }
+
+    static async Task<int> Main()
+    {
+        var task = Id(1);
+        return await task;
+    }
+}

@@ -1,0 +1,11 @@
+// error: This call starts a task that shares 'a' with the code here, whose type 'int[]' is not sendable: its elements can change
+class Program
+{
+    static async Task<int> Main()
+    {
+        var a = new int[1];
+        var task = TaskGroup.Open(async group => { await Task.Delay(1); a[0] = 1; return 1; }); // here
+        a[0] = 2;
+        return await task;
+    }
+}

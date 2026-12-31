@@ -1,0 +1,11 @@
+// error: This call starts a task that shares a 'int[]' with the code here, which is not sendable: its elements can change
+class Program
+{
+    static async Task<int> Take(int[] a) { await Task.Delay(1); return a[0]; }
+
+    static async Task<int> Main()
+    {
+        _ = Take(new int[1]); // here
+        return 1;
+    }
+}

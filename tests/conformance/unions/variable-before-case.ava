@@ -1,0 +1,13 @@
+// exit: 42
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        var Circle = 5;
+        if (!(Circle == 5)) { return 1; }
+        return 42;
+    }
+}

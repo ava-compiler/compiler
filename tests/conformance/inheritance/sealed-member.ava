@@ -1,0 +1,28 @@
+// error: 'M.Legs.get' is sealed, so it cannot be overridden
+abstract class Animal(string name)
+{
+    public string Name { get; } = name;
+    public abstract int Legs { get; }
+    public virtual int Shoes(int spare) => Legs + spare;
+    protected int secret = 5;
+}
+class Dog : Animal
+{
+    public Dog() : base("dog") { }
+    public override int Legs => 4;
+    public int Secret() => secret;
+}
+sealed class Puppy : Dog { public override int Shoes(int spare) => base.Shoes(spare) + 2; }
+class M : Dog { public sealed override int Legs => 3; }
+class N : M
+{
+    public override int Legs => 2; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

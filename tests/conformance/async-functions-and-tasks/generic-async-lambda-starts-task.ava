@@ -1,0 +1,19 @@
+// error: '() -> Task' cannot be used as '() -> R' here, because generic code would not know that calling it starts a task
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static R Call<R>(() -> R f) => f();
+
+    static async Task<int> Main()
+    {
+        var account = new Account();
+        var task = Call(async () => await account.Add(1L)); // here
+        await task;
+        return 1;
+    }
+}

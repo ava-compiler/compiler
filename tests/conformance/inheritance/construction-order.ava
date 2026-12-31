@@ -1,0 +1,21 @@
+// exit: 42
+class Log { public string Text = ""; public int Add(string s) { Text = Text + s + " "; return 1; } }
+class Shared { public static readonly Ava.Threading.Lock<Log> L = new Ava.Threading.Lock<Log>(() => new Log()); }
+class A { public A(Log log) { log.Add("base"); } }
+class B : A
+{
+    public readonly int N;
+    public B(Log log) : base(First(log)) { log.Add("body"); N = 1; }
+    static Log First(Log log) { log.Add("field"); return log; }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var log = new Log();
+        if (!(new B(log).N == 1)) { return 1; }
+        if (!(log.Text == "field base body ")) { return 2; }
+        return 42;
+    }
+}

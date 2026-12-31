@@ -1,0 +1,14 @@
+// error: Only an extension of a class or an interface can have a setter
+struct S { public int N; }
+class X
+{
+    public static int P(this S s) { get => s.N; set { } } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

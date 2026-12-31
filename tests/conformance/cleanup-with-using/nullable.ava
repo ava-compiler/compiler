@@ -1,0 +1,19 @@
+// error: Variable 'a' of type 'Res?' might be null
+class Log { public string Text = ""; public void Add(string s) { Text = Text + s; } }
+class Res(Log log, string name) : IDisposable
+{
+    readonly Log log = log;
+    readonly string name = name;
+    public void Dispose() { log.Add(name); }
+}
+struct S : IDisposable { public int N; public void Dispose() { } }
+
+class Program
+{
+    static int Main()
+    {
+        Res? r = null;
+        using var a = r; // here
+        return 1;
+    }
+}

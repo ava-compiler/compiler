@@ -1,0 +1,15 @@
+// error: Function 'F' takes 1 type arguments, not 2
+class A { }
+class B : A { }
+class Box<T>(T v) { public T V = v; }
+interface IShape { int Area(); }
+
+class Program
+{
+    static int F<T>(T x) => 1;
+
+    static int Main()
+    {
+        return F<int, int>(1); // here
+    }
+}

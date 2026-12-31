@@ -1,0 +1,10 @@
+// error: The indexer takes 1 values, not 2
+class A { public int this[int i] => i; }
+
+class Program
+{
+    static int Main()
+    {
+        return new A()[1, 2]; // here
+    }
+}

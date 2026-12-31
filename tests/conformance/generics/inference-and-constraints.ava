@@ -1,0 +1,24 @@
+// exit: 42
+interface IShape { int Area(); }
+struct Sq : IShape { public int Area() => 9; }
+class Box<T>(T value) { public T Value { get; } = value; public Box<R> With<R>(R other) => new Box<R>(other); }
+
+class Program
+{
+    static T Id<T>(T x) => x;
+    static bool Contains<T>(T[] items, T wanted) where T : IEquatable { foreach (var i in items) { if (i == wanted) { return true; } } return false; }
+    static int Area<T>(T s) where T : IShape => s.Area();
+    static (A, B) Pair<A, B>(A a, B b) => (a, b);
+
+    static int Main()
+    {
+        if (!(Id(5) == 5)) { return 1; }
+        if (!(Id("a") == "a")) { return 2; }
+        if (!(Contains(new string[] { "a", "b" }, "a" + ""))) { return 3; }
+        if (!(Contains<long>(new long[] { 1L }, 1))) { return 4; }
+        if (!(new Box<int>(41).With("a").Value == "a")) { return 5; }
+        if (!(Area(new Sq()) == 9)) { return 6; }
+        if (!(Pair(1, "a").Item2 == "a")) { return 7; }
+        return 42;
+    }
+}

@@ -1,0 +1,24 @@
+// error: Class 'Puppy' is sealed, so nothing can derive from it
+abstract class Animal(string name)
+{
+    public string Name { get; } = name;
+    public abstract int Legs { get; }
+    public virtual int Shoes(int spare) => Legs + spare;
+    protected int secret = 5;
+}
+class Dog : Animal
+{
+    public Dog() : base("dog") { }
+    public override int Legs => 4;
+    public int Secret() => secret;
+}
+sealed class Puppy : Dog { public override int Shoes(int spare) => base.Shoes(spare) + 2; }
+class Tiny : Puppy { } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

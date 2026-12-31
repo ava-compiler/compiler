@@ -1,0 +1,20 @@
+// error: This lambda is not sendable, because it captures 'x', whose type 'Account' is not sendable: its field 'Balance' can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        return await TaskGroup.Open(async group =>
+        {
+            l.With(x => { _ = group.Run(() => (int)x.Balance); return 0; }); // here
+            return 1;
+        });
+    }
+}

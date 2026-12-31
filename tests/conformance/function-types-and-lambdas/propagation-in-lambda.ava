@@ -1,0 +1,12 @@
+// error: '?' on 'Option<int>' needs a function that returns an Option, not 'int'
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        Option<int> o = None;
+        () -> int f = () => o?; // here
+        return f();
+    }
+}

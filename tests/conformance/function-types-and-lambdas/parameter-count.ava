@@ -1,0 +1,11 @@
+// error: Expected '(int) -> int', found 'lambda'
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        (int) -> int f = (x, y) => x; // here
+        return 1;
+    }
+}

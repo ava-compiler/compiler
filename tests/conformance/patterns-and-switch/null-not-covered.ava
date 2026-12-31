@@ -1,0 +1,13 @@
+// error: This does not cover every 'string?'
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        string? s = null;
+        return s switch { not null => 1 }; // here
+    }
+}

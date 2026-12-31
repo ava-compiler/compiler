@@ -1,0 +1,18 @@
+// error: This lambda is not sendable, because it captures 'kept', whose type 'Account?[]' is not sendable: its elements can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        var kept = new Account?[1];
+        l.With(x => { kept[0] = x; return 0; }); // here
+        return 1;
+    }
+}

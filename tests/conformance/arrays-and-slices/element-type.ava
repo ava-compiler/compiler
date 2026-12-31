@@ -1,0 +1,9 @@
+// error: Expected 'int', found 'string'
+class Program
+{
+    static int Main()
+    {
+        var a = new int[] { 1, "a" }; // here
+        return 1;
+    }
+}

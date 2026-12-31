@@ -1,0 +1,16 @@
+// error: The setter of property 'Own' of 'A' is private
+class A
+{
+    public int Fixed { get; } = 1;
+    public int Own { get; private set; }
+    public int Computed => 1;
+}
+
+class Program
+{
+    static int Main()
+    {
+        new A().Own = 2; // here
+        return 1;
+    }
+}

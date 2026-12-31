@@ -1,0 +1,13 @@
+// error: To implement 'IDisposable', this must be 'public void Dispose()'
+class R : IDisposable
+{
+    public async Task Dispose() { await Task.Delay(1); } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

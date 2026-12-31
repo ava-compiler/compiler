@@ -1,0 +1,14 @@
+// exit: 42
+class Program
+{
+    static Sendable<(int) -> int> Adder(int amount) => x => x + amount;
+    static int Apply((int) -> int change, int value) => change(value);
+
+    static int Main()
+    {
+        var n = 10; Sendable<(int) -> int> g = x => { var local = x; local += n; return local; };
+        if (!(Apply(Adder(2), 40) == 42)) { return 1; }
+        if (!(g(1) == 11)) { return 2; }
+        return 42;
+    }
+}

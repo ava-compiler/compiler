@@ -1,0 +1,34 @@
+// exit: 42
+class T
+{
+    int target = 20;
+    public string Name { get; } = "hall";
+    public int Changes { get; private set; }
+    public bool IsWarm => target > 21;
+    public static int Shared => 7;
+    public int Target { get => target; set { target = value; Changes = Changes + 1; } }
+}
+class Grid(int width, int height)
+{
+    readonly int width = width;
+    readonly int[] cells = new int[width * height];
+    public int this[int x, int y] { get => cells[y * width + x]; set => cells[y * width + x] = value; }
+}
+struct S { int n; public S(int n) { this.n = n; } public int Twice => n * 2; }
+
+class Program
+{
+    static int Main()
+    {
+        var t = new T(); t.Target = 25; var g = new Grid(3, 2); g[2, 1] = 40; g[2, 1] += 2; var s = new S(3);
+        if (!(t.Target == 25)) { return 1; }
+        if (!(t.Changes == 1)) { return 2; }
+        if (!(t.IsWarm)) { return 3; }
+        if (!(t.Name == "hall")) { return 4; }
+        if (!(T.Shared == 7)) { return 5; }
+        if (!(g[2, 1] == 42)) { return 6; }
+        if (!(g[0, 0] == 0)) { return 7; }
+        if (!(s.Twice == 6)) { return 8; }
+        return 42;
+    }
+}

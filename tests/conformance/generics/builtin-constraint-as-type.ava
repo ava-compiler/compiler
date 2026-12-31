@@ -1,0 +1,14 @@
+// error: 'IEquatable' can only be used in a 'where' clause
+class A { }
+class B : A { }
+class Box<T>(T v) { public T V = v; }
+interface IShape { int Area(); }
+
+class Program
+{
+    static int Main()
+    {
+        IEquatable x = 1; // here
+        return 1;
+    }
+}

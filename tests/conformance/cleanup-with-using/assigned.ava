@@ -1,0 +1,20 @@
+// error: Variable 'a' belongs to a 'using', so it cannot be changed
+class Log { public string Text = ""; public void Add(string s) { Text = Text + s; } }
+class Res(Log log, string name) : IDisposable
+{
+    readonly Log log = log;
+    readonly string name = name;
+    public void Dispose() { log.Add(name); }
+}
+struct S : IDisposable { public int N; public void Dispose() { } }
+
+class Program
+{
+    static int Main()
+    {
+        var log = new Log();
+        using var a = new Res(log, "a");
+        a = new Res(log, "b"); // here
+        return 1;
+    }
+}

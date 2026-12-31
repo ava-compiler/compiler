@@ -1,0 +1,13 @@
+// error: This call starts a task that shares a 'int[]' with the code here, which is not sendable: its elements can change
+class Program
+{
+    static async Task<int> Take(int[] a) { await Task.Delay(1); return a[0]; }
+    static (() -> R) Wrap<R>(() -> R f) => f;
+
+    static async Task<int> Main()
+    {
+        var a = new int[1];
+        var f = Wrap(() => Take(a)); // here
+        return 1;
+    }
+}

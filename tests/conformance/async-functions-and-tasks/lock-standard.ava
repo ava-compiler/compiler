@@ -1,0 +1,20 @@
+// exit: 42
+using Ava.Threading;
+class Box { public int N; public void Add() { N++; } }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var box = new Lock<Box>(() => new Box(), LockKind.Standard);
+        await TaskGroup.Open(async group =>
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                _ = group.Run(() => { for (var j = 0; j < 1000; j++) { box.With(b => b.Add()); } return 0; });
+            }
+        });
+        if (box.With(b => b.N) != 4000) { return 1; }
+        return 42;
+    }
+}

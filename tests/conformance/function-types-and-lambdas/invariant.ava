@@ -1,0 +1,12 @@
+// error: Expected '(int) -> int', found '(int) -> long'
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        (int) -> long f = x => 1L;
+        (int) -> int g = f; // here
+        return 1;
+    }
+}

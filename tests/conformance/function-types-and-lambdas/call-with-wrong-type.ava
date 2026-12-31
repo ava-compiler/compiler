@@ -1,0 +1,11 @@
+// error: Expected 'int', found 'string'
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        (int) -> int f = x => x;
+        return f("a"); // here
+    }
+}

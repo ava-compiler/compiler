@@ -1,0 +1,9 @@
+// error: 'int[]' is not sendable, which 'T' requires: its elements can change
+class Program
+{
+    static async Task<int> Main()
+    {
+        var a = await TaskGroup.Open(async group => await group.Run(() => new int[1])); // here
+        return a[0];
+    }
+}

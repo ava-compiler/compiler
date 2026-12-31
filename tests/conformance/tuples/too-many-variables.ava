@@ -1,0 +1,9 @@
+// error: Cannot destructure '(int, int)' into 3 parts
+class Program
+{
+    static int Main()
+    {
+        (var a, var b, var c) = (1, 2); // here
+        return 1;
+    }
+}

@@ -1,0 +1,20 @@
+// panic: remainder by zero
+class Res : IDisposable
+{
+    // If this ran, its overflow would be reported instead.
+    public void Dispose()
+    {
+        var x = 2147483647;
+        x++;
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        using var a = new Res();
+        var zero = 0;
+        return 1 % zero;
+    }
+}

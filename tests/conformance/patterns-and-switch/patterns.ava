@@ -1,0 +1,36 @@
+// exit: 42
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Size(Shape shape) => shape switch { Circle { Radius: > 100 } => 1000, Circle c => c.Radius * 2, Square s when s.Side < 0 => 0, Square { Side: var n } => n, _ => panic() };
+    static string D(Option<int> v) => v switch { None => "nothing", Some(0) => "zero", Some(< 0) => "negative", Some(var x) => "positive" };
+    static int B(bool b) => b switch { true => 1, false => 2 };
+    static int T((bool, bool) t) => t switch { (true, true) => 1, (true, false) => 2, (false, _) => 3 };
+    static int R(int n) => n switch { >= 0 => 1, < 0 => 2 };
+
+    static int Main()
+    {
+        string? s = "x";
+        if (!(Size(new Circle(200)) == 1000)) { return 1; }
+        if (!(Size(new Circle(3)) == 6)) { return 2; }
+        if (!(Size(new Square(-1)) == 0)) { return 3; }
+        if (!(Size(new Square(4)) == 4)) { return 4; }
+        if (!(D(None) == "nothing")) { return 5; }
+        if (!(D(Some(0)) == "zero")) { return 6; }
+        if (!(D(Some(-3)) == "negative")) { return 7; }
+        if (!(D(Some(3)) == "positive")) { return 8; }
+        if (!((1, true) is (> 0, true))) { return 9; }
+        if (!(!((1, true) is (< 1, _)))) { return 10; }
+        if (!("a" is "a")) { return 11; }
+        if (!(s is not null)) { return 12; }
+        if (!(!(s is null))) { return 13; }
+        if (!(B(true) == 1)) { return 14; }
+        if (!(T((true, false)) == 2)) { return 15; }
+        if (!(R(5) == 1)) { return 16; }
+        if (!(R(-5) == 2)) { return 17; }
+        return 42;
+    }
+}

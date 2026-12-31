@@ -1,0 +1,27 @@
+// exit: 42
+readonly class Node<T>(T value, Node<T>? next) where T : ISendable
+{
+    public readonly T Value = value;
+    public Node<T>? Next { get; } = next;
+}
+readonly struct Range
+{
+    public readonly int Start;
+    public readonly int End;
+    public Range(int start, int end) { Start = start; End = end; }
+}
+
+class Program
+{
+    static readonly Node<string> Names = new Node<string>("a", new Node<string>("b", null));
+    static T Share<T>(T value) where T : ISendable => value;
+
+    static int Main()
+    {
+        var range = Share(new Range(2, 44));
+        if (!(range.End - range.Start == 42)) { return 1; }
+        if (!(Names.Next != null)) { return 2; }
+        if (!(Names.Value == "a")) { return 3; }
+        return 42;
+    }
+}

@@ -1,0 +1,13 @@
+// error: This does not cover every 'Shape'
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        Shape s = new Circle(1);
+        return s switch { Circle _ => 1, Square _ => 2 }; // here
+    }
+}

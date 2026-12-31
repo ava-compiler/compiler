@@ -1,0 +1,10 @@
+// error: Union 'Tree' contains itself
+union Tree { Leaf, Node(Tree left, Tree right) } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

@@ -1,0 +1,20 @@
+// exit: 42
+using Ava.Threading;
+class Account { public int N; public void Change(int by) { N += by; } }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var scores = new Lock<Account>(() => new Account());
+        await TaskGroup.Open(async group =>
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                _ = group.Run(() => { scores.With(a => a.Change(3)); return 0; });
+                _ = group.RunAsync(async () => { await scores.WithAsync(async a => { var old = a.N; await Task.Delay(0); a.N = old + 1; }); return 0; });
+            }
+        });
+        return scores.With(a => a.N) + 2;
+    }
+}

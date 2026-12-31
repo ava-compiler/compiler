@@ -1,0 +1,12 @@
+// panic: a lock of kind 'Spin' cannot be used with 'WithAsync'
+using Ava.Threading;
+class Box { public int N; }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var box = new Lock<Box>(() => new Box(), LockKind.Spin);
+        return await box.WithAsync(async b => b.N);
+    }
+}

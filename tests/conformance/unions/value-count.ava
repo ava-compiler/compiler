@@ -1,0 +1,12 @@
+// error: 'Circle' takes 1 value, as in 'Circle(int)', not 2
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        Shape x = Circle(1, 2); // here
+        return 1;
+    }
+}

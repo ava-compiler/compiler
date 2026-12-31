@@ -1,0 +1,14 @@
+// error: 'await' can only be used in an async function or lambda
+class Program
+{
+    static async Task<int> Fetch(int id) { await Task.Delay(1); return id * 10; }
+    static int Get()
+    {
+        return await Fetch(1); // here
+    }
+
+    static async Task<int> Main()
+    {
+        return Get();
+    }
+}

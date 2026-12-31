@@ -1,0 +1,11 @@
+// error: Type 'int' has no method 'F'
+class X { public static int F(this long x) => 1; }
+
+class Program
+{
+    static int Main()
+    {
+        var n = 1;
+        return n.F(); // here
+    }
+}

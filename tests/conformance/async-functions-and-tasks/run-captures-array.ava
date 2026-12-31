@@ -1,0 +1,9 @@
+// error: This lambda is not sendable, because it captures 'a', whose type 'int[]' is not sendable: its elements can change
+class Program
+{
+    static async Task<int> Main()
+    {
+        var a = new int[1];
+        return await TaskGroup.Open(async group => await group.Run(() => a[0])); // here
+    }
+}

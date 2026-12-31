@@ -1,0 +1,14 @@
+// error: Type 'Box' takes 1 type argument, not 0
+class A { }
+class B : A { }
+class Box<T>(T v) { public T V = v; }
+interface IShape { int Area(); }
+
+class Program
+{
+    static int Main()
+    {
+        Box x = new Box<int>(1); // here
+        return 1;
+    }
+}

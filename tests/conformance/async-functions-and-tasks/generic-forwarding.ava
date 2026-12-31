@@ -1,0 +1,11 @@
+// error: This call starts a task that shares a 'T' with the code here, which is not sendable: it could stand for any type without 'where T : ISendable'
+class Program
+{
+    static async Task<int> Use<T>(T x) { await Task.Delay(1); return 1; }
+    static Task<int> Start<T>(T x) => Use(x); // here
+
+    static async Task<int> Main()
+    {
+        return await Start(new int[1]);
+    }
+}

@@ -1,0 +1,10 @@
+// panic: Ava panic
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var channel = new Channel<int>(0);
+        return 1;
+    }
+}

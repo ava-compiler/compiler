@@ -1,0 +1,10 @@
+// error: Type 'X' has no function 'P'
+class X { public static int P(this int x) { get => x; } }
+
+class Program
+{
+    static int Main()
+    {
+        return X.P(1); // here
+    }
+}

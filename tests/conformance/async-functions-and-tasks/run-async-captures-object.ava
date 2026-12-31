@@ -1,0 +1,16 @@
+// error: This lambda is not sendable, because it captures 'account', whose type 'Account' is not sendable: its field 'Balance' can change
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var account = new Account();
+        await TaskGroup.Open(async group => { _ = group.RunAsync(async () => { await account.Add(1L); return 0; }); }); // here
+        return 1;
+    }
+}

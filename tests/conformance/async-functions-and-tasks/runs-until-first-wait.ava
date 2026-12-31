@@ -1,0 +1,16 @@
+// exit: 42
+using Ava.Threading;
+class Program
+{
+    static async Task Work(AtomicInt count) { count.Add(1); await Task.Delay(1); count.Add(1); }
+
+    static async Task<int> Main()
+    {
+        var count = new AtomicInt(0);
+        var task = Work(count);
+        if (count.Load() != 1) { return 1; }
+        await task;
+        if (count.Load() != 2) { return 2; }
+        return 42;
+    }
+}

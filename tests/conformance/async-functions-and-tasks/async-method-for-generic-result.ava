@@ -1,0 +1,14 @@
+// error: 'Make' cannot be 'async', because 'IMaker<T>.Make' is not declared to return a task
+interface IMaker<T> { T Make(); }
+class Maker : IMaker<Task<int>>
+{
+    public async Task<int> Make() { await Task.Delay(1); return 1; } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

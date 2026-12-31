@@ -1,0 +1,10 @@
+// error: 'int[]' is not sendable, which 'T' requires: its elements can change
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var channel = new Channel<int[]>(1); // here
+        return 1;
+    }
+}

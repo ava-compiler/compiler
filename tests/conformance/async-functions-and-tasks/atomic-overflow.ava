@@ -1,0 +1,10 @@
+// panic: integer overflow
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var n = new AtomicInt(2147483647);
+        return n.Add(1);
+    }
+}

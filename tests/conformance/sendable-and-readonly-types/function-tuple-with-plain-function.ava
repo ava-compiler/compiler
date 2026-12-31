@@ -1,0 +1,18 @@
+// error: Expected '(Sendable<() -> int>, int)', found '(() -> int, int)'
+class Account { public int Balance = 1; }
+interface IPlain { }
+readonly class Implements : IPlain { }
+struct Holder { public Account A; public Holder(Account a) { A = a; } }
+union Either { One(Account a), Two }
+
+class Program
+{
+    static T Share<T>(T value) where T : ISendable => value;
+
+    static int Main()
+    {
+        () -> int g = () => 1;
+        (Sendable<() -> int>, int) f = (g, 1); // here
+        return 1;
+    }
+}

@@ -1,0 +1,15 @@
+// error: This call starts a task that shares a 'Work' with the code here, which is not sendable: its field 'n' can change
+class Work
+{
+    int n = 1;
+    async Task<int> Do() { await Task.Delay(1); n++; return n; }
+    public Task<int> Now => Do(); // here
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        return await new Work().Now;
+    }
+}

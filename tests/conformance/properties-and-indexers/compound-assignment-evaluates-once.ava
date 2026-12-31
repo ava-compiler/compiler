@@ -1,0 +1,20 @@
+// exit: 42
+class C
+{
+    int n;
+    public int Gets;
+    public int Sets;
+    public int N { get { Gets++; return n; } set { Sets++; n = value; } }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var c = new C(); var calls = 0; () -> C get = () => { calls++; return c; }; get().N += 5;
+        if (!(c.Gets == 1)) { return 1; }
+        if (!(c.Sets == 1)) { return 2; }
+        if (!(calls == 1)) { return 3; }
+        return 42;
+    }
+}

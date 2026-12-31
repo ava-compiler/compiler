@@ -1,0 +1,11 @@
+// error: Readonly class 'B' cannot derive from 'A', which is not readonly
+class A { public int N; }
+readonly class B : A { } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

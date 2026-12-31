@@ -1,0 +1,10 @@
+// error: 'Bad' must be a 'readonly class', because 'IError' is readonly
+class Bad : IError { public string Message() => ""; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

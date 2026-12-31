@@ -1,0 +1,26 @@
+// exit: 42
+interface IShape { int Area(); string Name { get; } }
+interface INamed : IShape { bool IsNamed(string name); }
+class Square(int side) : INamed
+{
+    readonly int side = side;
+    public int Area() => side * side;
+    public string Name => "square";
+    public bool IsNamed(string name) => Name == name;
+}
+interface IGet<T> { T Get(); }
+class G : IGet<int> { public int Get() => 5; }
+
+class Program
+{
+    static int Main()
+    {
+        INamed s = new Square(6); IShape p = s; IGet<int> g = new G();
+        if (!(s.Area() == 36)) { return 1; }
+        if (!(s.IsNamed("square"))) { return 2; }
+        if (!(p.Area() == 36)) { return 3; }
+        if (!(p is Square)) { return 4; }
+        if (!(g.Get() == 5)) { return 5; }
+        return 42;
+    }
+}

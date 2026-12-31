@@ -1,0 +1,19 @@
+// error: 'A' does not implement 'IShape.Name.get'
+interface IShape { int Area(); string Name { get; } }
+interface INamed : IShape { bool IsNamed(string name); }
+class Square(int side) : INamed
+{
+    readonly int side = side;
+    public int Area() => side * side;
+    public string Name => "square";
+    public bool IsNamed(string name) => Name == name;
+}
+class A : IShape { public int Area() => 1; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

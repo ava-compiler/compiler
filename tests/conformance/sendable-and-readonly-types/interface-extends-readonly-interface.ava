@@ -1,0 +1,11 @@
+// error: 'J' must be a 'readonly interface', because 'I' is readonly
+readonly interface I { }
+interface J : I { } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

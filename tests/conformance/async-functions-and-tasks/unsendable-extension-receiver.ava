@@ -1,0 +1,20 @@
+// error: This call starts a task that shares a 'Account' with the code here, which is not sendable: its field 'Balance' can change
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+class More
+{
+    public static async Task<int> Later(this Account a) { await Task.Delay(1); return (int)a.Balance; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var account = new Account();
+        var task = account.Later(); // here
+        return await task;
+    }
+}

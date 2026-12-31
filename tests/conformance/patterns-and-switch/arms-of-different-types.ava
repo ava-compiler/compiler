@@ -1,0 +1,14 @@
+// error: Cannot infer a type for 'x' from 'int or string'
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        var n = 1;
+        var x = n switch { 1 => 1, _ => "a" }; // here
+        return 1;
+    }
+}

@@ -1,0 +1,14 @@
+// error: '?' on 'Option<int>' needs a function that returns an Option, not 'Result<int, E1>'
+readonly class E1 : IError { public string Message() => "1"; }
+readonly class E2 : IError { public string Message() => "2"; }
+
+class Program
+{
+    static Option<int> A() => None;
+    static Result<int, E1> B() => Ok(A()?); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

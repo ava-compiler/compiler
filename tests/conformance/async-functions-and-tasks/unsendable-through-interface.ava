@@ -1,0 +1,13 @@
+// error: This call starts a task that shares a 'IWork' with the code here, which is not sendable: it could be an object that can change
+interface IWork { Task<int> Do(); }
+class Work : IWork { int n = 1; public async Task<int> Do() { await Task.Delay(1); n++; return n; } }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        IWork w = new Work();
+        var task = w.Do(); // here
+        return await task;
+    }
+}

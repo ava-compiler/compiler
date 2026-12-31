@@ -1,0 +1,13 @@
+// error: Property 'N' cannot have a setter, because class 'A' is readonly
+readonly class A
+{
+    public int N { get; private set; } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

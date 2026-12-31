@@ -1,0 +1,11 @@
+// exit: 42
+class Program
+{
+    static async Task<T> Id<T>(T x) where T : ISendable { await Task.Delay(1); return x; }
+    static Task<T> Start<T>(T x) where T : ISendable => Id(x);
+
+    static async Task<int> Main()
+    {
+        return await Start(42);
+    }
+}

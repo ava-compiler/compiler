@@ -1,0 +1,14 @@
+// error: Field 'hidden' of 'Order' is private
+class Order(int net) { public int Net { get; set; } = net; int hidden = 1; public int Own() => 1; }
+class X
+{
+    public static int Get(this Order o) => o.hidden; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

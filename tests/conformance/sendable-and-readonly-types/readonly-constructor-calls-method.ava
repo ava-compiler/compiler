@@ -1,0 +1,18 @@
+// error: The constructor of readonly class 'A' can use 'this' only to access its own fields, because the object can still change
+readonly class A
+{
+    public readonly int N;
+    public A()
+    {
+        N = Get(); // here
+    }
+    int Get() => 1;
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

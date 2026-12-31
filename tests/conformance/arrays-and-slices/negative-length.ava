@@ -1,0 +1,9 @@
+// panic: invalid array length
+class Program
+{
+    static int Main()
+    {
+        var i = -1;
+        return new int[i].Length;
+    }
+}

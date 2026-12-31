@@ -1,0 +1,20 @@
+// error: Field 's' of type 'string?' might be null
+class A
+{
+    readonly string? s;
+    public A() { s = "a"; }
+    public int F()
+    {
+        if (s == null) { return 0; }
+        () -> int f = () => s.Length; // here
+        return f();
+    }
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

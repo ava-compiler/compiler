@@ -1,0 +1,14 @@
+// error: Property 'this' is already declared
+class A
+{
+    public int this[int i] => i;
+    public int this[string s] => 1; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

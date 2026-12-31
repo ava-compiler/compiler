@@ -1,0 +1,8 @@
+// error: Type '(int, int)' has no field or property 'Item3'
+class Program
+{
+    static int Main()
+    {
+        return (1, 2).Item3; // here
+    }
+}

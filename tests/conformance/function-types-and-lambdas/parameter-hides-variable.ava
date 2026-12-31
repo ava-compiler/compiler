@@ -1,0 +1,12 @@
+// error: Variable 'x' is already declared in this scope
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        var x = 1;
+        (int) -> int f = x => x; // here
+        return 1;
+    }
+}

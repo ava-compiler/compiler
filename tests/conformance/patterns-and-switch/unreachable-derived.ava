@@ -1,0 +1,18 @@
+// error: This case can never be reached, because earlier ones match everything that it does
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        Shape s = new Circle(1);
+        return s switch
+        {
+            Circle _ => 1,
+            Circle { Radius: 1 } => 2, // here
+            _ => 3
+        };
+    }
+}

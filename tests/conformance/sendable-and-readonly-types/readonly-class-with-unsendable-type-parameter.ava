@@ -1,0 +1,13 @@
+// error: Readonly class 'A' cannot contain 'n' of type 'T', which could stand for any type without 'where T : ISendable'
+readonly class A<T>(T n)
+{
+    readonly T n = n; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

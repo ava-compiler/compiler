@@ -1,0 +1,17 @@
+// exit: 42
+class Program
+{
+    static async Task<int> Slow() { await Task.Delay(60000); return 1; }
+
+    static async Task<int> Main()
+    {
+        var outcome = await TaskGroup.Open(async group =>
+        {
+            var slow = group.RunAsync(() => Slow());
+            group.Cancel();
+            return await slow.Outcome();
+        });
+        if (outcome is None) { return 42; }
+        return 1;
+    }
+}

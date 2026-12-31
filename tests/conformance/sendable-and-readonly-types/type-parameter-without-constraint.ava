@@ -1,0 +1,18 @@
+// error: 'T' is not sendable, which 'T' requires: it could stand for any type without 'where T : ISendable'
+class Account { public int Balance = 1; }
+interface IPlain { }
+readonly class Implements : IPlain { }
+struct Holder { public Account A; public Holder(Account a) { A = a; } }
+union Either { One(Account a), Two }
+
+class Program
+{
+    static T Share<T>(T value) where T : ISendable => value;
+    static int Pass<T>(T x) { Share(x); return 1; } // here
+
+    static int Main()
+    {
+        return Pass(1);
+        return 1;
+    }
+}

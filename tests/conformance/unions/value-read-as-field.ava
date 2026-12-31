@@ -1,0 +1,12 @@
+// error: Type 'Shape' has no field or property 'radius'
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        Shape x = Circle(1);
+        return x.radius; // here
+    }
+}

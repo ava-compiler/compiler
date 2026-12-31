@@ -1,0 +1,12 @@
+// exit: 42
+struct S { public int N; public S(int n) { N = n; } public () -> int Get() => () => N; }
+
+class Program
+{
+    static int Main()
+    {
+        var s = new S(1); var f = s.Get(); s.N = 5;
+        if (!(f() == 1)) { return 1; }
+        return 42;
+    }
+}

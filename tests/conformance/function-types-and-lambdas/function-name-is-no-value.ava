@@ -1,0 +1,11 @@
+// error: Unknown variable 'F'
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        (int) -> int f = F; // here
+        return 1;
+    }
+}

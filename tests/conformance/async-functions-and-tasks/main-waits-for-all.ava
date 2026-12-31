@@ -1,0 +1,11 @@
+// panic: Ava panic
+class Program
+{
+    static async Task Late() { await Task.Delay(5); panic(); }
+
+    static async Task<int> Main()
+    {
+        _ = Late();
+        return 0;
+    }
+}

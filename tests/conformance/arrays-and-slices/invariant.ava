@@ -1,0 +1,12 @@
+// error: Expected 'A[]', found 'B[]'
+class A { }
+class B : A { }
+
+class Program
+{
+    static int Main()
+    {
+        A[] a = new B[1](new B()); // here
+        return 1;
+    }
+}

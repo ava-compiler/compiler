@@ -1,0 +1,11 @@
+// error: Cannot infer a type for 'f' from 'lambda'
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        var f = x => x; // here
+        return 1;
+    }
+}

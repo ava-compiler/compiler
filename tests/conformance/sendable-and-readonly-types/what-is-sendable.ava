@@ -1,0 +1,30 @@
+// exit: 42
+class Account { public int Balance = 1; }
+struct P { public int N; public P(int n) { N = n; } }
+readonly class R(int n) { public readonly int N = n; }
+struct Mixed { public int N; public string Name; public Mixed(int n, string name) { N = n; Name = name; } }
+
+class Program
+{
+    static T Share<T>(T value) where T : ISendable => value;
+
+    static int Main()
+    {
+        string? maybe = null; var count = new Ava.Threading.AtomicInt(5); Sendable<(int) -> int> f = x => x + 1;
+        Share(new Ava.Threading.Lock<Account>(() => new Account()));
+        Share(new Ava.Threading.Channel<int>(1));
+        Share(());
+        if (!(Share(1) == 1)) { return 1; }
+        if (!(Share(true))) { return 2; }
+        if (!(Share("a") == "a")) { return 3; }
+        if (!(Share((1, "a")).Item1 == 1)) { return 4; }
+        if (!(Share(Some(2)) == Some(2))) { return 5; }
+        if (!(Share(new P(3)).N == 3)) { return 6; }
+        if (!(Share(new R(4)).N == 4)) { return 7; }
+        if (!(Share(maybe) == null)) { return 8; }
+        if (!(Share(count).Load() == 5)) { return 9; }
+        if (!(Share(f)(1) == 2)) { return 10; }
+        if (!(Share(new Mixed(1, "x")).Name == "x")) { return 11; }
+        return 42;
+    }
+}

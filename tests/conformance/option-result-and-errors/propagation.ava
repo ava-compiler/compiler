@@ -1,0 +1,21 @@
+// exit: 42
+readonly class NotFound(string what) : IError { readonly string what = what; public string Message() => what; }
+
+class Program
+{
+    static Option<int> Half(int x) { if (x % 2 == 0) { return Some(x / 2); } return None; }
+    static Option<int> Quarter(int x) => Half(Half(x)?);
+    static Result<int, NotFound> Find(int x) => Quarter(x) switch { Some(var q) => Ok(q), None => Err(new NotFound("no quarter")) };
+    static Result<int, NotFound> Twice(int x) => Ok(Find(x * 2)? * 2);
+    static string Message(int x) => Find(x) switch { Ok(_) => "", Err(var e) => e.Message() };
+
+    static int Main()
+    {
+        if (!(Quarter(8) == Some(2))) { return 1; }
+        if (!(Quarter(6) is None)) { return 2; }
+        if (!(Quarter(5) is None)) { return 3; }
+        if (!(Twice(4) is Ok(4))) { return 4; }
+        if (!(Message(6) == "no quarter")) { return 5; }
+        return 42;
+    }
+}

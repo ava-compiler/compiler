@@ -1,0 +1,10 @@
+// error: Expected an interface method or '}'
+interface I { async Task<int> F(); } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

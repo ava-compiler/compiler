@@ -1,0 +1,17 @@
+// exit: 42
+using Ava.Threading;
+class Box { public int N; public void Add(int n) { N += n; } }
+
+class Program
+{
+    static readonly Lock<Box> All = new Lock<Box>(() => new Box());
+
+    static async Task<int> Main()
+    {
+        await TaskGroup.Open(async group =>
+        {
+            for (var i = 0; i < 21; i++) { _ = group.Run(() => { All.With(b => b.Add(2)); return 0; }); }
+        });
+        return All.With(b => b.N);
+    }
+}

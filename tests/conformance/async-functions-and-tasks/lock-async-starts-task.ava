@@ -1,0 +1,17 @@
+// error: This call starts a task that shares a 'Account' with the code here, which is not sendable: its field 'Balance' can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        await l.WithAsync(async x => { _ = x.Add(1L); }); // here
+        return 1;
+    }
+}

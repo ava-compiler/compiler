@@ -1,0 +1,9 @@
+// panic: index out of range
+class Program
+{
+    static int Main()
+    {
+        var i = -1;
+        return new int[3][i];
+    }
+}

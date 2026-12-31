@@ -1,0 +1,15 @@
+// exit: 1
+class Program
+{
+    static async Task<int> Slow() { await Task.Delay(60000); return 1; }
+
+    static async Task<int> Main()
+    {
+        return await TaskGroup.Open(async group =>
+        {
+            var slow = group.RunAsync(() => Slow());
+            group.Cancel();
+            return await slow;
+        });
+    }
+}

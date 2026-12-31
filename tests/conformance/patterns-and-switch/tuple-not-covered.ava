@@ -1,0 +1,13 @@
+// error: This does not cover every '(bool, bool)'
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        var t = (true, false);
+        return t switch { (true, _) => 1, (_, true) => 2 }; // here
+    }
+}

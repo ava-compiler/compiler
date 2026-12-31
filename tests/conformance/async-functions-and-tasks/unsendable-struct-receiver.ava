@@ -1,0 +1,22 @@
+// error: This call starts a task that shares a 'Holder' with the code here, which is not sendable: its field 'a' has type 'Account', whose field 'Balance' can change
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+struct Holder
+{
+    Account a;
+    public Holder(Account a) { this.a = a; }
+    public async Task<int> Later() { await Task.Delay(1); return (int)a.Balance; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var h = new Holder(new Account());
+        var task = h.Later(); // here
+        return await task;
+    }
+}

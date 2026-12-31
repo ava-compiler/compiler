@@ -1,0 +1,20 @@
+// error: This lambda is not sendable, because it captures 'i', which is assigned after its declaration
+class Account { public int Balance = 1; }
+interface IPlain { }
+readonly class Implements : IPlain { }
+struct Holder { public Account A; public Holder(Account a) { A = a; } }
+union Either { One(Account a), Two }
+
+class Program
+{
+    static T Share<T>(T value) where T : ISendable => value;
+
+    static int Main()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            Sendable<() -> int> f = () => i; // here
+        }
+        return 1;
+    }
+}

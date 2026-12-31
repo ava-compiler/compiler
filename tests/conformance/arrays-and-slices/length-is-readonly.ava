@@ -1,0 +1,10 @@
+// error: Only variables, fields, and elements can be assigned
+class Program
+{
+    static int Main()
+    {
+        var a = new int[1];
+        a.Length = 2; // here
+        return 1;
+    }
+}

@@ -1,0 +1,19 @@
+// exit: 42
+class Program
+{
+    static () -> int Counter() { var count = 0; return () => { count = count + 1; return count; }; }
+
+    static int Main()
+    {
+        (int, int) -> int add = (x, y) => x + y; var next = Counter(); var other = Counter(); var n = 1; () -> void set = () => { n = 5; }; set(); var f = new (() -> int)[2](i => () => i); (int) -> int inner = x => { (int) -> int h = y => y + 10; return h(x); }; (int) -> int g = (int x) => x + 1;
+        if (!(add(1, 2) == 3)) { return 1; }
+        if (!(next() == 1)) { return 2; }
+        if (!(next() == 2)) { return 3; }
+        if (!(other() == 1)) { return 4; }
+        if (!(n == 5)) { return 5; }
+        if (!(f[0]() == 0 && f[1]() == 1)) { return 6; }
+        if (!(inner(3) == 13)) { return 7; }
+        if (!(g(4) == 5)) { return 8; }
+        return 42;
+    }
+}

@@ -1,0 +1,13 @@
+// error: Type 'Node' has no zero value because it contains a non-nullable reference
+class Node(int value) { public readonly int Value = value; public Node? Next; public readonly Node? Fixed; public Node? P => Next; }
+
+class Program
+{
+    static Node? Get() => null;
+
+    static int Main()
+    {
+        var a = new Node[1]; // here
+        return 1;
+    }
+}

@@ -1,0 +1,21 @@
+// exit: 42
+class A { }
+class B : A { }
+class X
+{
+    public static int Kind(this A a) => 1;
+}
+class Y
+{
+    public static int Kind(this B b) => 2;
+}
+
+class Program
+{
+    static int Main()
+    {
+        if (!(new B().Kind() == 2)) { return 1; }
+        if (!(new A().Kind() == 1)) { return 2; }
+        return 42;
+    }
+}

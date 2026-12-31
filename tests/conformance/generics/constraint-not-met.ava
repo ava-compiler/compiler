@@ -1,0 +1,15 @@
+// error: Type 'int' does not implement 'IShape', which 'T' requires
+class A { }
+class B : A { }
+class Box<T>(T v) { public T V = v; }
+interface IShape { int Area(); }
+
+class Program
+{
+    static int F<T>(T s) where T : IShape => s.Area();
+
+    static int Main()
+    {
+        return F(1); // here
+    }
+}

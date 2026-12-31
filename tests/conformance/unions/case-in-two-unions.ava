@@ -1,0 +1,12 @@
+// error: 'Point' could be 'Shape.Point' or 'Other.Point'
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        var x = Point; // here
+        return 1;
+    }
+}

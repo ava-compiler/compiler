@@ -1,0 +1,15 @@
+// error: Type 'Slice<int>' has no equality, which 'T' requires
+class A { }
+class B : A { }
+class Box<T>(T v) { public T V = v; }
+interface IShape { int Area(); }
+
+class Program
+{
+    static int F<T>(T s) where T : IEquatable => 1;
+
+    static int Main()
+    {
+        return F(new int[1][..]); // here
+    }
+}

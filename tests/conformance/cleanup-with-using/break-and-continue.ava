@@ -1,0 +1,20 @@
+// exit: 42
+class Log { public string Text = ""; public void Add(string s) { Text = Text + s; } }
+class Res(Log log, string name) : IDisposable
+{
+    readonly Log log = log;
+    readonly string name = name;
+    public void Dispose() { log.Add(name); }
+}
+
+class Program
+{
+    static void F(Log log) { for (var i = 0; i < 3; i++) { using var a = new Res(log, "a"); if (i == 0) { continue; } if (i == 1) { break; } log.Add("x"); } log.Add("e"); }
+
+    static int Main()
+    {
+        var log = new Log(); F(log);
+        if (!(log.Text == "aae")) { return 1; }
+        return 42;
+    }
+}

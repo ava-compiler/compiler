@@ -1,0 +1,16 @@
+// error: 'Account' is not sendable, which 'T' requires: its field 'Balance' can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var channel = new Channel<Account>(1); // here
+        return 1;
+    }
+}

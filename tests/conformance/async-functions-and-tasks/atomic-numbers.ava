@@ -1,0 +1,16 @@
+// exit: 42
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var n = new AtomicInt(1);
+        if (n.Add(2) != 3) { return 1; }
+        if (n.CompareExchange(1, 9)) { return 2; }
+        if (!n.CompareExchange(3, 9)) { return 3; }
+        var l = new AtomicLong(5L);
+        l.Store(6L);
+        if (l.Load() != 6L) { return 4; }
+        return n.Load() + 33;
+    }
+}

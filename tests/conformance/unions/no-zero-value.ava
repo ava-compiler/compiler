@@ -1,0 +1,11 @@
+// error: Type 'A' has no zero value because all of its cases have values
+union A { X(int n), Y(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        var a = new A[1]; // here
+        return 1;
+    }
+}

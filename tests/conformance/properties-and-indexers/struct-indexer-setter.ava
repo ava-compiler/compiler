@@ -1,0 +1,13 @@
+// error: A struct's members cannot change it, so an indexer cannot have a setter
+struct A
+{
+    public int this[int i] { get => i; set { } } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

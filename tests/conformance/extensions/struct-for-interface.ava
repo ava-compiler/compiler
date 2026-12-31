@@ -1,0 +1,12 @@
+// error: Type 'S' has no method 'F'
+interface I { }
+struct S : I { }
+class X { public static int F(this I x) => 1; }
+
+class Program
+{
+    static int Main()
+    {
+        return new S().F(); // here
+    }
+}

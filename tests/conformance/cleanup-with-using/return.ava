@@ -1,0 +1,21 @@
+// exit: 42
+class Log { public string Text = ""; public void Add(string s) { Text = Text + s; } }
+class Res(Log log, string name) : IDisposable
+{
+    readonly Log log = log;
+    readonly string name = name;
+    public void Dispose() { log.Add(name); }
+}
+
+class Program
+{
+    static int F(Log log) { using var a = new Res(log, "a"); return Value(log); }
+    static int Value(Log log) { log.Add("v"); return 1; }
+
+    static int Main()
+    {
+        var log = new Log(); F(log);
+        if (!(log.Text == "va")) { return 1; }
+        return 42;
+    }
+}

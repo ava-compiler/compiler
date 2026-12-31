@@ -1,0 +1,11 @@
+// error: 'B' must be a 'readonly class', because 'A' is readonly
+readonly class A { }
+class B : A { public int N; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

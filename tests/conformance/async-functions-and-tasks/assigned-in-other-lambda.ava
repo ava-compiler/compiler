@@ -1,0 +1,11 @@
+// error: This lambda is not sendable, because it captures 'n', which is assigned after its declaration
+class Program
+{
+    static async Task<int> Main()
+    {
+        var n = 1;
+        () -> int change = () => { n++; return n; };
+        var r = await TaskGroup.Open(async group => await group.Run(() => n)); // here
+        return r + change();
+    }
+}

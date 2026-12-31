@@ -1,0 +1,10 @@
+// panic: index out of range
+class Program
+{
+    static int Main()
+    {
+        var s = new Slice<int>[1][0];
+        var i = 0;
+        return s[i];
+    }
+}

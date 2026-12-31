@@ -1,0 +1,17 @@
+// error: 'await' can only be used in an async function or lambda
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        l.With(x => { await Task.Delay(1); return 0; }); // here
+        return 1;
+    }
+}

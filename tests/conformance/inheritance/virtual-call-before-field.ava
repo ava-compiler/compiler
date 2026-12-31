@@ -1,0 +1,20 @@
+// error: Field 's' needs an initializer, because the constructor of 'A' uses 'this' before this constructor's body runs
+abstract class A
+{
+    public A() { Use(); }
+    public abstract void Use();
+}
+class B : A
+{
+    string s;
+    public B() : base() { s = "a"; } // here
+    public override void Use() { }
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

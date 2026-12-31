@@ -1,0 +1,20 @@
+// error: This lambda is not sendable, because it captures 'mine', whose type 'Account' is not sendable: its field 'Balance' can change
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+class Box { public Account? Kept; }
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Box>(() => new Box());
+        var mine = new Account();
+        l.With(b => { b.Kept = mine; return 0; }); // here
+        mine.Balance = 1L;
+        return 1;
+    }
+}

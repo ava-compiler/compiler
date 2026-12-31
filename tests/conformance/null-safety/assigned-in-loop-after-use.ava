@@ -1,0 +1,19 @@
+// error: Variable 'n' of type 'Node?' might be null
+class Node(int value) { public readonly int Value = value; public Node? Next; public readonly Node? Fixed; public Node? P => Next; }
+
+class Program
+{
+    static Node? Get() => null;
+
+    static int Main()
+    {
+        var n = Get();
+        if (n == null) { return 1; }
+        for (var i = 0; i < 2; i++)
+        {
+            var v = n.Value; // here
+            n = Get();
+        }
+        return 1;
+    }
+}

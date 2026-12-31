@@ -1,0 +1,17 @@
+// error: This case can never be reached, because earlier ones match everything that it does
+union Shape { Circle(int radius), Box(int width, int height), Point }
+union Other { Point, Line(int n) }
+
+class Program
+{
+    static int Main()
+    {
+        Shape x = Circle(1);
+        return x switch
+        {
+            Circle(_) => 1,
+            Circle(1) => 2, // here
+            _ => 3
+        };
+    }
+}

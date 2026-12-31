@@ -1,0 +1,13 @@
+// error: Readonly class 'A' cannot contain 'f' of type '() -> int', which could have captured something that can change, unlike 'Sendable<() -> int>'
+readonly class A(() -> int f)
+{
+    readonly () -> int f = f; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

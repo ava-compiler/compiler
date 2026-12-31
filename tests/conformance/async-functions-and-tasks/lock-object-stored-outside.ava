@@ -1,0 +1,18 @@
+// error: This lambda is not sendable, because it captures 'outside', which is assigned after its declaration
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        var outside = new Account();
+        l.With(x => { outside = x; return 0; }); // here
+        return 1;
+    }
+}

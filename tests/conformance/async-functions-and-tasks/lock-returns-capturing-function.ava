@@ -1,0 +1,17 @@
+// error: '() -> long' is not sendable, which 'R' requires: it could have captured something that can change, unlike 'Sendable<() -> long>'
+using Ava.Threading;
+class Account
+{
+    public long Balance;
+    public async Task Add(long amount) { await Task.Delay(1); Balance += amount; }
+}
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var l = new Lock<Account>(() => new Account());
+        var f = l.With(x => { () -> long g = () => x.Balance; return g; }); // here
+        return 1;
+    }
+}

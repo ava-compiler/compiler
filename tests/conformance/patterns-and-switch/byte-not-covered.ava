@@ -1,0 +1,13 @@
+// error: This does not cover every 'byte'
+abstract class Shape { }
+class Circle(int radius) : Shape { public readonly int Radius = radius; }
+class Square(int side) : Shape { public int Side { get; } = side; }
+
+class Program
+{
+    static int Main()
+    {
+        byte b = 1;
+        return b switch { < 255 => 1 }; // here
+    }
+}
