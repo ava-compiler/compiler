@@ -8,8 +8,9 @@ Ava has to be built from the repository, which needs the .NET SDK. A trial on 20
 |---|---|---|
 | Needs an installed .NET 10 | 1.7 MB | Did not start, and asked for .NET |
 | Brings .NET along | 37 MB | Built and ran `Return42` and `Collections` |
+| Machine code (Native AOT) | 3.5 MB | The same, and 3 to 7 times as fast: `Return42` in 32 ms instead of 213, `Collections` in 104 ms instead of 425 |
 
-Both packages need `as` and `cc` on the computer, because Ava makes programs with them. Ready-made code makes the packages start faster than what the repository builds.
+The last two gave the same program or the same errors for all 517 programs of the conformance suite, stress tests, examples, and benchmarks. All packages need `as` and `cc` on the computer, because Ava makes programs with them. Ready-made code makes the packages start faster than what the repository builds.
 
 ## What needs no decision
 
@@ -30,9 +31,11 @@ Both packages need `as` and `cc` on the computer, because Ava makes programs wit
 
 ### 2. Which package do people download?
 
-**Recommended:** The one that brings .NET along, as `ava-0.1.0-linux-x64.tar.gz` with a file for checking the download (SHA-256). It is larger, but needs only `as` and `cc`. Installing means unpacking it and adding the folder to `PATH`.
+**Recommended:** Machine code, as a single file `ava` of about 8 MB that needs no .NET. The library, the C runtime, and the script for GDB are inside it. For linking and debugging, `ava` writes those that other programs must read to a folder. People download `ava-0.1.0-linux-x64.tar.gz`, with a file for checking it (SHA-256), and put `ava` in a folder of their `PATH`. They still need `as` and `cc`.
 
-**Alternative:** The small one, or both. Users would have to install .NET 10 first.
+`release.sh` runs the conformance suite with this file, because the normal tests use the compiler on .NET.
+
+**Alternative:** The same machine code in a folder, with the library and the runtime next to it. That already works without changes, but `ava` cannot be moved alone.
 
 ### 3. Where is it published?
 
