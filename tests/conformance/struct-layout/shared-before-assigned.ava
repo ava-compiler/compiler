@@ -1,0 +1,16 @@
+// error: Field 'n.A' might not be assigned
+struct N
+{
+    [Offset(0)] public int A;
+    [Offset(0)] public long B;
+}
+
+class Program
+{
+    static int Main()
+    {
+        N n;
+        unsafe { n.A = 1; } // here
+        return 1;
+    }
+}

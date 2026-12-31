@@ -1,0 +1,13 @@
+// error: C cannot use 'A', because it contains references, and the garbage collector moves objects
+class A { }
+
+class Program
+{
+    [Import("f")]
+    static extern void F(A a); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

@@ -1,0 +1,20 @@
+// exit: 42
+unsafe class C : ISendable
+{
+    int n = 1;
+    public int Swap(int v) => Atomic.Exchange(n, v);
+    public bool Change(int from, int to) => Atomic.CompareExchange(this.n, from, to);
+    public int Get() => n;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var c = new C();
+        if (c.Swap(5) != 1) { return 1; }
+        if (c.Change(1, 2)) { return 2; }
+        if (!c.Change(5, 42)) { return 3; }
+        return c.Get();
+    }
+}

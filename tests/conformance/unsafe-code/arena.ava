@@ -1,0 +1,24 @@
+// exit: 42
+using Ava.Memory;
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            using var arena = new Arena();
+            var p = (long*)arena.Allocate(100 * sizeof(long));
+            p[9] = 81L;
+            var q = p;
+            var kept = q[9];
+            if (kept != 81L) { return 9; }
+            q = (long*)arena.Allocate(80);
+            q[9] = 81L;
+            var r = (long*)arena.Allocate(1000000);
+            if (!(q[9] == 81L)) { return 1; }
+            if (!(r[9] == 0L)) { return 2; }
+            if (!((long)r % 16L == 0L)) { return 3; }
+        }
+        return 42;
+    }
+}

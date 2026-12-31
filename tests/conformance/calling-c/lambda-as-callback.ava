@@ -1,0 +1,15 @@
+// error: C can only call a static function, so this must be the name of one
+class Program
+{
+    [Import("atexit")]
+    static extern int AtExit(() -> void f);
+
+    static int Main()
+    {
+        unsafe
+        {
+            AtExit(() => { }); // here
+        }
+        return 1;
+    }
+}

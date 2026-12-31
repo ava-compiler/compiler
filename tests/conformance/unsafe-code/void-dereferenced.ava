@@ -1,0 +1,13 @@
+// error: A 'void*' does not say what it points to
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            void* v = null;
+            var x = *v; // here
+        }
+        return 1;
+    }
+}

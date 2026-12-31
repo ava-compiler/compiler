@@ -1,0 +1,13 @@
+// error: 'p' belongs to a 'fixed' statement and cannot be assigned
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var a = new int[1];
+            fixed (int* p = a) { p = null; } // here
+        }
+        return 1;
+    }
+}

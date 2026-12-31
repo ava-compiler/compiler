@@ -1,0 +1,11 @@
+// error: This must be [Pack(n)], where n is 1, 2, 4, or 8
+[Pack(3)] // here
+struct A { public int N; }
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

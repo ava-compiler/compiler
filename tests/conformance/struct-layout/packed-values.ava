@@ -1,0 +1,18 @@
+// exit: 42
+[Pack(1)]
+struct Packed { public byte Kind; public int Length; }
+
+class Program
+{
+    static int Main()
+    {
+        var p = new Packed(); p.Kind = 255; p.Length = 2147483647; var q = p; var a = new Packed[3]; a[2].Length = 7; a[2].Kind = 1;
+        if (!(p.Length == 2147483647)) { return 1; }
+        if (!(p.Kind == 255)) { return 2; }
+        if (!(q.Length == 2147483647)) { return 3; }
+        if (!(a[2].Length == 7)) { return 4; }
+        if (!(a[1].Kind == 0)) { return 5; }
+        if (!(a[2].Kind == 1)) { return 6; }
+        return 42;
+    }
+}

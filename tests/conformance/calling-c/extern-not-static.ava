@@ -1,0 +1,11 @@
+// error: An 'extern' function must be 'static'
+class Program
+{
+    [Import("f")]
+    extern int F(); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

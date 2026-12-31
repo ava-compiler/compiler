@@ -1,0 +1,32 @@
+// exit: 42
+struct Plain { public byte A; public long B; public byte C; }
+[Pack(1)]
+struct Packed { public byte Kind; public int Length; }
+[Pack(2)]
+struct Packed2 { public byte Kind; public int Length; }
+struct Holder { public byte First; public Packed Rest; }
+struct Number
+{
+    [Offset(0)] public int Int;
+    [Offset(0)] public long Long;
+    [Offset(8)] public bool IsLong;
+}
+
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var n = new Number();
+            n.Long = 4294967338L;
+            if (!(sizeof(Plain) == 24)) { return 1; }
+            if (!(sizeof(Packed) == 5)) { return 2; }
+            if (!(sizeof(Packed2) == 6)) { return 3; }
+            if (!(sizeof(Number) == 16)) { return 4; }
+            if (!(sizeof(Holder) == 6)) { return 5; }
+            if (!(n.Int == 42)) { return 6; }
+        }
+        return 42;
+    }
+}

@@ -1,0 +1,11 @@
+// error: Function 'Abs' can only be used in unsafe code, which is an 'unsafe' block, function, class, or struct
+class Program
+{
+    [Import("abs")]
+    static extern int Abs(int value);
+
+    static int Main()
+    {
+        return Abs(1); // here
+    }
+}

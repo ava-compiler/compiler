@@ -1,0 +1,13 @@
+// error: A lambda cannot use 'p', because it could run after the array is no longer fixed
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var a = new int[1];
+            fixed (int* p = a) { () -> int f = () => *p; } // here
+        }
+        return 1;
+    }
+}

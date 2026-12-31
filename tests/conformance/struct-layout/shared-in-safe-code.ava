@@ -1,0 +1,15 @@
+// error: Field 'A' shares its bytes with another field, so it can only be used in unsafe code, which is an 'unsafe' block, function, class, or struct
+struct N
+{
+    [Offset(0)] public int A;
+    [Offset(0)] public long B;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var n = new N();
+        return n.A; // here
+    }
+}

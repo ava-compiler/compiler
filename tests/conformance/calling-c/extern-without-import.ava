@@ -1,0 +1,10 @@
+// error: An 'extern' function needs [Import("name")], which names the C function
+class Program
+{
+    static extern int F(); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

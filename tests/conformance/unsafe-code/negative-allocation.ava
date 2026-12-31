@@ -1,0 +1,11 @@
+// panic: invalid allocation size
+using Ava.Memory;
+class Program
+{
+    static int Main()
+    {
+        var n = -1;
+        unsafe { Memory.Allocate(n); }
+        return 1;
+    }
+}

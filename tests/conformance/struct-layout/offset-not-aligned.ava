@@ -1,0 +1,13 @@
+// error: The offset of a 'int' must be a multiple of 4
+struct A
+{
+    [Offset(2)] public int N; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

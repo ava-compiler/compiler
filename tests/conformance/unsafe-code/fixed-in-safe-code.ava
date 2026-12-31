@@ -1,0 +1,10 @@
+// error: 'fixed' can only be used in unsafe code, which is an 'unsafe' block, function, class, or struct
+class Program
+{
+    static int Main()
+    {
+        var a = new int[1];
+        fixed (int* p = a) { } // here
+        return 1;
+    }
+}

@@ -1,0 +1,11 @@
+// error: C cannot use 'int[]', because it contains references, and the garbage collector moves objects
+class Program
+{
+    [Import("f")]
+    static extern void F(int[] a); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

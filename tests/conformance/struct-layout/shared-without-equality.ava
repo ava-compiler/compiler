@@ -1,0 +1,15 @@
+// error: Operator '==' is not defined for 'N'
+struct N
+{
+    [Offset(0)] public int A;
+    [Offset(0)] public long B;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var x = new N() == new N(); // here
+        return 1;
+    }
+}

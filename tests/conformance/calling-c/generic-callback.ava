@@ -1,0 +1,16 @@
+// error: C cannot call 'G', because it is generic
+class Program
+{
+    [Import("atexit")]
+    static extern int AtExit(() -> void f);
+    static void G<T>() { }
+
+    static int Main()
+    {
+        unsafe
+        {
+            AtExit(G); // here
+        }
+        return 1;
+    }
+}

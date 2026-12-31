@@ -1,0 +1,10 @@
+// panic: integer overflow
+class Program
+{
+    static int Next(int x) => x + 1;
+
+    static int Main()
+    {
+        unsafe { return unchecked(Next(2147483647)); }
+    }
+}

@@ -1,0 +1,20 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var max = 2147483647;
+            var min = -2147483647 - 1;
+            if (!(unchecked(max + 1) == min)) { return 1; }
+            if (!(unchecked(min - 1) == max)) { return 2; }
+            if (!(unchecked((byte)511) == 255)) { return 3; }
+            if (!(unchecked(1 << 33) == 2)) { return 4; }
+            if (!(unchecked(1L << 65) == 2L)) { return 5; }
+            if (!(unchecked(max * 2) == -2)) { return 6; }
+            if (!(unchecked((int)4294967295L) == -1)) { return 7; }
+        }
+        return 42;
+    }
+}

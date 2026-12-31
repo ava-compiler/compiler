@@ -1,0 +1,13 @@
+// error: Expected 'long*', found 'int*'
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            int* p = null;
+            long* q = p; // here
+        }
+        return 1;
+    }
+}

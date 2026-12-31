@@ -1,0 +1,13 @@
+// panic: the collection was changed while something went through it
+using Ava.Collections;
+class Program
+{
+    static int Main()
+    {
+        var l = new List<int>();
+        l.Add(1);
+        l.Add(2);
+        foreach (var x in l) { l.Add(x); }
+        return 1;
+    }
+}

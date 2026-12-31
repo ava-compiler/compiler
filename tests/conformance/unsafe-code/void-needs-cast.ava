@@ -1,0 +1,13 @@
+// error: Expected 'int*', found 'void*'
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            void* v = null;
+            int* p = v; // here
+        }
+        return 1;
+    }
+}

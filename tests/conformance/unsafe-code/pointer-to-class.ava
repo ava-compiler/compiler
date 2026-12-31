@@ -1,0 +1,14 @@
+// error: A pointer cannot point to 'A', because it is a managed reference
+class A { }
+
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            A* p = null; // here
+        }
+        return 1;
+    }
+}

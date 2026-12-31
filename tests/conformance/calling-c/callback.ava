@@ -1,0 +1,21 @@
+// exit: 42
+class Calls { public static readonly Ava.Threading.AtomicInt N = new Ava.Threading.AtomicInt(0); }
+
+class Program
+{
+    [Import("qsort")]
+    static extern void Sort(void* items, ulong count, ulong size, (int*, int*) -> int compare);
+    static unsafe int Compare(int* a, int* b) { Calls.N.Add(1); var junk = new int[100]; return *a - *b + junk[5]; }
+
+    static int Main()
+    {
+        unsafe
+        {
+            var a = new int[] { 3, 1, 2 };
+            fixed (int* p = a) { Sort(p, 3UL, 4UL, Compare); }
+            if (!(a[0] == 1 && a[1] == 2 && a[2] == 3)) { return 1; }
+            if (!(Calls.N.Load() > 0)) { return 2; }
+        }
+        return 42;
+    }
+}

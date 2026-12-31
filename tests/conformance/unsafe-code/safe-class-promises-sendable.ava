@@ -1,0 +1,10 @@
+// error: Only an 'unsafe class' can implement 'ISendable', by which its author promises that threads can share its objects
+class C : ISendable { int n = 1; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

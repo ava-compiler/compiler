@@ -1,0 +1,11 @@
+// panic: a string passed to C contains a zero character
+class Program
+{
+    [Import("strlen")]
+    static extern long Length(string text);
+
+    static int Main()
+    {
+        unsafe { return (int)Length("a\0b"); }
+    }
+}

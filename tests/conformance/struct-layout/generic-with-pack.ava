@@ -1,0 +1,11 @@
+// error: A generic struct cannot have [Pack] or [Offset]
+[Pack(1)]
+struct A<T> { public T N; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

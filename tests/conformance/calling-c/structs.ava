@@ -1,0 +1,23 @@
+// exit: 42
+struct Quotient { public int Value; public int Rest; }
+
+class Program
+{
+    [Import("div")]
+    static extern (int, int) Div(int a, int b);
+    [Import("div")]
+    static extern Quotient Div2(int a, int b);
+
+    static int Main()
+    {
+        unsafe
+        {
+            var d = Div(10, 3);
+            var e = Div2(7, 2);
+            if (!(d.Item1 == 3)) { return 1; }
+            if (!(d.Item2 == 1)) { return 2; }
+            if (!(e.Rest == 1)) { return 3; }
+        }
+        return 42;
+    }
+}

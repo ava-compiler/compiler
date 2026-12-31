@@ -1,0 +1,14 @@
+// error: This cannot be 'unsafe', because safe code can call it as 'I.F'
+interface I { void F(); }
+class A : I
+{
+    public unsafe void F() { } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

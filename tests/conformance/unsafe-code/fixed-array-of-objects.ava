@@ -1,0 +1,13 @@
+// error: A pointer cannot point to 'string', because it is a managed reference
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var a = new string[1]("");
+            fixed (string* p = a) { } // here
+        }
+        return 1;
+    }
+}

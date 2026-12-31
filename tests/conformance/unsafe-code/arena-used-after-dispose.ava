@@ -1,0 +1,15 @@
+// panic: the arena is disposed
+using Ava.Memory;
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var arena = new Arena();
+            arena.Dispose();
+            arena.Allocate(8);
+        }
+        return 1;
+    }
+}

@@ -1,0 +1,14 @@
+// error: Field 'N' contains a reference, which a struct with [Pack] or [Offset] cannot have
+[Pack(1)]
+struct A
+{
+    public string? N; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

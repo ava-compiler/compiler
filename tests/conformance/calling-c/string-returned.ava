@@ -1,0 +1,11 @@
+// error: Only the parameters of an 'extern' function can pass a string between Ava and C
+class Program
+{
+    [Import("f")]
+    static extern string F(); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

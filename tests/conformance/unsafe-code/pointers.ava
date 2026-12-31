@@ -1,0 +1,41 @@
+// exit: 42
+using Ava.Memory;
+struct P { public int X; public long Y; public P* Next; }
+
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            var p = (int*)Memory.Allocate(3 * sizeof(int));
+            p[0] = 10;
+            *(p + 1) = 20;
+            p[2] = 30;
+            var end = p + 3;
+            void* v = p;
+            int* none = null;
+            var s = (P*)Memory.Allocate(2 * sizeof(P));
+            s->Y = 7L;
+            s->Next = s + 1;
+            s[1].X = 5;
+            if (!(*p == 10)) { return 1; }
+            if (!(p[2] == 30)) { return 2; }
+            if (!(*(p + 1) == 20)) { return 3; }
+            if (!(*(1 + p) == 20)) { return 4; }
+            if (!(end - p == 3L)) { return 5; }
+            if (!(p < end)) { return 6; }
+            if (!(p != end)) { return 7; }
+            if (!(*(end - 1) == 30)) { return 8; }
+            if (!((int*)(long)p == p)) { return 9; }
+            if (!(v == p)) { return 10; }
+            if (!(none == null)) { return 11; }
+            if (!(s->X == 0)) { return 12; }
+            if (!(s->Y == 7L)) { return 13; }
+            if (!(s->Next->X == 5)) { return 14; }
+            if (!(sizeof(P) == 24)) { return 15; }
+            if (!(sizeof(int) == 4)) { return 16; }
+        }
+        return 42;
+    }
+}

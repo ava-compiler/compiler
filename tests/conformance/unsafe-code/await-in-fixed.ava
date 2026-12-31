@@ -1,0 +1,19 @@
+// error: 'await' cannot be used in a 'fixed' block, because the array would stay in place for too long
+class Program
+{
+    static async Task F(int[] a)
+    {
+        unsafe
+        {
+            fixed (int* p = a)
+            {
+                await Task.Delay(1); // here
+            }
+        }
+    }
+
+    static int Main()
+    {
+        return 1;
+    }
+}

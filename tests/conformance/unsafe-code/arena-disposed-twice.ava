@@ -1,0 +1,18 @@
+// exit: 42
+using Ava.Memory;
+class Program
+{
+    // Safe code can do this too.
+    static void Dispose(Arena arena) => arena.Dispose();
+
+    static int Main()
+    {
+        unsafe
+        {
+            var arena = new Arena();
+            Dispose(arena);
+            Dispose(arena);
+        }
+        return 42;
+    }
+}

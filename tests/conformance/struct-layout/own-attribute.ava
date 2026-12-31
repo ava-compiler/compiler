@@ -1,0 +1,11 @@
+// error: There is no attribute 'Mine'
+[Mine] // here
+class A { }
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

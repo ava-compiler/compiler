@@ -1,0 +1,13 @@
+// panic: the number is not a member of the enum
+enum E { A, B }
+
+class Program
+{
+    [Import("abs")]
+    static extern E Abs(int value);
+
+    static int Main()
+    {
+        unsafe { return (int)Abs(-5); }
+    }
+}

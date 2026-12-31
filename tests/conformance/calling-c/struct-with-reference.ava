@@ -1,0 +1,13 @@
+// error: C cannot use 'S', because it contains references, and the garbage collector moves objects
+struct S { public string? N; }
+
+class Program
+{
+    [Import("f")]
+    static extern void F(S s); // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

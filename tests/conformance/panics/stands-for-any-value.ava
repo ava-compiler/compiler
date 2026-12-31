@@ -1,0 +1,13 @@
+// exit: 42
+class Program
+{
+    static int F(int x) => x switch { 1 => 1, _ => panic() };
+    static string G(int x) { if (x == 2) { return "b"; } return panic(); }
+
+    static int Main()
+    {
+        if (!(F(1) == 1)) { return 1; }
+        if (!(G(2) == "b")) { return 2; }
+        return 42;
+    }
+}

@@ -1,0 +1,16 @@
+// error: C calls this as a '() -> void', but 'G' is a '() -> int'
+class Program
+{
+    [Import("atexit")]
+    static extern int AtExit(() -> void f);
+    static int G() => 1;
+
+    static int Main()
+    {
+        unsafe
+        {
+            AtExit(G); // here
+        }
+        return 1;
+    }
+}

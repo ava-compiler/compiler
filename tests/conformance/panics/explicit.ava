@@ -1,0 +1,8 @@
+// panic: Ava panic
+class Program
+{
+    static int Main()
+    {
+        panic();
+    }
+}

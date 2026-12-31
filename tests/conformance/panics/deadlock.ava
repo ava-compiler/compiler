@@ -1,0 +1,10 @@
+// panic: every task is waiting for another one
+using Ava.Threading;
+class Program
+{
+    static async Task<int> Main()
+    {
+        var channel = new Channel<int>(1);
+        return await channel.Receive() switch { Some(var x) => x, None => 0 };
+    }
+}

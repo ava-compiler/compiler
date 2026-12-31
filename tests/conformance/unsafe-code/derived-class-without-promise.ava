@@ -1,0 +1,11 @@
+// error: 'D' must be an 'unsafe class' that implements 'ISendable' too, because threads can share objects of its base class 'C'
+unsafe class C : ISendable { }
+class D : C { } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

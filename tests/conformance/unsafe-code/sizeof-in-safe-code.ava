@@ -1,0 +1,8 @@
+// error: 'sizeof' can only be used in unsafe code, which is an 'unsafe' block, function, class, or struct
+class Program
+{
+    static int Main()
+    {
+        return sizeof(int); // here
+    }
+}

@@ -1,0 +1,11 @@
+// error: [Pack] is for a struct, not for a class
+[Pack(1)] // here
+class A { public int N; }
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

@@ -1,0 +1,10 @@
+// panic: a delay cannot be negative
+class Program
+{
+    static async Task<int> Main()
+    {
+        var n = -1;
+        await Task.Delay(n);
+        return 1;
+    }
+}

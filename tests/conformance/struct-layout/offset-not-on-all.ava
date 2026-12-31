@@ -1,0 +1,14 @@
+// error: Field 'M' needs an [Offset], because another field has one
+struct A
+{
+    [Offset(0)] public int N;
+    public int M; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

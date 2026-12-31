@@ -1,0 +1,14 @@
+// error: A pointer cannot point to 'S', because it contains or could contain managed references
+struct S { public string? N; }
+
+class Program
+{
+    static int Main()
+    {
+        unsafe
+        {
+            S* p = null; // here
+        }
+        return 1;
+    }
+}

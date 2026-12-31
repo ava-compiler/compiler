@@ -1,0 +1,26 @@
+// exit: 42
+class Program
+{
+    [Import("abs")]
+    static extern int Abs(int value);
+    [Import("strlen")]
+    static extern long Length(string text);
+    [Import("fabs")]
+    static extern double Fabs(double x);
+    [Import("toupper")]
+    static extern int Upper(int c);
+
+    static int Main()
+    {
+        unsafe
+        {
+
+            if (!(Abs(-42) == 42)) { return 1; }
+            if (!(Length("né") == 3L)) { return 2; }
+            if (!(Length("") == 0L)) { return 3; }
+            if (!(Fabs(-1.5) == 1.5)) { return 4; }
+            if (!(Upper((int)'a') == 65)) { return 5; }
+        }
+        return 42;
+    }
+}
