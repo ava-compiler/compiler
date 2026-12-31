@@ -1,4 +1,4 @@
-// panic: Ava panic
+// panic: a channel needs room for at least one value
 using Ava.Threading;
 class Program
 {

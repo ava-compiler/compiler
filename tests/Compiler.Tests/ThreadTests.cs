@@ -60,7 +60,7 @@ internal static class ThreadTests
         Runs("close wakes senders and receivers", "var full = new Channel<int>(1); var empty = new Channel<int>(1); await full.Send(1); var s = full.Send(2); var r = empty.Receive(); full.Close(); empty.Close(); if (!await s && await r is None && await full.Receive() is Some(1) && await full.Receive() is None) { return 42; } return 1;"),
         Runs("canceled receiver takes nothing", "var c = new Channel<int>(1); var r = await Task.Timeout(1, () => c.Receive()); await c.Send(42); if (r is Some(_)) { return 1; } return await c.Receive() switch { Some(var x) => x, None => 0 };"),
         Runs("canceled sender sends nothing", "var c = new Channel<int>(1); await c.Send(42); var r = await Task.Timeout(1, () => c.Send(1)); if (r is Some(_)) { return 1; } var x = await c.Receive(); c.Close(); if (await c.Receive() is Some(_)) { return 2; } return x switch { Some(var y) => y, None => 0 };"),
-        ("threads: channel without room", () => AssertProgramPanic("", "static int Main() { var c = new Channel<int>(0); return 0; }", "Ava panic")),
+        ("threads: channel without room", () => AssertProgramPanic("", "static int Main() { var c = new Channel<int>(0); return 0; }", "a channel needs room for at least one value")),
         ("threads: nobody sends", () => AssertProgramPanic("", "static async Task Main() { var c = new Channel<int>(1); await c.Receive(); }", "every task is waiting for another one")),
         Rejects("channel of arrays", "var c = new Channel<int[]>(1); return 0;", "'int[]' is not sendable, which 'T' requires"),
 

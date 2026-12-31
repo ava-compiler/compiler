@@ -68,7 +68,7 @@ public unsafe sealed class Task<T> : Work, ISendable
     {
         if (milliseconds < 0)
         {
-            panic();
+            Runtime.Panic("Ava panic: a delay cannot be negative");
         }
         if (milliseconds == 0)
         {

@@ -1,4 +1,4 @@
-// error: Field 'n.P' of type 'Node?' might be null
+// error: Property 'n.P' of type 'Node?' might be null
 class Node(int value) { public readonly int Value = value; public Node? Next; public readonly Node? Fixed; public Node? P => Next; }
 
 class Program

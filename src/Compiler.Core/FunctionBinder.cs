@@ -3461,7 +3461,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         return syntax switch
         {
             NameExpression when value is HirVariable => $"Variable '{Path(syntax)}'",
-            NameExpression or MemberExpression => $"Field '{Path(syntax)}'",
+            NameExpression or MemberExpression => $"{(value is HirCall or HirDispatchedCall ? "Property" : "Field")} '{Path(syntax)}'",
             _ => "Value",
         };
 

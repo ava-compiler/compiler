@@ -16,7 +16,7 @@ public unsafe sealed class Channel<T> : Shared, ISendable where T : ISendable
     {
         if (capacity < 1)
         {
-            panic();
+            Runtime.Panic("Ava panic: a channel needs room for at least one value");
         }
         items = new Option<T>[capacity](index => None);
     }
