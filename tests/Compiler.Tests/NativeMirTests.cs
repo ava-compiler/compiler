@@ -118,7 +118,7 @@ internal static class NativeMirTests
             var assemblyPath = Path.Combine(directory, "random.s");
             var executablePath = Path.Combine(directory, "random");
             File.WriteAllText(driverPath, driver.Append(main).AppendLine("}").ToString());
-            var program = new MirProgram(functions, [], [], new ObjectTypeTable(), new RuntimeTables(), new InlinedLocations(), functions[0].Symbol, false);
+            var program = new MirProgram(functions, [], [], new ObjectTypeTable(), new RuntimeTables(), new InlinedLocations(), new Dictionary<string, string>(), functions[0].Symbol, false);
             foreach (var registers in RegisterSets)
             {
                 var assembly = X86AssemblyEmitter.Emit(program, new SourceSet([new SourceText("random.ava", "")]), registers)

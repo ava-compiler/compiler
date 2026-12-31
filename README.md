@@ -165,6 +165,6 @@ benchmarks/run.sh
 - Explicit x86-64 machine IR between MIR and assembly, with φ-nodes lowered to parallel moves.
 - Register allocation over 13 general and 14 floating-point registers by exact live ranges, with callee-saved registers for values live across calls. What does not get one, like every floating-point value that is live across calls, is kept on the stack, but still in a register during loops without calls if one is free.
 - Stack maps of the live references at every call, allocation, and loop safepoint, and a card-marking write barrier.
-- Statement-level DWARF line tables that map native code back to the `.ava` source.
+- DWARF line tables that map native code back to the `.ava` source, functions by their names in the source, and how to get from each instruction to its caller.
 
 `fixed` pins arrays for unsafe code; handles are available only to C code. The `switch` statement, formatting strings, and DWARF variable and type information are intentionally left for subsequent slices. Generic interface methods, mutable static fields, and implicit conversion between arrays of different types are not supported.

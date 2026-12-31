@@ -12,6 +12,7 @@ internal sealed class Instantiator
     private readonly RuntimeTables tables = new();
     private readonly ObjectTypeTable objectTypes = new();
     private readonly Dictionary<MethodReference, string> shapeSymbols = new();
+    private readonly Dictionary<string, string> displayNames = [];
     private readonly Dictionary<CallableSymbol, int> shapeCounts = new();
     private readonly Dictionary<MethodReference, FunctionCode> shapes = new();
     private readonly Dictionary<FunctionSymbol, UnboxingSymbol> unboxingSymbols = new();
@@ -90,6 +91,7 @@ internal sealed class Instantiator
                 symbol += $"_{count}";
             }
             shapeSymbols.Add(shape, symbol);
+            displayNames.Add(symbol, shape.Symbol.Describe(shape.Arguments));
         }
         return symbol;
     }
@@ -174,6 +176,7 @@ internal sealed class Instantiator
             objectTypes,
             tables,
             locations,
+            displayNames,
             entryPointSymbol,
             entryPoint.ReturnType != AvaType.Unit);
 

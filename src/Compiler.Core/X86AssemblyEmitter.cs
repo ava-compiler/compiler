@@ -52,15 +52,22 @@ internal sealed class X86AssemblyEmitter
     {
         var metadata = new GcMetadata();
         var output = new StringBuilder();
-        var debugInfo = new DebugInfo(output, sources, program.Locations);
+        var debugInfo = new DebugInfo(output, sources, program.Locations, program.DisplayNames);
         output.AppendLine(".intel_syntax noprefix");
+
+        // Only debuggers need to know how to get from a function to its caller, so this is not part of what is loaded.
+        output.AppendLine(".cfi_sections .debug_frame");
         debugInfo.StartCode();
         output.AppendLine();
         output.AppendLine(".globl main");
         output.AppendLine(".type main, @function");
         output.AppendLine("main:");
+        output.AppendLine(".cfi_startproc");
         output.AppendLine("    push rbp");
+        output.AppendLine(".cfi_def_cfa_offset 16");
+        output.AppendLine(".cfi_offset rbp, -16");
         output.AppendLine("    mov rbp, rsp");
+        output.AppendLine(".cfi_def_cfa_register rbp");
         output.AppendLine("    call ava_set_arguments"); // Still with the arguments of main.
         output.AppendLine("    call ava_thread_register");
         output.AppendLine("    call ava_thread_enter");
@@ -74,7 +81,10 @@ internal sealed class X86AssemblyEmitter
         if (!program.EntryPointReturnsValue)
             output.AppendLine("    xor eax, eax");
         output.AppendLine("    leave");
+        output.AppendLine(".cfi_restore rbp");
+        output.AppendLine(".cfi_def_cfa rsp, 8");
         output.AppendLine("    ret");
+        output.AppendLine(".cfi_endproc");
         output.AppendLine(".size main, .-main");
         output.AppendLine();
         output.AppendLine($"{GcMetadata.CodeStart}:");
@@ -93,8 +103,10 @@ internal sealed class X86AssemblyEmitter
         {
             output.AppendLine();
             output.AppendLine($"{thunk.Symbol}:");
+            output.AppendLine(".cfi_startproc");
             output.AppendLine($"    lea r10, {thunk.Dictionary}[rip]");
             output.AppendLine($"    jmp {thunk.Target}");
+            output.AppendLine(".cfi_endproc");
         }
 
         output.AppendLine($"{GcMetadata.CodeEnd}:");
@@ -116,6 +128,7 @@ internal sealed class X86AssemblyEmitter
         output.AppendLine(".p2align 6");
         output.AppendLine($".type {symbol}, @function");
         output.AppendLine($"{symbol}:");
+        output.AppendLine(".cfi_startproc");
         debugInfo.StartFunction(symbol);
         debugInfo.SetLocation(function.SourceOffset);
         EmitPrologue();
@@ -145,13 +158,19 @@ internal sealed class X86AssemblyEmitter
         {
             output.AppendLine($"{path.Label}:");
             debugInfo.SetLocation(path.SourceOffset);
+            output.AppendLine(".cfi_remember_state");
             EmitLateFrame();
             foreach (var line in path.Code)
                 Line(line);
             RecordSafepoint(path.Safepoint, path.BlockId);
             if (!hasFrame)
+            {
                 Line("pop rbp");
+                output.AppendLine(".cfi_restore rbp");
+                output.AppendLine(".cfi_def_cfa rsp, 8");
+            }
             Line($"jmp {path.ReturnLabel}");
+            output.AppendLine(".cfi_restore_state");
         }
 
         // Panic calls sit out of line so that checks fall through on the expected path.
@@ -159,10 +178,13 @@ internal sealed class X86AssemblyEmitter
         {
             output.AppendLine($"{label}:");
             debugInfo.SetLocation(sourceOffset);
+            output.AppendLine(".cfi_remember_state");
             EmitLateFrame();
             Line($"call {PanicSymbol(kind)}");
+            output.AppendLine(".cfi_restore_state");
         }
         debugInfo.EndFunction();
+        output.AppendLine(".cfi_endproc");
         output.AppendLine($".size {symbol}, .-{symbol}");
         if (floatLabels.Count == 0)
             return;
@@ -214,6 +236,9 @@ internal sealed class X86AssemblyEmitter
 
     private string ForeignReturnLabel => $".L{symbol}_foreign";
 
+    /// <summary>The bytes of the return address and the caller's rbp, which are above where rbp points.</summary>
+    private const int SavedByCall = 16;
+
     /// <summary>
     /// Frame, from rbp downwards: saved registers, spill slots, the record of a foreign call, the
     /// return buffer, then outgoing stack arguments at rsp.
@@ -222,13 +247,25 @@ internal sealed class X86AssemblyEmitter
     {
         if (!hasFrame)
             return;
-        Line("push rbp");
-        Line("mov rbp, rsp");
+        EmitFrame();
         var frameSize = (ReturnBufferDepth + function.OutgoingArgumentSize + 15) & ~15;
         if (frameSize != 0)
             Line($"sub rsp, {Number(frameSize)}");
         for (var index = 0; index < allocation.SavedRegisters.Count; index++)
-            Line($"mov {FrameSlot(index)}, {RegisterName(allocation.SavedRegisters[index], is64Bit: true)}");
+        {
+            var register = RegisterName(allocation.SavedRegisters[index], is64Bit: true);
+            Line($"mov {FrameSlot(index)}, {register}");
+            output.AppendLine($".cfi_offset {register}, {Number(-(SavedByCall + (index + 1) * 8))}");
+        }
+    }
+
+    private void EmitFrame()
+    {
+        Line("push rbp");
+        output.AppendLine($".cfi_def_cfa_offset {Number(SavedByCall)}");
+        output.AppendLine($".cfi_offset rbp, -{Number(SavedByCall)}");
+        Line("mov rbp, rsp");
+        output.AppendLine(".cfi_def_cfa_register rbp");
     }
 
     /// <summary>
@@ -244,10 +281,8 @@ internal sealed class X86AssemblyEmitter
     /// <summary>Makes a frame before a call into the runtime if there is none yet.</summary>
     private void EmitLateFrame()
     {
-        if (hasFrame)
-            return;
-        Line("push rbp");
-        Line("mov rbp, rsp");
+        if (!hasFrame)
+            EmitFrame();
     }
 
     private void EmitTerminator(MachineTerminator terminator, int next)
@@ -268,15 +303,27 @@ internal sealed class X86AssemblyEmitter
                 EmitJump(branch.FalseTarget, next);
                 break;
             case MachineReturn:
+                output.AppendLine(".cfi_remember_state");
                 for (var index = 0; index < allocation.SavedRegisters.Count; index++)
-                    Line($"mov {RegisterName(allocation.SavedRegisters[index], is64Bit: true)}, {FrameSlot(index)}");
+                {
+                    var register = RegisterName(allocation.SavedRegisters[index], is64Bit: true);
+                    Line($"mov {register}, {FrameSlot(index)}");
+                    output.AppendLine($".cfi_restore {register}");
+                }
                 if (hasFrame)
+                {
                     Line("leave");
+                    output.AppendLine(".cfi_restore rbp");
+                    output.AppendLine(".cfi_def_cfa rsp, 8");
+                }
                 Line("ret");
+                output.AppendLine(".cfi_restore_state");
                 break;
             case MachinePanic panic:
+                output.AppendLine(".cfi_remember_state");
                 EmitLateFrame();
                 Line($"call {PanicSymbol(panic.Kind)}");
+                output.AppendLine(".cfi_restore_state");
                 break;
             default:
                 throw new InvalidOperationException($"Unknown machine terminator {terminator.GetType().Name}.");

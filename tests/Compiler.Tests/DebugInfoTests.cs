@@ -66,7 +66,149 @@ internal static class DebugInfoTests
             Assert.Contains("DW_TAG_inlined_subroutine", output);
             Assert.Contains("Warning", output, negate: true);
         })),
+        ("names: as in the source", () => WithBuilt(StackSource, RegisterAllocator.AllRegisters, program =>
+        {
+            var output = RunTool("readelf", "--debug-dump=info", program).Output;
+            foreach (var name in new[] { "Shapes.Program.Main", "Shapes.Square.Area.get", "Shapes.Square.new", "Shapes.Pair<int>.Swap", "Shapes.Pair<T>.Swap", "Shapes.Program.Count<int>", "Shapes.Program.Sum.lambda", "Ava_1_Shapes_Program_Main" })
+                Assert.Contains($": {name}\n", output);
+        })),
+        .. new[] { RegisterAllocator.AllRegisters, [PhysicalRegister.Rsi, PhysicalRegister.Rbx], [] }.SelectMany(registers => new[] { false, true }.Select(moves => (
+            $"stack: every instruction leads to its caller, {registers.Count} registers{(moves ? ", moving objects" : "")}", (Action)(() => CheckStack(registers, moves))))),
     ];
+
+    /// <summary>Has every kind of function and call, and ends with an overflow.</summary>
+    private const string StackSource = """
+        namespace Shapes;
+
+        interface IShape { int Area { get; } }
+
+        interface ISwap { int Swap(int times); }
+
+        class Square(int side) : IShape
+        {
+            int side = side;
+            public int Area => side * side;
+        }
+
+        struct Small(int size) : IShape
+        {
+            int size = size;
+            public int Area => size;
+        }
+
+        class Pair<T>(T first, T second) : ISwap
+        {
+            T first = first;
+            T second = second;
+
+            public int Swap(int times)
+            {
+                for (var i = 0; i < times; i++)
+                {
+                    var old = first;
+                    first = second;
+                    second = old;
+                }
+                return times;
+            }
+        }
+
+        struct Large(long a, long b, double c, long d)
+        {
+            public long A = a;
+            public long B = b;
+            public double C = c;
+            public long D = d;
+        }
+
+        class Program
+        {
+            [Import("start_checks")]
+            static extern void StartChecks();
+
+            [Import("abs")]
+            static extern int Abs(int value);
+
+            static Large Make(long a, long b, long c, long d, long e, long f, long g, double h) =>
+                new Large(a + g, b * c, h * 2.0, d + e + f);
+
+            static int Depth(int n) => n switch { 0 => 0, _ => Depth(n - 1) + Depth(n / 3) + 1 };
+
+            static int Count<T>(Slice<T> values) => values.Length switch { 0 => 0, _ => Count(values[1..values.Length]) + 1 };
+
+            static int Sum(int[] values, int factor)
+            {
+                (int) -> int add = x => x * factor + values.Length;
+                var sum = 0;
+                foreach (var value in values)
+                {
+                    sum += add(value);
+                }
+                return sum;
+            }
+
+            static int Total(IShape[] shapes)
+            {
+                var total = 0;
+                foreach (var shape in shapes)
+                {
+                    total += shape.Area;
+                }
+                return total;
+            }
+
+            static int SwapAll(ISwap[] pairs)
+            {
+                var total = 0;
+                foreach (var pair in pairs)
+                {
+                    total += pair.Swap(3);
+                }
+                return total;
+            }
+
+            static unsafe int Main()
+            {
+                StartChecks();
+                return Run(0) + Run(2147483647);
+            }
+
+            static unsafe int Run(int last)
+            {
+                var text = "";
+                var total = 0;
+                for (var i = 1; i < 4; i++)
+                {
+                    var large = Make(i, 2, 3, 4, 5, 6, 7, 1.5);
+                    text = text + large.A.ToString() + " ";
+                    total += Total(new IShape[] { new Square(i), (IShape)new Small(i) }) + Depth(5) + Sum(new int[] { 1, 2, i }, i) + Abs(-i);
+                    total += SwapAll(new ISwap[] { new Pair<int>(1, 2), new Pair<string>("a", text) }) + Count<int>((new int[2])[0..2]);
+                }
+                return last - text.Length + total;
+            }
+        }
+        """;
+
+    private static void CheckStack(IReadOnlyList<PhysicalRegister> registers, bool moves) => WithBuilt(StackSource, registers, program =>
+    {
+        (string, string)[] environment = moves ? [("AVA_GC_STRESS", "1"), ("AVA_GC_NURSERY", "1"), ("AVA_UNWIND_MOVES", "1")] : [];
+        var (exitCode, output, error) = RunTool("env", [.. environment.Select(item => $"{item.Item1}={item.Item2}"), program]);
+        Assert.Equal((0, ""), (exitCode, error));
+        var counts = output.Split(' ').Select(int.Parse).ToArray();
+        Assert.True(counts[0] > 1000 && counts[1] > 20 && counts[2] > 5, $"Only checked {output}");
+    });
+
+    /// <summary>Builds a program that calls start_checks of unwind.c. The unwinder of the C library only knows .eh_frame.</summary>
+    private static void WithBuilt(string source, IReadOnlyList<PhysicalRegister> registers, Action<string> check) => ProjectTests.InFolder(folder =>
+    {
+        var assembly = AvaCompiler.CompileToAssembly(source, "main.ava", registers);
+        Assert.Contains(".cfi_sections .debug_frame\n", assembly);
+        var path = Path.Combine(folder, "program.s");
+        File.WriteAllText(path, assembly.Replace(".cfi_sections .debug_frame", ".cfi_sections .eh_frame", StringComparison.Ordinal));
+        var program = Path.Combine(folder, "program");
+        Assert.Equal(0, Program.BuildNative(program, path, Path.Combine(AppContext.BaseDirectory, "unwind.c")));
+        check(program);
+    });
 
     private static string Library => Path.GetFileName(Compiler.Library.Installed.Files[0].Name);
 

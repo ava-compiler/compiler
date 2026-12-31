@@ -1,6 +1,7 @@
 namespace Ava.Compiler;
 
 /// <param name="StaticInitializers">What to call before Main, with the dictionary to pass, if any.</param>
+/// <param name="DisplayNames">What debuggers call the function of each symbol.</param>
 internal sealed record MirProgram(
     IReadOnlyList<MirFunction> Functions,
     IReadOnlyList<MirThunk> Thunks,
@@ -8,6 +9,7 @@ internal sealed record MirProgram(
     ObjectTypeTable ObjectTypes,
     RuntimeTables Tables,
     InlinedLocations Locations,
+    IReadOnlyDictionary<string, string> DisplayNames,
     string EntryPointSymbol,
     bool EntryPointReturnsValue);
 

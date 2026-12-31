@@ -6,7 +6,8 @@ namespace Ava.Compiler;
 /// Describes in DWARF 5 where code comes from. The assembler makes the table of lines from the .loc directives. The rest,
 /// which it only makes itself if there is none, says which functions there are and which calls were replaced by their code.
 /// </summary>
-internal sealed class DebugInfo(StringBuilder output, SourceSet sources, InlinedLocations locations)
+/// <param name="names">What to call the function of each symbol. Others are called by the symbol itself.</param>
+internal sealed class DebugInfo(StringBuilder output, SourceSet sources, InlinedLocations locations, IReadOnlyDictionary<string, string> names)
 {
     private const string CodeStart = ".Ltext";
     private const string CodeEnd = ".Ltext_end";
@@ -125,7 +126,7 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
         {
             output.AppendLine($"{InlinedFunctionLabel(number)}:");
             AppendEntry(output, Entry.InlinedFunction);
-            output.AppendLine($"    .asciz \"{symbol}\"");
+            AppendNames(symbol);
         }
         foreach (var (symbol, calls) in functions)
         {
@@ -137,7 +138,7 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
             else
             {
                 AppendEntry(output, Entry.Function);
-                output.AppendLine($"    .asciz \"{symbol}\"");
+                AppendNames(symbol);
             }
             AppendRange(output, symbol, FunctionEnd(symbol));
             output.Append(calls);
@@ -145,6 +146,13 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
         }
         AppendEndOfChildren(output);
         output.AppendLine(".Ldebug_unit_end:");
+    }
+
+    /// <summary>The name in the source, and the one that the linker knows.</summary>
+    private void AppendNames(string symbol)
+    {
+        output.AppendLine($"    .asciz \"{SourceSet.Escape(names.GetValueOrDefault(symbol, symbol))}\"");
+        output.AppendLine($"    .asciz \"{symbol}\"");
     }
 
     private void OpenCall(int call, string function)
@@ -177,6 +185,7 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
     private void EmitAbbreviations()
     {
         const string Name = "0x03, 0x08"; // DW_AT_name, DW_FORM_string
+        const string Names = $"{Name}, 0x6e, 0x08"; // DW_AT_linkage_name, DW_FORM_string
         const string Range = "0x11, 0x01, 0x12, 0x0f"; // DW_AT_low_pc, DW_FORM_addr, DW_AT_high_pc, DW_FORM_udata
         const string Origin = "0x31, 0x13"; // DW_AT_abstract_origin, DW_FORM_ref4
 
@@ -187,8 +196,8 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
         Add(Entry.Unit, 0x11, true, $"0x10, 0x17, {Range}, {Name}, 0x13, 0x05");
 
         // DW_TAG_subprogram
-        Add(Entry.Function, 0x2e, true, $"{Name}, {Range}");
-        Add(Entry.InlinedFunction, 0x2e, false, $"{Name}, 0x20, 0x21, 1"); // DW_AT_inline, DW_FORM_implicit_const, DW_INL_inlined
+        Add(Entry.Function, 0x2e, true, $"{Names}, {Range}");
+        Add(Entry.InlinedFunction, 0x2e, false, $"{Names}, 0x20, 0x21, 1"); // DW_AT_inline, DW_FORM_implicit_const, DW_INL_inlined
         Add(Entry.OutOfLineCopy, 0x2e, true, $"{Origin}, {Range}");
 
         // DW_TAG_inlined_subroutine: DW_AT_call_file, DW_AT_call_line, and DW_AT_call_column, all DW_FORM_udata

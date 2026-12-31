@@ -37,6 +37,19 @@ internal abstract class CallableSymbol(
     // Functions have one part here and everything else two, so they never collide.
     protected internal abstract string NamePart { get; }
 
+    /// <summary>What debuggers call it, after the name of its type. Several can have the same.</summary>
+    protected internal abstract string DisplayPart { get; }
+
+    /// <summary>What debuggers call an instantiation, as in 'Geo.Box&lt;int>.Get'. Shared code has the names of type parameters.</summary>
+    public string Describe(IReadOnlyList<AvaType> arguments)
+    {
+        var names = AllParameters.Zip(arguments, (parameter, argument) => argument is SharedReferenceType ? parameter.ToString() : argument.ToString()).ToArray();
+        var shared = owner.Parameters.Count;
+        return $"{owner.FullName}{List(names[..shared])}.{DisplayPart}{List(names[shared..])}";
+
+        static string List(string?[] names) => names.Length == 0 ? "" : $"<{string.Join(", ", names)}>";
+    }
+
     /// <summary>Keeps '_' free as the separator. Identifiers cannot contain '.', but symbols can.</summary>
     protected static string Mangle(string name) => name.Replace('_', '.').Replace("$", "..").Replace(' ', '_');
 }
@@ -87,6 +100,7 @@ internal sealed class FunctionSymbol(
     public FunctionSymbol Root => Overridden?.Root ?? this;
 
     protected internal override string NamePart => Mangle(Name);
+    protected internal override string DisplayPart => Description;
 }
 
 /// <param name="syntax">Null for a primary constructor or an implicit parameterless one.</param>
@@ -107,6 +121,7 @@ internal sealed class ConstructorSymbol(
     public Access Access => syntax?.Access ?? Access.Public;
     public override bool IsUnsafe => syntax?.IsUnsafe == true;
     protected internal override string NamePart => $"new_{index}";
+    protected internal override string DisplayPart => "new";
 }
 
 /// <summary>Computes a static field's initial value before Main runs.</summary>
@@ -116,6 +131,7 @@ internal sealed class StaticInitializerSymbol(TypeDefinition owner, int index, F
     public int Index => index;
     public FieldSyntax Syntax => syntax;
     protected internal override string NamePart => $"static_{index}";
+    protected internal override string DisplayPart => syntax.Name;
 }
 
 /// <summary>Implements an interface method for a boxed struct by calling the struct's method.</summary>
@@ -124,6 +140,7 @@ internal sealed class UnboxingSymbol(FunctionSymbol target)
 {
     public FunctionSymbol Target => target;
     protected internal override string NamePart => $"unbox_{Mangle(target.Name)}";
+    protected internal override string DisplayPart => target.DisplayPart;
 }
 
 /// <summary>The code of a lambda. Its first parameter is the object that holds what it captured.</summary>
@@ -137,6 +154,7 @@ internal sealed class LambdaSymbol(CallableSymbol enclosing, FunctionType type, 
     public bool IsAsyncBody => isAsyncBody;
 
     protected internal override string NamePart => enclosing.NamePart + (isAsyncBody ? "_async" : $"_lambda_{Position}");
+    protected internal override string DisplayPart => $"{enclosing.DisplayPart}.{(isAsyncBody ? "async" : "lambda")}";
 }
 
 /// <summary>Lets C code call a static function.</summary>
@@ -146,6 +164,7 @@ internal sealed class CallbackSymbol(FunctionSymbol target)
 {
     public FunctionSymbol Target => target;
     protected internal override string NamePart => $"callback_{Mangle(target.Name)}";
+    protected internal override string DisplayPart => target.DisplayPart;
 }
 
 /// <summary>The program's entry point if there is more to do than calling Main.</summary>
@@ -153,6 +172,7 @@ internal sealed class EntryPointSymbol(FunctionSymbol main)
     : CallableSymbol(main.Owner, [], AvaType.Int, [], main.Position)
 {
     protected internal override string NamePart => "main_entry";
+    protected internal override string DisplayPart => "Main.start";
 }
 
 /// <summary>What the scheduler does around the program's own code. It does nothing if the program cannot start tasks.</summary>
@@ -160,6 +180,7 @@ internal sealed class SchedulerHookSymbol(TypeDefinition scheduler, string name)
     : CallableSymbol(scheduler, [], AvaType.Unit, [], scheduler.Syntax.Position)
 {
     protected internal override string NamePart => $"{name}_hook";
+    protected internal override string DisplayPart => $"{name}.hook";
 }
 
 /// <param name="Run">Runs every task until it has ended.</param>

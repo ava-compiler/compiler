@@ -1016,16 +1016,22 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     leave_runtime();
 }
 
+/* These tell debuggers where the caller's registers are. */
+#define PUSH(name) "push " name "\n .cfi_adjust_cfa_offset 8\n .cfi_rel_offset " name ", 0\n"
+#define POP(name) "pop " name "\n .cfi_adjust_cfa_offset -8\n .cfi_restore " name "\n"
+
 /* Entry points from compiled code. They preserve every register but rax, xmm14, and xmm15, so the
  * compiler can keep values in any register across them. The pushes build a struct context. */
 #define ENTRY_STUB(name, target) \
     ".globl " name "\n" \
     ".type " name ", @function\n" \
     name ":\n" \
-    "push rbp\n push r15\n push r14\n push r13\n push r12\n push r11\n push r10\n push r9\n push r8\n" \
-    "push rdi\n push rsi\n push rbx\n push rdx\n push rcx\n push rax\n" \
+    ".cfi_startproc\n" \
+    PUSH("rbp") PUSH("r15") PUSH("r14") PUSH("r13") PUSH("r12") \
+    PUSH("r11") PUSH("r10") PUSH("r9") PUSH("r8") PUSH("rdi") \
+    PUSH("rsi") PUSH("rbx") PUSH("rdx") PUSH("rcx") PUSH("rax") \
     "mov rdi, rsp\n" \
-    "sub rsp, 224\n" \
+    "sub rsp, 224\n .cfi_adjust_cfa_offset 224\n" \
     "movaps [rsp + 0], xmm0\n movaps [rsp + 16], xmm1\n" \
     "movaps [rsp + 32], xmm2\n movaps [rsp + 48], xmm3\n" \
     "movaps [rsp + 64], xmm4\n movaps [rsp + 80], xmm5\n" \
@@ -1041,10 +1047,12 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     "movaps xmm8, [rsp + 128]\n movaps xmm9, [rsp + 144]\n" \
     "movaps xmm10, [rsp + 160]\n movaps xmm11, [rsp + 176]\n" \
     "movaps xmm12, [rsp + 192]\n movaps xmm13, [rsp + 208]\n" \
-    "add rsp, 224\n" \
-    "pop rax\n pop rcx\n pop rdx\n pop rbx\n pop rsi\n pop rdi\n pop r8\n pop r9\n pop r10\n" \
-    "pop r11\n pop r12\n pop r13\n pop r14\n pop r15\n pop rbp\n" \
+    "add rsp, 224\n .cfi_adjust_cfa_offset -224\n" \
+    POP("rax") POP("rcx") POP("rdx") POP("rbx") POP("rsi") \
+    POP("rdi") POP("r8") POP("r9") POP("r10") POP("r11") \
+    POP("r12") POP("r13") POP("r14") POP("r15") POP("rbp") \
     "ret\n" \
+    ".cfi_endproc\n" \
     ".size " name ", .-" name "\n"
 
 /* Takes the array from the thread's buffer if it fits, which only needs two registers. The length is in rax and the type
@@ -1053,7 +1061,8 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     ".globl ava_allocate_array\n" \
     ".type ava_allocate_array, @function\n" \
     "ava_allocate_array:\n" \
-    "push rcx\n push rdx\n" \
+    ".cfi_startproc\n" \
+    PUSH("rcx") PUSH("rdx") \
     "cmp rax, 0x7FFFFFFF\n" \
     "ja 1f\n" /* Also if it is negative. */ \
     "lea rcx, ava_types[rip]\n" \
@@ -1070,11 +1079,14 @@ __attribute__((used)) void ava_runtime_safepoint(struct context *context) {
     "mov [rdx], r11\n" \
     "mov [rdx + 12], eax\n" \
     "mov rax, rdx\n" \
-    "pop rdx\n pop rcx\n" \
+    ".cfi_remember_state\n" \
+    POP("rdx") POP("rcx") \
     "ret\n" \
     "1:\n" \
-    "pop rdx\n pop rcx\n" \
+    ".cfi_restore_state\n" \
+    POP("rdx") POP("rcx") \
     "jmp ava_allocate_array_slowly\n" \
+    ".cfi_endproc\n" \
     ".size ava_allocate_array, .-ava_allocate_array\n"
 
 __asm__(
