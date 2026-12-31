@@ -1,0 +1,13 @@
+// error: Field 'name' must be assigned before the constructor returns
+class A // here
+{
+    string name;
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

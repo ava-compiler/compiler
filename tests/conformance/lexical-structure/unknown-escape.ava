@@ -1,0 +1,9 @@
+// error: Unknown escape '\q'
+class Program
+{
+    static int Main()
+    {
+        var x = '\q'; // here
+        return 1;
+    }
+}

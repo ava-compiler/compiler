@@ -1,0 +1,16 @@
+// exit: 42
+interface IShape { int Area(); }
+struct Sq : IShape { public int N; public Sq(int n) { N = n; } public int Area() => N * N; }
+
+class Program
+{
+    static int Use(IShape s) => s.Area();
+    static int Direct<T>(T s) where T : IShape => s.Area();
+
+    static int Main()
+    {
+        if (!(Use((IShape)new Sq(6)) == 36)) { return 1; }
+        if (!(Direct(new Sq(6)) == 36)) { return 2; }
+        return 42;
+    }
+}

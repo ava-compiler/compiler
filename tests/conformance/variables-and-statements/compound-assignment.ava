@@ -1,0 +1,17 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        var x = 40; x += 2; x -= 7; x *= 2; x /= 10; x <<= 2; x >>= 1; x |= 1; x &= 7; x ^= 0;
+        var b = new byte[] { 1 }; b[0] <<= 2;
+        var calls = 0; () -> int at = () => { calls++; return 0; }; b[at()] += 0;
+        var n = 4; n++; var m = 2; m--;
+        if (!(x == 7)) { return 1; }
+        if (!(b[0] == 4)) { return 2; }
+        if (!(calls == 1)) { return 3; }
+        if (!(n == 5)) { return 4; }
+        if (!(m == 1)) { return 5; }
+        return 42;
+    }
+}

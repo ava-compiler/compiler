@@ -1,0 +1,11 @@
+// error: Only function calls and panic expressions can be used as statements
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        1 + 2; // here
+        return 1;
+    }
+}

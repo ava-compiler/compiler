@@ -1,0 +1,10 @@
+// panic: index out of range
+class Program
+{
+    static int Main()
+    {
+        var s = "a";
+        var i = 1;
+        return s[i];
+    }
+}

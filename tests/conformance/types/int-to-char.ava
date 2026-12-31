@@ -1,0 +1,9 @@
+// error: Expected 'char', found 'int'
+class Program
+{
+    static int Main()
+    {
+        char c = 97; // here
+        return 1;
+    }
+}

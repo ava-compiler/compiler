@@ -1,0 +1,3 @@
+// error: The namespace 'Ava.IO' belongs to the standard library
+namespace Ava.IO; // here
+class Program { static int Main() => 1; }

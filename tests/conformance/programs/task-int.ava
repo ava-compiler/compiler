@@ -1,0 +1,2 @@
+// exit: 42
+class Program { static async Task<int> Main() { return 42; } }

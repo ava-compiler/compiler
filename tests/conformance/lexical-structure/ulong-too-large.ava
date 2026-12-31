@@ -1,0 +1,9 @@
+// error: Numeric literal is outside the unsigned 64-bit range
+class Program
+{
+    static int Main()
+    {
+        var x = 18446744073709551616UL; // here
+        return 1;
+    }
+}

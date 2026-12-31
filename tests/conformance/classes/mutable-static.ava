@@ -1,0 +1,10 @@
+// error: Static fields must be 'readonly'
+class A { static int n = 1; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

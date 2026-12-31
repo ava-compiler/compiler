@@ -1,0 +1,9 @@
+// panic: remainder by zero
+class Program
+{
+    static int Main()
+    {
+        var x = 0;
+        return 1 % x;
+    }
+}

@@ -1,0 +1,24 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        if (!("abc".Contains("bc"))) { return 1; }
+        if (!("abc".StartsWith("ab"))) { return 2; }
+        if (!(!"abc".EndsWith("ab"))) { return 3; }
+        if (!("abcbc".IndexOf("bc") == Some(1))) { return 4; }
+        if (!("abc".IndexOf("x") is None)) { return 5; }
+        if (!("a,,b".Split(',').Length == 3)) { return 6; }
+        if (!(" a\n".Trim() == "a")) { return 7; }
+        if (!("aaa".Replace("a", "bb") == "bbbbbb")) { return 8; }
+        if (!("aÉ".ToUpper() == "AÉ")) { return 9; }
+        if (!("-12".ParseInt() == Some(-12))) { return 10; }
+        if (!("2147483648".ParseInt() is None)) { return 11; }
+        if (!("2147483648".ParseLong() == Some(2147483648L))) { return 12; }
+        if (!(" 1".ParseInt() is None)) { return 13; }
+        if (!("".ParseInt() is None)) { return 14; }
+        if (!("1.5E+20".ParseDouble() == Some(1.5e20))) { return 15; }
+        if (!("é".ToBytes().Length == 2)) { return 16; }
+        return 42;
+    }
+}

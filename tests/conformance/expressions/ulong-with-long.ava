@@ -1,0 +1,9 @@
+// error: Expected 'ulong', found 'long'
+class Program
+{
+    static int Main()
+    {
+        var a = 1UL; var b = 1L; var c = a + b; // here
+        return 1;
+    }
+}

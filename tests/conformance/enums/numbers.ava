@@ -1,0 +1,19 @@
+// exit: 42
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Main()
+    {
+        if (!((int)Color.Red == 0)) { return 1; }
+        if (!((int)Color.Blue == 6)) { return 2; }
+        if (!((Color)5 == Color.Green)) { return 3; }
+        if (!(Color.Red < Color.Blue)) { return 4; }
+        if (!(Color.Red != Color.Green)) { return 5; }
+        if (!((byte)Level.High == 2)) { return 6; }
+        if (!(new Color[1][0] == Color.Red)) { return 7; }
+        if (!(new Level[3](Level.Low)[2] == Level.Low)) { return 8; }
+        return 42;
+    }
+}

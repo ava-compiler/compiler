@@ -1,0 +1,9 @@
+// error: Expected 'int', found 'long'
+class Program
+{
+    static int Main()
+    {
+        var l = 5L; int i = l; // here
+        return 1;
+    }
+}

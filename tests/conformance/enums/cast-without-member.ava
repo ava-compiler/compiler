@@ -1,0 +1,12 @@
+// panic: the number is not a member of the enum
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Main()
+    {
+        var n = 3;
+        return (int)(Color)n;
+    }
+}

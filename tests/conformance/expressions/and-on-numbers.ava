@@ -1,0 +1,9 @@
+// error: Expected 'bool', found 'int'
+class Program
+{
+    static int Main()
+    {
+        var c = 1 && 2; // here
+        return 1;
+    }
+}

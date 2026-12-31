@@ -1,0 +1,20 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        if (!(2 + 3 * 4 == 14)) { return 1; }
+        if (!(10 - 4 - 3 == 3)) { return 2; }
+        if (!(1 << 2 + 1 == 8)) { return 3; }
+        if (!((6 & 3) == 2)) { return 4; }
+        if (!((1 | 6 & 3) == 3)) { return 5; }
+        if (!((5 ^ 1 | 2) == 6)) { return 6; }
+        if (!(-2 * 3 == -6)) { return 7; }
+        if (!(!false && true)) { return 8; }
+        if (!(true || false && false)) { return 9; }
+        if (!(~0 == -1)) { return 10; }
+        if (!(7 % 4 * 2 == 6)) { return 11; }
+        if (!(1 < 2 == true)) { return 12; }
+        return 42;
+    }
+}

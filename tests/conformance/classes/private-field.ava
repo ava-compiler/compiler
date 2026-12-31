@@ -1,0 +1,10 @@
+// error: Field 'n' of 'A' is private
+class A { int n = 1; }
+
+class Program
+{
+    static int Main()
+    {
+        return new A().n; // here
+    }
+}

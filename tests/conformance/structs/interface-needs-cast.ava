@@ -1,0 +1,12 @@
+// error: Expected 'I', found 'A'
+interface I { }
+struct A : I { }
+
+class Program
+{
+    static int Main()
+    {
+        I x = new A(); // here
+        return 1;
+    }
+}

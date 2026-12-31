@@ -1,0 +1,18 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        var sum = 0; foreach (var n in new int[] { 1, 2, 3 }) { sum += n; }
+        var a = new int[] { 1, 2, 3 }; var part = 0; foreach (var n in a[1..]) { part += n; }
+        var letters = 0; foreach (var c in "né") { letters++; }
+        var pairs = 0; foreach (var (i, s) in new (int, string)[] { (0, "a"), (1, "b") }) { pairs += i * s.Length; }
+        var calls = 0; () -> int[] make = () => { calls++; return new int[3]; }; foreach (var n in make()) { }
+        if (!(sum == 6)) { return 1; }
+        if (!(part == 5)) { return 2; }
+        if (!(letters == 2)) { return 3; }
+        if (!(pairs == 1)) { return 4; }
+        if (!(calls == 1)) { return 5; }
+        return 42;
+    }
+}

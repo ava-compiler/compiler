@@ -1,0 +1,21 @@
+// exit: 42
+class Count { public static readonly Ava.Threading.AtomicInt N = new Ava.Threading.AtomicInt(0); }
+
+class Program
+{
+    static bool F() => false;
+    static bool T(int n) { Count.N.Add(n); return true; }
+
+    static int Main()
+    {
+        if (!(!(F() && T(1)))) { return 1; }
+        if (!(Count.N.Load() == 0)) { return 2; }
+        if (!((T(1) | T(1)))) { return 3; }
+        if (!(Count.N.Load() == 2)) { return 4; }
+        if (!((T(1) || T(1)))) { return 5; }
+        if (!(Count.N.Load() == 3)) { return 6; }
+        if (!(!(F() & T(1)))) { return 7; }
+        if (!(Count.N.Load() == 4)) { return 8; }
+        return 42;
+    }
+}

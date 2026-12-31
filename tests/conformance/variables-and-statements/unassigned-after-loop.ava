@@ -1,0 +1,12 @@
+// error: Variable 'x' might not be assigned
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        int x;
+        while (F()) { x = 1; }
+        return x; // here
+    }
+}

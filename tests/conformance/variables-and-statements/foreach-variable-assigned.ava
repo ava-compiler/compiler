@@ -1,0 +1,14 @@
+// error: Variable 'x' belongs to a 'foreach', so it cannot be changed
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        foreach (var x in new int[1])
+        {
+            x = 1; // here
+        }
+        return 1;
+    }
+}

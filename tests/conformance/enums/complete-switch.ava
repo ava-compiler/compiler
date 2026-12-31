@@ -1,0 +1,15 @@
+// exit: 42
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int W(Color c) => c switch { Color.Red => 1, Color.Green => 2, Color.Blue => 3 };
+
+    static int Main()
+    {
+        if (!(W(Color.Red) == 1)) { return 1; }
+        if (!(W(Color.Blue) == 3)) { return 2; }
+        return 42;
+    }
+}

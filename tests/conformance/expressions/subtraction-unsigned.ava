@@ -1,0 +1,9 @@
+// panic: integer overflow
+class Program
+{
+    static int Main()
+    {
+        var x = 0U;
+        return (int)(x - 1U);
+    }
+}

@@ -1,0 +1,19 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        if (!(0xFF == 255)) { return 1; }
+        if (!(0b1010 == 10)) { return 2; }
+        if (!(1_000_000 == 1000000)) { return 3; }
+        if (!(0xFFFFFFFFU == 4294967295U)) { return 4; }
+        if (!(5l == 5L)) { return 5; }
+        if (!(5ul == 5LU)) { return 6; }
+        if (!(5Lu == 5uL)) { return 7; }
+        if (!(1e3 == 1000.0)) { return 8; }
+        if (!(2d == 2.0)) { return 9; }
+        if (!(1.5f == 1.5)) { return 10; }
+        if (!(0xfF == 255)) { return 11; }
+        return 42;
+    }
+}

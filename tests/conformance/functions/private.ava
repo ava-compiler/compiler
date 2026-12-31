@@ -1,0 +1,12 @@
+// error: Function 'Hidden' of 'Other' is private
+class Other { static int Hidden() => 1; public int Instance() => 1; }
+
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        return Other.Hidden(); // here
+    }
+}

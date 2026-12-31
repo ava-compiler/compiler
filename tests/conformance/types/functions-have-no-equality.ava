@@ -1,0 +1,9 @@
+// error: Operator '==' is not defined for '(int) -> int'
+class Program
+{
+    static int Main()
+    {
+        (int) -> int f = x => x; var y = f == f; // here
+        return 1;
+    }
+}

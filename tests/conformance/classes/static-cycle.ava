@@ -1,0 +1,11 @@
+// error: The initial value of static field 'X' depends on itself
+class A { public static readonly int X = B.Y; } // here
+class B { public static readonly int Y = A.X; }
+
+class Program
+{
+    static int Main()
+    {
+        return A.X;
+    }
+}

@@ -1,0 +1,8 @@
+// exit: 44
+class Program
+{
+    static int Main()
+    {
+        return 300;
+    }
+}

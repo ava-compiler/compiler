@@ -1,0 +1,15 @@
+// error: The call matches several constructors of 'A'
+class A
+{
+    public A(int a, long b) { }
+    public A(long a, int b) { }
+}
+
+class Program
+{
+    static int Main()
+    {
+        var a = new A(1, 1); // here
+        return 1;
+    }
+}

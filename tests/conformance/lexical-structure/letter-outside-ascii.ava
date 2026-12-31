@@ -1,0 +1,9 @@
+// error: Unexpected character 'é'
+class Program
+{
+    static int Main()
+    {
+        var x = é; // here
+        return 1;
+    }
+}

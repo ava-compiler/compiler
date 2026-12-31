@@ -1,0 +1,9 @@
+// error: Expected 'float', found 'double'
+class Program
+{
+    static int Main()
+    {
+        float f = 1.5; // here
+        return 1;
+    }
+}

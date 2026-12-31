@@ -1,0 +1,10 @@
+// panic: integer overflow
+class Program
+{
+    static int Main()
+    {
+        var x = -2147483647 - 1;
+        var y = -1;
+        return x / y;
+    }
+}

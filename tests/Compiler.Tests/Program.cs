@@ -765,10 +765,10 @@ internal static partial class Program
         ("else if missing return diagnostic", () => AssertProgramError("", "static int Main() { var n = 5; if (n == 1) { return 1; } else if (n == 2) { return 2; } }", "does not return on every path")),
         ("else if pattern variable scope diagnostic", () => AssertProgramError("", "static int Main() { var o = Some(1); if (o is None) { return 1; } else if (o is Some(int v)) { return v; } return v; }", "'v'")),
         ("endless branching instantiation diagnostic", () => AssertProgramError("struct P<T> { public T A; public P(T a) { A = a; } }", "static int F<T>(T x, int n) { if (n == 0) { return 0; } return F(new P<T>(x), n - 1) + F(Some(x), n - 1); } static int Main() { return F(1, 3); }", "endlessly many")),
-        ("deeply nested structs", () => AssertProgram(
-            "struct L0 { public int A; } " + string.Join(" ", Enumerable.Range(1, 60).Select(level => $"struct L{level} {{ public L{level - 1} A; public L{level - 1} B; }}")),
-            "static int Main() { return 42; }",
-            42)),
+        ("nested structs with almost too many fields", () => AssertProgram(
+            DoublingStructs(9), "static int Main() { var x = new L9(); x.B.A.A.A.A.A.A.A.A.A = 42; var y = x; return y.B.A.A.A.A.A.A.A.A.A + y.A.A.A.A.A.A.A.A.A.A; }", 42)),
+        ("nested structs with far too many fields diagnostic", () => AssertProgramError(
+            DoublingStructs(60), "static int Main() { return 42; }", "more than 1000 fields")),
         ("type test that always succeeds diagnostic", () => AssertProgramError("interface I { } class C : I { }", "static bool F(C c) { return c is I; } static int Main() { return 0; }", "'C' always implements 'I'")),
         ("type test on a type parameter diagnostic", () => AssertProgramError("class C { }", "static bool F<T>(T c) { return c is C; } static int Main() { return 0; }", "'is' cannot test a value of type parameter 'T'")),
         ("unused None and Ok values", () => AssertProgram("", "static int Main() { var a = 0; (a, _) = (40, None); if ((None, 1) is (_, var b) && None is _) { return a + b + (Ok(2), 1).Item2; } return 0; }", 42)),
@@ -845,7 +845,7 @@ internal static partial class Program
         if (arguments is ["fuzz", .. var fuzzing] && fuzzing.Length != 0)
             return FuzzTests.RunLong(fuzzing);
         var failures = 0;
-        var tests = Tests.Concat(ForeignTests).Concat(FindDocumentExamples()).Concat(FindExamplePrograms()).ToArray();
+        var tests = Tests.Concat(ForeignTests).Concat(ConformanceTests.FindAll()).Concat(FindDocumentExamples()).Concat(FindExamplePrograms()).ToArray();
         if (arguments is [var part] && part.Split('/') is [var first, var second] && int.TryParse(first, out var number) && int.TryParse(second, out var count))
             tests = tests.Where((_, index) => index % count == number - 1).ToArray();
         else if (arguments is [var text])
@@ -886,6 +886,10 @@ internal static partial class Program
             var (exitCode, error) = BuildAndRun([File.ReadAllText(path)]);
             Assert.Equal(Path.GetFileName(path) == "ControlFlow.ava" ? 55 : 42, exitCode, error);
         })));
+
+    /// <summary>Structs that each have the one before twice.</summary>
+    private static string DoublingStructs(int count) =>
+        "struct L0 { public int A; } " + string.Join(" ", Enumerable.Range(1, count).Select(level => $"struct L{level} {{ public L{level - 1} A; public L{level - 1} B; }}"));
 
     private static void AssertExample(string example)
     {

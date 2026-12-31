@@ -1,0 +1,9 @@
+// error: '1_' is not a number
+class Program
+{
+    static int Main()
+    {
+        var x = 1_; // here
+        return 1;
+    }
+}

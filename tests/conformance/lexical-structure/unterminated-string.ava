@@ -1,0 +1,10 @@
+// error: Unterminated string literal
+class Program
+{
+    static int Main()
+    {
+        var y = 1;
+        var x = "abc; // here
+        return 1;
+    }
+}

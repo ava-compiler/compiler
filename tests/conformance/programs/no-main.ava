@@ -1,0 +1,2 @@
+// error: Program must contain 'static int Main()' or 'static void Main()'
+class Program { static int Start() => 1; }

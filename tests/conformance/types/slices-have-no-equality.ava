@@ -1,0 +1,9 @@
+// error: Operator '==' is not defined for 'Slice<int>'
+class Program
+{
+    static int Main()
+    {
+        var a = new int[2]; var x = a[0..1] == a[0..1]; // here
+        return 1;
+    }
+}

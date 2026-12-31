@@ -1,0 +1,9 @@
+// error: Expected ';' after local declaration
+class Program
+{
+    static int Main()
+    {
+        var c = true ? 1 : 2; // here
+        return 1;
+    }
+}

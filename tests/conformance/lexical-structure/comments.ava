@@ -1,0 +1,9 @@
+// exit: 42
+/* one /* two */
+class Program
+{
+    static int Main()
+    {
+        return 40 /* in */ + 2; // end /*
+    }
+}

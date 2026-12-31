@@ -1,0 +1,38 @@
+// exit: 42
+class Kinds
+{
+    public static string Kind(this int x) => "int";
+}
+class Kinds2
+{
+    public static string Kind(this long x) => "long";
+}
+class Kinds3
+{
+    public static string Kind(this uint x) => "uint";
+}
+class Kinds4
+{
+    public static string Kind(this float x) => "float";
+}
+class Kinds5
+{
+    public static string Kind(this double x) => "double";
+}
+
+class Program
+{
+    static int Main()
+    {
+        byte a = 1; byte b = 2; var i = 1; var u = 1U;
+        if (!((a + b).Kind() == "int")) { return 1; }
+        if (!((1 + 2L).Kind() == "long")) { return 2; }
+        if (!((i + u).Kind() == "long")) { return 3; }
+        if (!((u & 1).Kind() == "uint")) { return 4; }
+        if (!((1 + 1.5f).Kind() == "float")) { return 5; }
+        if (!((1.5f + 1.5).Kind() == "double")) { return 6; }
+        if (!((a << 1).Kind() == "int")) { return 7; }
+        if (!(('7' - '0').Kind() == "int")) { return 8; }
+        return 42;
+    }
+}

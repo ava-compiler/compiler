@@ -1,0 +1,11 @@
+// error: Expected 'bool', found 'int'
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        if (1) { return 1; } // here
+        return 2;
+    }
+}

@@ -1,0 +1,12 @@
+// error: Enum 'Color' has no member 'Pink'
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Main()
+    {
+        var x = Color.Pink; // here
+        return 1;
+    }
+}

@@ -1,0 +1,9 @@
+// error: Numeric literal is outside the signed 32-bit range
+class Program
+{
+    static int Main()
+    {
+        var x = 2147483648; // here
+        return 1;
+    }
+}

@@ -1,0 +1,9 @@
+// error: Patterns cannot test for a floating-point number
+class Program
+{
+    static int Main()
+    {
+        var c = 1.5 is 1.5; // here
+        return 1;
+    }
+}

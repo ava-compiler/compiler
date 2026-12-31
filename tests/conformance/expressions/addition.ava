@@ -1,0 +1,9 @@
+// panic: integer overflow
+class Program
+{
+    static int Main()
+    {
+        var x = 2147483647;
+        return x + 1;
+    }
+}

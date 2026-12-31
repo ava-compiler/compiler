@@ -1,0 +1,15 @@
+// error: Variable 'x' is already declared in this scope
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        var x = 1;
+        if (F())
+        {
+            var x = 2; // here
+        }
+        return x;
+    }
+}

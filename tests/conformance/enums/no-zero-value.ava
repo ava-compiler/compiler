@@ -1,0 +1,12 @@
+// error: Type 'Level' has no zero value because none of its members is 0
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Main()
+    {
+        var x = new Level[3]; // here
+        return 1;
+    }
+}

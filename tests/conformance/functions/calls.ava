@@ -1,0 +1,18 @@
+// exit: 42
+class Other { public static int Twice(int x) => x * 2; }
+
+class Program
+{
+    static int Square(int x) => x * x;
+    static bool Even(int n) { if (n == 0) { return true; } return Odd(n - 1); }
+    static bool Odd(int n) { if (n == 0) { return false; } return Even(n - 1); }
+
+    static int Main()
+    {
+        if (!(Square(6) == 36)) { return 1; }
+        if (!(Other.Twice(3) == 6)) { return 2; }
+        if (!(Even(4))) { return 3; }
+        if (!(!Odd(4))) { return 4; }
+        return 42;
+    }
+}

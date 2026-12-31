@@ -1,0 +1,11 @@
+// error: Every constructor of 'A' is private
+class A { A() { } }
+
+class Program
+{
+    static int Main()
+    {
+        var a = new A(); // here
+        return 1;
+    }
+}

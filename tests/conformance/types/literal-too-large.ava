@@ -1,0 +1,9 @@
+// error: Expected 'byte', found 'int'
+class Program
+{
+    static int Main()
+    {
+        byte b = 256; // here
+        return 1;
+    }
+}

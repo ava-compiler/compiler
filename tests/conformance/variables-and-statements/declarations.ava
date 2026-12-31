@@ -1,0 +1,16 @@
+// exit: 42
+class Program
+{
+    static int F() => 1;
+
+    static int Main()
+    {
+        int count = 3; var total = 0L; int later; later = count + 1; (var a, int b) = (1, 2); (a, b) = (b, a); (a, b) = (b, a); (_, var c) = (a, 5L); count++; _ = F();
+        if (!(count == 4)) { return 1; }
+        if (!(total == 0L)) { return 2; }
+        if (!(a == 1)) { return 3; }
+        if (!(c == 5L)) { return 4; }
+        if (!(later == 4)) { return 5; }
+        return 42;
+    }
+}

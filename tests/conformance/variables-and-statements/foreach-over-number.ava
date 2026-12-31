@@ -1,0 +1,11 @@
+// error: 'foreach' cannot go through a value of type 'int'
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        foreach (var x in 5) { } // here
+        return 1;
+    }
+}

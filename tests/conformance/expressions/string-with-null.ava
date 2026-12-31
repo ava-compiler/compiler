@@ -1,0 +1,9 @@
+// error: might be null
+class Program
+{
+    static int Main()
+    {
+        string? s = null; var c = "a" + s; // here
+        return 1;
+    }
+}

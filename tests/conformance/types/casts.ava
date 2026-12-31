@@ -1,0 +1,14 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        if (!((int)3.99 == 3)) { return 1; }
+        if (!((int)-3.99 == -3)) { return 2; }
+        if (!((char)98 == 'b')) { return 3; }
+        if (!((int)'a' == 97)) { return 4; }
+        if (!((byte)255 == 255)) { return 5; }
+        if (!((long)(uint)7 == 7L)) { return 6; }
+        return 42;
+    }
+}

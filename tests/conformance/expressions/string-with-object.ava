@@ -1,0 +1,9 @@
+// error: A value of type 'int[]' cannot be added to a string, because it has no function 'string ToString()'
+class Program
+{
+    static int Main()
+    {
+        var c = "a" + new int[1]; // here
+        return 1;
+    }
+}

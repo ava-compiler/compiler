@@ -1,0 +1,12 @@
+// error: This does not cover every 'Color'
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Main()
+    {
+        var c = Color.Red;
+        return c switch { Color.Red => 1, Color.Blue => 2 }; // here
+    }
+}

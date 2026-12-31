@@ -1,0 +1,13 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        var a = (1, 2); var b = a; b.Item1 = 5;
+        var x = new int[1]; var y = x; y[0] = 9;
+        if (!(a.Item1 == 1)) { return 1; }
+        if (!(b.Item1 == 5)) { return 2; }
+        if (!(x[0] == 9)) { return 3; }
+        return 42;
+    }
+}

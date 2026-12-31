@@ -1,0 +1,9 @@
+// error: '\u' needs the number of a character, as in '\u{1F600}'
+class Program
+{
+    static int Main()
+    {
+        var x = '\u{110000}'; // here
+        return 1;
+    }
+}

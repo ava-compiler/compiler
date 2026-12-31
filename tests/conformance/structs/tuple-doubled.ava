@@ -1,0 +1,33 @@
+// error: A tuple, struct, or union here has more than 1000 fields, counting those inside of others
+class Program
+{
+    static int Main()
+    {
+        var a = (1, 2);
+        var b = (a, a);
+        var c = (b, b);
+        var d = (c, c);
+        var e = (d, d);
+        var f = (e, e);
+        var g = (f, f);
+        var h = (g, g);
+        var i = (h, h);
+        var j = (i, i); // here
+        var k = (j, j);
+        var l = (k, k);
+        var m = (l, l);
+        var n = (m, m);
+        var o = (n, n);
+        var p = (o, o);
+        var q = (p, p);
+        var r = (q, q);
+        var s = (r, r);
+        var t = (s, s);
+        var u = (t, t);
+        var v = (u, u);
+        var w = (v, v);
+        var x = (w, w);
+        var y = (x, x);
+        return 1;
+    }
+}

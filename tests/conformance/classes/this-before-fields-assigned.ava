@@ -1,0 +1,19 @@
+// error: 'this' cannot be used before field 'name' is assigned
+class A
+{
+    string name;
+    public A()
+    {
+        Use(); // here
+        name = "a";
+    }
+    void Use() { }
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

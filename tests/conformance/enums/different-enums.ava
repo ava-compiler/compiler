@@ -1,0 +1,12 @@
+// error: Expected 'Color', found 'Level'
+enum Color { Red, Green = 5, Blue }
+enum Level : byte { Low = 1, High }
+
+class Program
+{
+    static int Main()
+    {
+        var x = Color.Red == Level.Low; // here
+        return 1;
+    }
+}

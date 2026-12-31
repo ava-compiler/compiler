@@ -1,0 +1,9 @@
+// error: Expected a literal, name, call, or parenthesized expression
+class Program
+{
+    static int Main()
+    {
+        var x = .5; // here
+        return 1;
+    }
+}

@@ -1,0 +1,2 @@
+// exit: 42
+class Program { static int Main(string[] args) => 42 + args.Length; }

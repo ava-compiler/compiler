@@ -1,0 +1,10 @@
+// error: Type 'string' has no zero value because it contains a non-nullable reference
+class A { static readonly string N; } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

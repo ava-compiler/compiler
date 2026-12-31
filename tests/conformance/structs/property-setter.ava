@@ -1,0 +1,10 @@
+// error: A struct's members cannot change it, so property 'N' cannot have a setter
+struct A { public int N { get; set; } } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

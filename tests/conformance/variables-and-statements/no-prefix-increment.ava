@@ -1,0 +1,12 @@
+// error: Write '++' after the variable
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        var x = 1;
+        ++x; // here
+        return x;
+    }
+}

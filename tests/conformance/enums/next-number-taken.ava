@@ -1,0 +1,10 @@
+// error: Enum member 'X' already has the value 2
+enum A { X = 2, Y = 1, Z } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

@@ -1,0 +1,9 @@
+// error: Expected 'int', found 'bool'
+class Program
+{
+    static int Main()
+    {
+        int i = true; // here
+        return 1;
+    }
+}

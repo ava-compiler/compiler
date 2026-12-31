@@ -1,0 +1,9 @@
+// error: Unterminated block comment
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}
+/* never closed // here

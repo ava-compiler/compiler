@@ -1,0 +1,13 @@
+// error: Function 'F' does not return on every path
+class Program
+{
+    static int F(int x) // here
+    {
+        if (x > 0) { return 1; }
+    }
+
+    static int Main()
+    {
+        return 1;
+    }
+}

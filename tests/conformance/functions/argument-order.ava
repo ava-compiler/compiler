@@ -1,0 +1,14 @@
+// exit: 42
+class Count { public static readonly Ava.Threading.AtomicInt N = new Ava.Threading.AtomicInt(0); }
+
+class Program
+{
+    static int F(int a, int b, int c) => a * 100 + b * 10 + c;
+    static int N(int n) { if (Count.N.Load() != n - 1) { return 0; } Count.N.Add(1); return n; }
+
+    static int Main()
+    {
+        if (!(F(N(1), N(2), N(3)) == 123)) { return 1; }
+        return 42;
+    }
+}

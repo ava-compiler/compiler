@@ -1,0 +1,11 @@
+// error: 'break' must be inside a loop
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        break; // here
+        return 1;
+    }
+}

@@ -1,0 +1,11 @@
+// error: Function 'F' is already declared
+class Program
+{
+    static int F(int x) => 1;
+    static int F(long x) => 2; // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

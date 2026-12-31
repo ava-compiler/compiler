@@ -1,0 +1,23 @@
+// exit: 42
+struct Point
+{
+    public int X;
+    public int Y;
+    public Point(int x, int y) { X = x; Y = y; }
+    public int Sum() => X + Y;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var p = new Point(1, 2); var q = p; q.X = 40; var a = new Point[1]; var r = p; a[0] = p; a[0].X = 7; var z = new Point();
+        if (!(p.X == 1)) { return 1; }
+        if (!(q.X == 40)) { return 2; }
+        if (!(a[0].X == 7)) { return 3; }
+        if (!(r.X == 1)) { return 4; }
+        if (!(z.Sum() == 0)) { return 5; }
+        if (!(p == new Point(1, 2))) { return 6; }
+        return 42;
+    }
+}

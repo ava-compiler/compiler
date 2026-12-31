@@ -1,0 +1,4 @@
+// error: 'using' must come before the file's types
+class A { }
+using Ava.IO; // here
+class Program { static int Main() => 1; }

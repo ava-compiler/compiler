@@ -1,0 +1,18 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        if (!('\n' == (char)10)) { return 1; }
+        if (!('\r' == (char)13)) { return 2; }
+        if (!('\t' == (char)9)) { return 3; }
+        if (!('\0' == (char)0)) { return 4; }
+        if (!('\"' == (char)34)) { return 5; }
+        if (!('\'' == (char)39)) { return 6; }
+        if (!('\\' == (char)92)) { return 7; }
+        if (!('\u{1F600}' == (char)0x1F600)) { return 8; }
+        if (!("\u{e9}".Length == 2)) { return 9; }
+        if (!("a\tb".Length == 3)) { return 10; }
+        return 42;
+    }
+}

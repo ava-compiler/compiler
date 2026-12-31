@@ -1,0 +1,9 @@
+// error: Expected a member name
+class Program
+{
+    static int Main()
+    {
+        var x = 1.; // here
+        return 1;
+    }
+}

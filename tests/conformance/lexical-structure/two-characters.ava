@@ -1,0 +1,9 @@
+// error: A character literal needs one character, as in 'a'
+class Program
+{
+    static int Main()
+    {
+        var x = 'ab'; // here
+        return 1;
+    }
+}

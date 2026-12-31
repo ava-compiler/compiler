@@ -1,0 +1,3 @@
+// error: The error type 'Bad' of 'Main' must implement 'IError', so that it can be printed
+struct Bad { }
+class Program { static Result<(), Bad> Main() => Ok(()); } // here

@@ -1,0 +1,12 @@
+// exit: 42
+using Threads = Ava.Threading;
+using Number = Ava.Threading.AtomicInt;
+class Program
+{
+    static int Main()
+    {
+        var a = new Threads.AtomicInt(40);
+        var b = new Number(2);
+        return a.Load() + b.Load();
+    }
+}

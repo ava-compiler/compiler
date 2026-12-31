@@ -1,0 +1,12 @@
+// error: Expected ')'
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        int x;
+        var y = (x = 1); // here
+        return y;
+    }
+}

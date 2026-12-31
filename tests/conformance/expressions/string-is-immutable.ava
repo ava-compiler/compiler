@@ -1,0 +1,9 @@
+// error: Strings cannot be changed
+class Program
+{
+    static int Main()
+    {
+        var s = "a"; s[0] = 65; // here
+        return 1;
+    }
+}

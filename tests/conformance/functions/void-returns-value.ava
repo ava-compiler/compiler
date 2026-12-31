@@ -1,0 +1,10 @@
+// error: A void function cannot return a value
+class Program
+{
+    static void F() { return 1; } // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

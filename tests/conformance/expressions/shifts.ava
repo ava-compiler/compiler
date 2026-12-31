@@ -1,0 +1,13 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        if (!(-8 >> 1 == -4)) { return 1; }
+        if (!(4294967295U >> 31 == 1U)) { return 2; }
+        if (!(1 << 31 < 0)) { return 3; }
+        if (!(255 << 24 == -16777216)) { return 4; }
+        if (!(1L << 40 == 1099511627776L)) { return 5; }
+        return 42;
+    }
+}

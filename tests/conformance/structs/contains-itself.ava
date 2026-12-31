@@ -1,0 +1,11 @@
+// error: Struct 'A' contains itself
+struct A { public B X; } // here
+struct B { public A Y; }
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

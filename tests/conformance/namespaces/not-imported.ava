@@ -1,0 +1,9 @@
+// error: Unknown type 'AtomicInt'
+class Program
+{
+    static int Main()
+    {
+        var a = new AtomicInt(1); // here
+        return a.Load();
+    }
+}

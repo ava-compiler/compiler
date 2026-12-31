@@ -1,0 +1,11 @@
+// error: Expected ';' after return
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        var x = 1;
+        return x++; // here
+    }
+}

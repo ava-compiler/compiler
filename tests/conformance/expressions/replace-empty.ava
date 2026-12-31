@@ -1,0 +1,8 @@
+// panic: the text to replace is empty
+class Program
+{
+    static int Main()
+    {
+        return "a".Replace("", "b").Length;
+    }
+}

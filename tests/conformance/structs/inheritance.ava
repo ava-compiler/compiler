@@ -1,0 +1,11 @@
+// error: 'A' is not an interface
+struct A { }
+struct B : A { } // here
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

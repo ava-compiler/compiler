@@ -1,0 +1,9 @@
+// panic: shift by a negative count, or by all bits or more
+class Program
+{
+    static int Main()
+    {
+        var x = 32;
+        return 1 << x;
+    }
+}

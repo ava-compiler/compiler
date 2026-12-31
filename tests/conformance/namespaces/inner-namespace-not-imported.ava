@@ -1,0 +1,10 @@
+// error: Unknown type 'Threading.AtomicInt'
+using Ava;
+class Program
+{
+    static int Main()
+    {
+        var a = new Threading.AtomicInt(1); // here
+        return 1;
+    }
+}

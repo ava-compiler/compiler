@@ -1,0 +1,9 @@
+// panic: integer overflow
+class Program
+{
+    static int Main()
+    {
+        var x = 256;
+        return (int)(1.0 / (x - 256));
+    }
+}

@@ -1,0 +1,10 @@
+// error: A non-void function must return a value
+class Program
+{
+    static int F() { return; } // here
+
+    static int Main()
+    {
+        return 1;
+    }
+}

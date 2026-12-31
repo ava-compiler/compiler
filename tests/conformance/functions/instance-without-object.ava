@@ -1,0 +1,12 @@
+// error: Function 'Instance' needs an instance of 'Other'
+class Other { static int Hidden() => 1; public int Instance() => 1; }
+
+class Program
+{
+    static int F(int x) => x;
+
+    static int Main()
+    {
+        return Other.Instance(); // here
+    }
+}

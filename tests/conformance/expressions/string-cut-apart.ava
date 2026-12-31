@@ -1,0 +1,9 @@
+// panic: the index is inside a character of the string
+class Program
+{
+    static int Main()
+    {
+        var s = "é";
+        return s[0..1].Length;
+    }
+}

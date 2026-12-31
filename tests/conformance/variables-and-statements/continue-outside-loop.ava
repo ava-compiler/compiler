@@ -1,0 +1,11 @@
+// error: 'continue' must be inside a loop
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        continue; // here
+        return 1;
+    }
+}

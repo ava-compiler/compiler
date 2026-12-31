@@ -1,0 +1,11 @@
+// error: A 'var' declaration requires an initializer
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        var x; // here
+        return 1;
+    }
+}

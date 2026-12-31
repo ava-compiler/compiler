@@ -1,0 +1,14 @@
+// error: A struct's methods cannot change it
+struct A
+{
+    public int N;
+    public void Set() { N = 1; } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

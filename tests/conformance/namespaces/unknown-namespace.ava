@@ -1,0 +1,3 @@
+// error: There is no namespace 'Nowhere'
+using Nowhere; // here
+class Program { static int Main() => 1; }

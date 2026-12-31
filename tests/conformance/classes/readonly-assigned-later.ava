@@ -1,0 +1,12 @@
+// error: Field 'N' is readonly and can only be assigned in its constructor
+class A { public readonly int N = 1; }
+
+class Program
+{
+    static int Main()
+    {
+        var a = new A();
+        a.N = 2; // here
+        return 1;
+    }
+}

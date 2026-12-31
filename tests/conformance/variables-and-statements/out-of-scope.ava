@@ -1,0 +1,11 @@
+// error: Unknown variable 'x'
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        if (F()) { var x = 1; }
+        return x; // here
+    }
+}

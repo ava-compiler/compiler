@@ -1,0 +1,8 @@
+// panic: integer overflow
+class Program
+{
+    static int Main()
+    {
+        byte b = 250; b += 10; return b;
+    }
+}

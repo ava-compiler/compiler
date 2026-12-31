@@ -1,0 +1,9 @@
+// error: '0b12' is not a number
+class Program
+{
+    static int Main()
+    {
+        var x = 0b12; // here
+        return 1;
+    }
+}

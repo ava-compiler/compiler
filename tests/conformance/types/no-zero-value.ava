@@ -1,0 +1,10 @@
+// error: Type 'S' has no zero value because it contains a non-nullable reference
+struct S { public string Name; }
+class Program
+{
+    static int Main()
+    {
+        var s = new S(); // here
+        return 1;
+    }
+}

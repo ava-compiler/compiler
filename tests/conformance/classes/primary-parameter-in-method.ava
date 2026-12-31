@@ -1,0 +1,13 @@
+// error: Unknown variable 'n'
+class A(int n)
+{
+    public int Get() => n; // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

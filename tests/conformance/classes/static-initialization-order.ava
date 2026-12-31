@@ -1,0 +1,14 @@
+// exit: 42
+class A { public static readonly int X = B.Y + 1; }
+class B { public static readonly int Y = C.Z * 2 + 1; }
+class C { public static readonly int Z = 20; public static readonly int Zero; }
+
+class Program
+{
+    static int Main()
+    {
+        if (!(A.X == 42)) { return 1; }
+        if (!(C.Zero == 0)) { return 2; }
+        return 42;
+    }
+}

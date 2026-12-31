@@ -1,0 +1,21 @@
+// exit: 42
+enum Level { None, Some }
+struct S { public int I; public bool B; public char C; public string? N; public double D; public Slice<int> V; public Option<int> O; public (int, long) T; public Level L; }
+
+class Program
+{
+    static int Main()
+    {
+        var s = new S();
+        if (!(s.I == 0)) { return 1; }
+        if (!(s.B == false)) { return 2; }
+        if (!(s.C == '\0')) { return 3; }
+        if (!(s.N == null)) { return 4; }
+        if (!(s.D == 0.0)) { return 5; }
+        if (!(s.V.Length == 0)) { return 6; }
+        if (!(s.O is None)) { return 7; }
+        if (!(s.T.Item2 == 0)) { return 8; }
+        if (!(new Level[2][1] == Level.None)) { return 9; }
+        return 42;
+    }
+}

@@ -1,0 +1,18 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        int five = 5; long l = five; byte b = 200; sbyte s = -5; double d = five; uint u = 'a'; string? o = "a"; (long, int) t = (1, 2); int i = 'b'; float f = 7;
+        if (!(l == 5L)) { return 1; }
+        if (!(b == 200)) { return 2; }
+        if (!(s == -5)) { return 3; }
+        if (!(d == 5.0)) { return 4; }
+        if (!(u == 97U)) { return 5; }
+        if (!(o != null)) { return 6; }
+        if (!(t.Item1 == 1L)) { return 7; }
+        if (!(i == 98)) { return 8; }
+        if (!(f == 7.0)) { return 9; }
+        return 42;
+    }
+}

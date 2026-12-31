@@ -1,0 +1,16 @@
+// exit: 42
+class Program
+{
+    static int Main()
+    {
+        var zero = 0;
+        if (!(7 / 2 == 3)) { return 1; }
+        if (!(-7 / 2 == -3)) { return 2; }
+        if (!(-7 % 2 == -1)) { return 3; }
+        if (!(7 / zero == 0)) { return 4; }
+        if (!(7L / (long)zero == 0L)) { return 5; }
+        if (!((7.5 % 2.0) == 1.5)) { return 6; }
+        if (!((-7.5 % 2.0) == -1.5)) { return 7; }
+        return 42;
+    }
+}

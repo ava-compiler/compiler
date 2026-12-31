@@ -1,0 +1,23 @@
+// exit: 42
+class A
+{
+    public readonly string Kind;
+    public A() { Kind = "none"; }
+    public A(int x) { Kind = "int"; }
+    public A(long x) { Kind = "long"; }
+    public A(string x) { Kind = "string"; }
+}
+
+class Program
+{
+    static int Main()
+    {
+        byte b = 1;
+        if (!(new A(1).Kind == "int")) { return 1; }
+        if (!(new A(1L).Kind == "long")) { return 2; }
+        if (!(new A(b).Kind == "int")) { return 3; }
+        if (!(new A("").Kind == "string")) { return 4; }
+        if (!(new A().Kind == "none")) { return 5; }
+        return 42;
+    }
+}

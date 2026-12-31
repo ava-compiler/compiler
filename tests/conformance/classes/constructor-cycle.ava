@@ -1,0 +1,14 @@
+// error: Constructors call each other in a cycle
+class A
+{
+    public A(int x) : this("") { } // here
+    public A(string x) : this(1) { }
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}

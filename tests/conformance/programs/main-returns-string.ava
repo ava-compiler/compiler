@@ -1,0 +1,2 @@
+// error: Main must return 'int', 'void', or 'Result<(), E>', or a task with one of these results, and have no parameters or only one of type 'string[]'
+class Program { static string Main() => "a"; } // here

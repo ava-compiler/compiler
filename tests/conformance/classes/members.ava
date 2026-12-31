@@ -1,0 +1,24 @@
+// exit: 42
+class Account(string owner)
+{
+    public readonly string Owner = owner;
+    long balance;
+    public static readonly long Limit = 1000L;
+    public Account(string owner, long balance) : this(owner) { this.balance = balance; }
+    public bool Deposit(long amount) { if (balance + amount > Limit) { return false; } balance += amount; return true; }
+    public long Balance() => balance;
+}
+
+class Program
+{
+    static int Main()
+    {
+        var a = new Account("x", 2L);
+        if (!(a.Deposit(40L))) { return 1; }
+        if (!(!a.Deposit(1000L))) { return 2; }
+        if (!(a.Balance() == 42L)) { return 3; }
+        if (!(a.Owner == "x")) { return 4; }
+        if (!(Account.Limit == 1000L)) { return 5; }
+        return 42;
+    }
+}

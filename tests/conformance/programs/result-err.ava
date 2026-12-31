@@ -1,0 +1,3 @@
+// exit: 1
+readonly class Bad : IError { public string Message() => "bad"; }
+class Program { static Result<(), Bad> Main() => Err(new Bad()); }

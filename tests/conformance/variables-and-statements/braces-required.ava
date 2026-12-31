@@ -1,0 +1,11 @@
+// error: Expected '{'
+class Program
+{
+    static bool F() => true;
+
+    static int Main()
+    {
+        if (F()) return 1; // here
+        return 2;
+    }
+}

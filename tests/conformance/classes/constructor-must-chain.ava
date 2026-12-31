@@ -1,0 +1,14 @@
+// error: A constructor beside a primary constructor must call another one with ': this(...)'
+class A(int n)
+{
+    public readonly int N = n;
+    public A() { } // here
+}
+
+class Program
+{
+    static int Main()
+    {
+        return 1;
+    }
+}
