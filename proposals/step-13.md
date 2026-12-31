@@ -1,6 +1,6 @@
 # Proposal: V1 stabilization (step 13)
 
-Nothing here is approved yet, except that part 1 has begun because it only fixes defects.
+All recommendations were approved on 2026-12-31 and are recorded in `DESIGN.md` as D263–D266.
 
 ## Order of work
 

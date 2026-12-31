@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (262 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (266 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -286,6 +286,10 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D260 | `ava bench` | Measures functions with **`[Bench]`**, usually in the folder `benchmarks`. Each runs in **processes of its own until the time is steady**. Shows the time, how much it varies, and the memory for each call. **`--save`** keeps the measured program, and later runs measure both in turns and show the difference, because the times of one program differ by up to 20% from hour to hour. | 2026-12-28 |
 | D261 | Order of the optimizations | Refines D259: (1) constant folding and propagation, copy propagation, dead code; (2) **inlining and devirtualization**; (3) common subexpressions, loop-invariant code, bounds checks, induction variables, dead stores; (4) strength reduction, peephole, instruction selection, register allocation; (5) escape analysis; (6) tail calls, unrolling, scheduling, vectorization. The last group is tried last: tail calls hide callers from the trace of a panic, and overflow checks prevent most vectorization. **Each stays only if benchmarks show that it helps.** | 2026-12-28 |
 | D262 | Last group of optimizations | **Tail calls, unrolling, scheduling, and vectorization are dropped for v1**, which amends group 6 of D261. Tail calls hide callers from the trace of a panic, overflow checks prevent most vectorization, and compiling already takes longer. | 2026-12-31 |
+| D263 | Nesting | Statements, expressions, types, and patterns can be nested up to **500 levels** deep, so that no phase of the compiler can overflow the stack. Each operator in `a + b + c` counts as a level. | 2026-12-31 |
+| D264 | Size of values | Tuples, structs, and unions can have up to **1,000 fields**, counting those inside of others. | 2026-12-31 |
+| D265 | Conformance suite | **`tests/conformance`** has a folder for each chapter of `LANGUAGE.md`. Each test is an `.ava` file whose **first line says what must happen**, so that it does not depend on this compiler. | 2026-12-31 |
+| D266 | Order of step 13 | Fuzzing the compiler; conformance suite; stress tests of the runtime and the garbage collector; reproducible builds and verification of packages; debugging; budgets; documentation, cleanup, and the first release. | 2026-12-31 |
 
 ### 3.1 Accepted outline by area
 
