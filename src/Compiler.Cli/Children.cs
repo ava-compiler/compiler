@@ -23,6 +23,10 @@ internal static class Children
                 signal = context.Signal switch { PosixSignal.SIGHUP => 1, PosixSignal.SIGINT => 2, _ => 15 };
                 foreach (var process in running)
                     Stop(process);
+
+                // Compiling does not notice it, and could still take long.
+                var exitCode = 128 + signal.Value;
+                Task.Delay(1000).ContinueWith(_ => Environment.Exit(exitCode));
             }
         });
 
