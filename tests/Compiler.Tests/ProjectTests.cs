@@ -10,7 +10,7 @@ internal static class ProjectTests
 {
     private const string Main42 = "class Program { static int Main() => 42; }";
     private const string NoProject = "There is no 'ava.jsonc' in this folder or those around it. Name the source files, or create a project with 'ava new'.\n";
-    private const string LinkMessage = "'link' must be a list of names of C libraries, as in [\"m\"].";
+    private const string LinkMessage = "'link' must be a list of names of C libraries, as in [\"m\"], and not of files. Give those to 'ava build'.";
     private const string NameMessage = "must be a name of letters, digits, '-', and '_' that starts with a letter, or an address that ends with one.";
     private const string TestMessage = "A test must be a static function without parameters or type parameters that is not 'extern' or 'unsafe'";
     private const string Bad = "readonly class Bad : IError { public string Message() => \"it broke\"; } ";
@@ -183,6 +183,9 @@ internal static class ProjectTests
         Refused("not an object", "[]", "The file must contain an object in braces."),
         Refused("an unknown field", Fields("\"nmae\": \"b\""), "There is no field 'nmae'. The fields are name, version, kind, ava, link, dependencies, replace."),
         Refused("a repeated field", Fields("\"name\": \"b\""), "'name' is repeated."),
+        Accepted("names of C libraries", Fields("\"link\": [\"m\", \":libm.so.6\"]")),
+        .. new[] { "", ":../x.o", "/x", "a/b", "m,-x", "m -x", "-x", ":", "m\\n" }.Select(name =>
+            Refused($"'{name}' as a C library", Fields($"\"link\": [\"{name}\"]"), LinkMessage)),
         Refused("no name", "{ \"version\": \"0.1.0\" }", "'name' is missing."),
         Refused("no version", "{ \"name\": \"app\" }", "'version' is missing."),
         Refused("a name that is a number", "{ \"name\": 1, \"version\": \"0.1.0\" }", "'name' must be a text in quotes."),

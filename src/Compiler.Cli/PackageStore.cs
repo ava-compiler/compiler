@@ -47,8 +47,7 @@ internal static class PackageStore
         var label = LabelOf(version, commit);
         if (!System.IO.Directory.Exists(folder))
             return null;
-        var project = Project.Load(folder);
-        var files = project.FindSources("src").Append(Path.Combine(folder, Project.FileName))
+        var files = Project.FindSources(folder, "src").Append(Path.Combine(folder, Project.FileName)).Where(File.Exists)
             .Select(path => (Path: Path.GetRelativePath(folder, path), Content: File.ReadAllBytes(path)))
             .ToArray();
         var actual = ComputeHash(files);
@@ -57,6 +56,9 @@ internal static class PackageStore
             throw new CommandException($"error: The files in '{folder}' were changed. Delete that folder, and run 'ava restore' to download them again.");
         if (hash is not null && hash != actual)
             throw new CommandException($"error: '{address}' {label} is not the same as when '{LockFile.FileName}' was written. Do not use it before you know why.");
+
+        // Nothing that is in the files is used before they are known to be the right ones.
+        var project = Project.Parse(folder, Decode(files.First(file => file.Path == Project.FileName).Content));
         if (!project.IsLibrary)
             throw new CommandException($"error: '{address}' {label} is a program and not a library, so nothing can depend on it.");
         return new InstalledPackage(address, address.ToString(), version ?? project.Version, commit, actual, project, [.. files

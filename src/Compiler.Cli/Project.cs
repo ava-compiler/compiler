@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Ava.Compiler;
 
 namespace Ava.Cli;
@@ -11,7 +12,7 @@ public sealed class CommandException(string message, int exitCode = 1) : Excepti
 }
 
 /// <summary>A folder with an 'ava.jsonc', which describes what to build from its sources (D199).</summary>
-public sealed class Project
+public sealed partial class Project
 {
     public const string FileName = "ava.jsonc";
     private readonly string? requiredCompiler;
@@ -55,8 +56,8 @@ public sealed class Project
         }
         if (root.TryGetProperty("link", out var link))
         {
-            if (link.ValueKind != JsonValueKind.Array || link.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || item.GetString()!.Length == 0))
-                throw CreateError("'link' must be a list of names of C libraries, as in [\"m\"].");
+            if (link.ValueKind != JsonValueKind.Array || link.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || !LibraryPattern().IsMatch(item.GetString()!)))
+                throw CreateError("'link' must be a list of names of C libraries, as in [\"m\"], and not of files. Give those to 'ava build'.");
             LinkInputs = [.. link.EnumerateArray().Select(item => $"-l{item.GetString()}")];
         }
 
@@ -176,10 +177,12 @@ public sealed class Project
     /// The sources in 'src', 'tests', or 'benchmarks', in an order that does not depend on the file system. Hidden files are
     /// often leftovers of editors, and links to folders could lead back to where they are.
     /// </summary>
-    public IReadOnlyList<string> FindSources(string folder)
+    public IReadOnlyList<string> FindSources(string folder) => FindSources(Directory, folder);
+
+    public static IReadOnlyList<string> FindSources(string project, string folder)
     {
         var sources = new List<string>();
-        var directory = new DirectoryInfo(Path.Combine(Directory, folder));
+        var directory = new DirectoryInfo(Path.Combine(project, folder));
         if (directory.Exists)
             AddFrom(directory);
         return [.. sources.Order(StringComparer.Ordinal)];
@@ -211,6 +214,10 @@ public sealed class Project
     /// <param name="by">What to call this one in messages.</param>
     internal IReadOnlyList<Requirement> GetRequirements(string by) =>
         [.. dependencies.Select(item => new Requirement(item.Address, item.Name, item.Range, item.Text, by))];
+
+    /// <summary>The linker also takes ':' and the name of a file, but would look for a path like '../x' outside of its folders.</summary>
+    [GeneratedRegex(@"\A:?[a-zA-Z0-9_][a-zA-Z0-9_.+-]*\z")]
+    private static partial Regex LibraryPattern();
 
     public static bool IsName(string name) =>
         name.Length != 0 && char.IsAsciiLetter(name[0]) && name.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
