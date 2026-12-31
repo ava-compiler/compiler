@@ -293,6 +293,7 @@ internal static class ConstantFoldingTests
         .. IntegerTypes.Select(type => ($"folding: conversions of {type} as at run time", (Action)(() => CompareConversions(type)))),
         ("folding: double as at run time", () => CompareFloats("double", ["0.0", "(-0.0)", "0.1", "(-1.5)", "1e300", "1e-310", "(1e300 * 1e300)", "(0.0 / 0.0)"])),
         ("folding: float as at run time", () => CompareFloats("float", ["0f", "(-0f)", "0.1f", "(-1.5f)", "3e38f", "1e-40f", "(3e38f * 10f)", "(0f / 0f)"])),
+        .. new[] { "int", "uint", "long", "ulong", "float", "double" }.Select(type => ($"comparisons: {type} in an array", (Action)(() => CompareInMemory(type)))),
         ("folding: loops as at run time", () => Program.AssertProgram("",
             "static int Main() { var debug = false; var step = 1; var sum = 0; for (var i = 0; i < 12; i += step) { if (debug) { step = 2; } sum += i; } while (true) { if (debug) { sum = 0; } if (sum > 66 - step) { break; } sum++; } return sum - 24; }", 42)),
         ("folding: async code", () => Program.AssertProgram("",
@@ -457,6 +458,45 @@ internal static class ConstantFoldingTests
             values.Indexes.Select(index => values.Compare($"{BitsOf(other)}(({other}){{0}})", index)),
             .. IntegerTypes.Select(target => values.Indexes.Select(index => values.Compare($"unchecked(({target}){{0}})", index))),
         ]);
+    }
+
+    /// <summary>The processor can compare with a number in memory, but only on one side. Both sides must give the same as registers.</summary>
+    private static void CompareInMemory(string type)
+    {
+        var operators = new[] { "==", "!=", "<", "<=", ">", ">=" };
+        var functions = operators.Select((operation, index) => $$"""
+            static int Expected{{index}}({{type}} x, {{type}} y) { if (x {{operation}} y) { return 1; } return 0; }
+            static bool Value{{index}}({{type}}[] a, {{type}} y) => a[0] {{operation}} y;
+            static int Left{{index}}({{type}}[] a, {{type}} y) { if (a[0] {{operation}} y) { return 1; } return 0; }
+            static int Right{{index}}({{type}} x, {{type}}[] a) { if (x {{operation}} a[1]) { return 1; } return 0; }
+            static bool RightValue{{index}}({{type}} x, {{type}}[] a) => x {{operation}} a[1];
+            static int Both{{index}}({{type}}[] a) { if (a[0] {{operation}} a[1]) { return 1; } return 0; }
+            static int Constant{{index}}({{type}}[] a) { if (({{type}})1 {{operation}} a[1]) { return 1; } return 0; }
+            static bool IsRight{{index}}({{type}} x, {{type}} y)
+            {
+                var a = new {{type}}[] { x, y };
+                var expected = Expected{{index}}(x, y);
+                return Left{{index}}(a, y) == expected && Right{{index}}(x, a) == expected && Both{{index}}(a) == expected &&
+                    Value{{index}}(a, y) == (expected == 1) && RightValue{{index}}(x, a) == (expected == 1) && Constant{{index}}(a) == Expected{{index}}(({{type}})1, y);
+            }
+            """);
+        var last = type switch { "double" => "0.0 / 0.0", "float" => "0f / 0f", _ => $"({type})3" };
+        var checks = operators.Select((_, index) => $"if (!IsRight{index}(x, y)) {{ return {index + 1}; }}");
+        Program.AssertProgram(string.Empty, $$"""
+            {{string.Join('\n', functions)}}
+            static int Main()
+            {
+                var numbers = new {{type}}[] { ({{type}})0, ({{type}})1, ({{type}})2, {{last}} };
+                foreach (var x in numbers)
+                {
+                    foreach (var y in numbers)
+                    {
+                        {{string.Join('\n', checks)}}
+                    }
+                }
+                return 0;
+            }
+            """, 0);
     }
 
     private static void CompareConversions(string type)

@@ -574,6 +574,12 @@ internal sealed class InstructionSelector
             if (!type.IsFloat() && binary.Operator is MirBinaryOperator.Divide or MirBinaryOperator.Remainder or MirBinaryOperator.ShiftLeft or MirBinaryOperator.ShiftRight ||
                 binary.Operator == MirBinaryOperator.Multiply && type.IsUnsigned() && !binary.IsUnchecked)
                 return;
+            if (type.IsFloat() && MirValues.IsComparison(binary.Operator) && binary.Operator is not (MirBinaryOperator.Equal or MirBinaryOperator.NotEqual))
+            {
+                // Only the second operand can be in memory, and which one that is does not depend on where they are.
+                Fold(IsSwapped(binary) ? binary.Left : binary.Right, type);
+                return;
+            }
             if (!Fold(binary.Right, type) && CanSwap(binary) && !constants.ContainsKey(binary.Right))
                 Fold(binary.Left, type);
         }
@@ -1003,11 +1009,16 @@ internal sealed class InstructionSelector
         return condition;
     }
 
+    /// <summary>
+    /// Whether to compare floating-point numbers the other way around. Only 'above' is false if one of them is not a number.
+    /// </summary>
+    private static bool IsSwapped(MirBinary comparison) => comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.LessEqual;
+
     private MachineCondition SelectFloatComparison(MirBinary comparison)
     {
         var type = comparison.OperandType;
         var isEquality = comparison.Operator is MirBinaryOperator.Equal or MirBinaryOperator.NotEqual;
-        var isSwapped = isEquality ? foldedLoads.ContainsKey(comparison.Left) : comparison.Operator is MirBinaryOperator.Less or MirBinaryOperator.LessEqual;
+        var isSwapped = isEquality ? foldedLoads.ContainsKey(comparison.Left) : IsSwapped(comparison);
         var left = UseRegister(isSwapped ? comparison.Right : comparison.Left, type);
         var right = UseOperand(isSwapped ? comparison.Left : comparison.Right);
         if (isEquality)
