@@ -2,7 +2,8 @@
 // Java 25 + Maven are installed INSIDE the container.
 {
 	"name": "Jotter — Java 25 / Spring Boot",
-	"image": "ghcr.io/chris-briddock/devcontainer:latest",
+	// The image ghcr.io/chris-briddock/devcontainer with GDB.
+	"build": { "dockerfile": "Dockerfile" },
 
 	// Runtime arguments for the container
 	"runArgs": [
