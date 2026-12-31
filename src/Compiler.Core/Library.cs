@@ -59,7 +59,7 @@ public sealed class Library
         {
             var package = new Package(Package.StandardPrefix + Path.GetFileName(folder)) { NeedsNamespaces = true };
             foreach (var path in Directory.GetFiles(Path.Combine(folder, "src"), "*.ava", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
-                files.Add(new SourceText(path, File.ReadAllText(path)) { Package = package });
+                files.Add(new SourceText(path, File.ReadAllText(path)) { Package = package, RecordedName = $"{package.Name}/{Path.GetRelativePath(folder, path)}" });
         }
         return new Library(files, files.Select(file => file.Package).ToHashSet());
     }

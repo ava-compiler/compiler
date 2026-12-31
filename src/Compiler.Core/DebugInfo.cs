@@ -43,10 +43,11 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
         output.AppendLine(".text");
         foreach (var (index, file) in sources.AllFiles.Index())
         {
-            // Number 0 is the main file of the program. Having it selects version 5 of the table.
+            // Number 0 is the main file of the program. Having it selects version 5 of the table. Without its folder,
+            // the assembler would add the one that it runs in.
             if (index == 0)
-                output.AppendLine($".file 0 \"{SourceSet.Escape(file.Name)}\"");
-            output.AppendLine($".file {index + 1} \"{SourceSet.Escape(file.Name)}\"");
+                output.AppendLine($".file 0 \".\" \"{SourceSet.Escape(file.RecordedName)}\"");
+            output.AppendLine($".file {index + 1} \"{SourceSet.Escape(file.RecordedName)}\"");
         }
         output.AppendLine($"{CodeStart}:");
     }
@@ -118,7 +119,7 @@ internal sealed class DebugInfo(StringBuilder output, SourceSet sources, Inlined
         AppendEntry(output, Entry.Unit);
         output.AppendLine($"    .long {LineTable}");
         AppendRange(output, CodeStart, CodeEnd);
-        output.AppendLine($"    .asciz \"{SourceSet.Escape(sources.AllFiles[0].Name)}\"");
+        output.AppendLine($"    .asciz \"{SourceSet.Escape(sources.AllFiles[0].RecordedName)}\"");
         output.AppendLine("    .value 0x8001"); // There is no number for Ava. This is assembly, as the assembler itself says.
         foreach (var (symbol, number) in inlinedFunctions)
         {

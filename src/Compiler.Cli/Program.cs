@@ -116,7 +116,7 @@ public static class Program
         {
             var output = Path.GetFullPath(arguments.Output ?? Path.GetFileNameWithoutExtension(arguments.Sources[0]));
             RequireNoInput(output, [.. arguments.Sources, .. arguments.LinkInputs]);
-            await Toolchain.Link(Toolchain.Compile(arguments.Sources, AvaCompiler.CompileToAssembly), arguments.LinkInputs, output);
+            await Toolchain.Link(Toolchain.Compile(arguments.Sources), arguments.LinkInputs, output);
             Console.WriteLine(output);
             return output;
         }
@@ -138,7 +138,7 @@ public static class Program
         }
         var program = arguments.Output is null ? project.ProgramPath : Path.GetFullPath(arguments.Output);
         RequireNoInput(program, [.. sources, .. arguments.LinkInputs]);
-        var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library);
+        var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library, project.Directory);
         if (arguments.Output is null)
             Directory.CreateDirectory(project.BuildDirectory);
         await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], program);
@@ -162,7 +162,7 @@ public static class Program
                 throw new CommandException("A library cannot be run. Its tests can, with 'ava test'.");
             var sources = RequireSources(project);
             var packages = await Packages.Load(project);
-            var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library);
+            var assembly = Toolchain.Compile(sources, AvaCompiler.CompileToAssembly, packages.CreateProgram(), packages.Library, project.Directory);
             Directory.CreateDirectory(project.BuildDirectory);
             await Toolchain.Link(assembly, [.. packages.LinkInputs, .. arguments.LinkInputs], project.ProgramPath);
             return await Start(project.ProgramPath, programArguments);
@@ -171,7 +171,7 @@ public static class Program
         try
         {
             var program = Path.Combine(directory, Path.GetFileNameWithoutExtension(arguments.Sources[0]));
-            await Toolchain.Link(Toolchain.Compile(arguments.Sources, AvaCompiler.CompileToAssembly), arguments.LinkInputs, program);
+            await Toolchain.Link(Toolchain.Compile(arguments.Sources), arguments.LinkInputs, program);
             return await Start(program, programArguments);
         }
         finally

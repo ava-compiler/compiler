@@ -114,6 +114,52 @@ internal static class PackageTests
             File.WriteAllText(path, "<<<<<<< HEAD");
             Check(Ava(app, "run"), 1, "", $"{path}: error: This file is damaged. Get it back from Git, or delete it to choose versions again.\n");
         })),
+        ("packages: changed project file", () => InWorld(world =>
+        {
+            var geo = world.Publish("geo", "1.0.0", "public class Point { public static int X() => 1; }");
+            var app = world.CreateProgram(UseGeo, (geo, "^1.0"));
+            Check(Ava(app, "run").ExitCode, 1);
+            var folder = Directory.GetDirectories(Path.Combine(world.Folder, "home/.ava/packages")).Single();
+            foreach (var text in new[] { "oops", "{ \"name\": \"geo\", \"version\": \"1.0.0\", \"link\": [\"evil\"] }" })
+            {
+                // Nothing in the file counts, not even its mistakes.
+                Write(folder, "ava.jsonc", text);
+                Assert.Contains($"The files in '{folder}' were changed", Ava(app, "run").Error);
+            }
+            File.Delete(Path.Combine(folder, "ava.jsonc"));
+            Assert.Contains($"The files in '{folder}' were changed", Ava(app, "run").Error);
+        })),
+        ("reproducible: a project with a package in another folder", () => InWorld(world =>
+        {
+            var geo = world.Publish("geo", "1.0.0", "public class Point { public static int X() => 42; }");
+            var programs = new List<byte[]>();
+            foreach (var place in new[] { "one", "two/deeper" })
+            {
+                var app = Path.Combine(world.Folder, place, "app");
+                Write(app, "ava.jsonc", $"{{ \"name\": \"app\", \"version\": \"1.0.0\", \"dependencies\": {{ \"{geo}\": \"1.0.0\" }} }}");
+                Write(app, "src/Program.ava", UseGeo);
+                Write(app, "src/inner/More.ava", "class More { public static int Y() => 1; }");
+                Check(RunAva(Path.Combine(world.Folder, "home"), app, "build").ExitCode, 0);
+                programs.Add(File.ReadAllBytes(Path.Combine(app, "build/app")));
+            }
+            Assert.True(programs[0].AsSpan().SequenceEqual(programs[1]), "The programs are different.");
+            AssertNotIn(programs[0], Path.Combine(world.Folder, "one"), Path.Combine(world.Folder, "home"), AppContext.BaseDirectory);
+        })),
+        ("reproducible: single files in another folder", () => InFolder(folder =>
+        {
+            var programs = new List<byte[]>();
+            foreach (var place in new[] { "one", "two/deeper" })
+            {
+                Write(folder, $"{place}/Program.ava", "class Program { static int Main() => More.X(); }");
+                Write(folder, $"{place}/parts/More.ava", "class More { public static int X() => 42; }");
+
+                // Neither the current folder nor the way to write a path matters.
+                Check(RunAva(null, folder, "build", $"{place}/Program.ava", Path.Combine(folder, place, "parts/More.ava"), "-o", "program").ExitCode, 0);
+                programs.Add(File.ReadAllBytes(Path.Combine(folder, "program")));
+            }
+            Assert.True(programs[0].AsSpan().SequenceEqual(programs[1]), "The programs are different.");
+            AssertNotIn(programs[0], folder, AppContext.BaseDirectory);
+        })),
         ("packages: one version for all", () => InWorld(world =>
         {
             var geo = world.Publish("geo", "1.0.0", "public class Point { public static int X() => 10; }");
@@ -401,6 +447,12 @@ internal static class PackageTests
 
     private static (string, Action) Removes(string name, string before, string after) => ($"remove from ava.jsonc: {name}", () =>
         Assert.Equal(after, ProjectEditor.Remove(before, PackageAddress.Parse("https://x.org/a")!)));
+
+    private static void AssertNotIn(byte[] program, params string[] folders)
+    {
+        foreach (var folder in folders)
+            Assert.True(program.AsSpan().IndexOf(Encoding.UTF8.GetBytes(folder)) < 0, $"The program contains '{folder}'.");
+    }
 
     private static void InWorld(Action<World> body) => InFolder(folder =>
     {

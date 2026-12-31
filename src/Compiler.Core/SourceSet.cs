@@ -1,8 +1,14 @@
 namespace Ava.Compiler;
 
-/// <param name="Name">The path to show in messages and debug information.</param>
+/// <param name="Name">The path to show in messages.</param>
 public sealed record SourceText(string Name, string Text)
 {
+    /// <summary>
+    /// The path in debug information. For programs that others get, it should not depend on where the files are, so that
+    /// everyone who builds the same sources gets the same program, and nobody learns the names of folders from it.
+    /// </summary>
+    public string RecordedName { get; init; } = Name;
+
     public Package Package { get; init; } = Package.Program;
 }
 

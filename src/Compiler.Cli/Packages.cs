@@ -14,7 +14,11 @@ internal sealed class Packages
         foreach (var installed in packages)
         {
             var package = new Package(installed.Name, FindNames(installed.Project)) { NeedsNamespaces = true };
-            files.AddRange(installed.Sources.Select(file => new SourceText(file.Path, file.Text) { Package = package }));
+            files.AddRange(installed.Sources.Select(file => new SourceText(file.Path, file.Text)
+            {
+                Package = package,
+                RecordedName = $"{installed.Name[(installed.Name.IndexOf("://", StringComparison.Ordinal) is var end and >= 0 ? end + 3 : 0)..]}/{Path.GetRelativePath(installed.Project.Directory, file.Path)}",
+            }));
         }
 
         // A project can be a package of the standard library itself.

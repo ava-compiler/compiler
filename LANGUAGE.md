@@ -121,7 +121,7 @@ The file is JSON that may also have comments and a comma after the last item.
 | `version` | Yes | The project's own version, always as three numbers |
 | `kind` | No | `"program"`, which is the default and needs a `Main`, or `"library"`, which needs none |
 | `ava` | No | The versions of Ava that can build the project. Others report an error. |
-| `link` | No | A list of C libraries to link with, by the names that `-l` takes |
+| `link` | No | A list of C libraries to link with, by the names that `-l` takes, but not paths |
 | `dependencies` | No | The [packages](#packages) that the project uses, and their versions |
 | `replace` | No | Folders to use [in place of packages](#replacing-packages) |
 
@@ -147,6 +147,17 @@ Any other field is an error.
 - `ava build` and `ava run` take [single files](#programs) instead of a project if any are named. `ava.jsonc` is then not used.
 - `ava run` passes on to the program what comes after `--`, as in `ava run -- notes.txt`.
 - A command that fails exits with 1, or with 2 if its arguments are wrong.
+- `ava build` makes [the same program](#reproducible-builds) from the same sources, wherever they are.
+
+### Reproducible builds
+
+The same sources give exactly the same program, byte for byte, if these are the same too: the version of Ava, the packages in `ava.lock`, the options, the assembler and linker, and the C libraries that are linked into the program. The folder, the time, the user, and the settings of the system do not matter. So anyone can check that a program was made from the sources that it is said to be from:
+
+```sh
+sha256sum build/game
+```
+
+The program contains the names of its source files for debuggers, but no names of folders outside of the project. Files of the project are named as in `src/Program.ava`, those of the library as in `ava/core/src/Option.ava`, and those of packages start with the address, as in `github.com/bob/physics/src/Body.ava`. Start a debugger in the project's folder, so that it finds the project's files. The programs that `ava test` and `ava bench` run are not meant for others, and have full paths.
 
 ## Tests
 

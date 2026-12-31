@@ -961,9 +961,10 @@ internal static partial class Program
             process.WaitForExit();
             Assert.Equal(0, process.ExitCode, "objdump failed.");
 
+            const string prefix = "./lines.ava:";
             var lines = listing.Split('\n')
-                .Where(line => line.StartsWith($"{sourcePath}:", StringComparison.Ordinal))
-                .Select(line => int.Parse(line[(sourcePath.Length + 1)..].Split(' ')[0]))
+                .Where(line => line.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(line => int.Parse(line[prefix.Length..].Split(' ')[0]))
                 .ToArray();
             // Line 3 only names a constant, so it has no code. The test of the loop on line 8 comes after its body. The last 9 is the out-of-line overflow panic.
             // The 2 and 8 before it are the out-of-line safepoint calls of the function and the loop. The second 5 is the empty else path, which must not map to the then body on line 6.

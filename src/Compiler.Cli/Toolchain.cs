@@ -9,10 +9,15 @@ internal static class Toolchain
     /// <summary>Compiles sources, or reports where the first error is.</summary>
     /// <param name="package">What the sources are part of, or null for a program without a project.</param>
     /// <param name="library">The packages that they can use, or null for those that come with Ava.</param>
-    public static T Compile<T>(IEnumerable<string> paths, Func<SourceSet, T> compile, Package? package = null, Library? library = null)
+    /// <param name="root">The folder that paths in debug information start from, or null to keep them as they are.</param>
+    public static T Compile<T>(IEnumerable<string> paths, Func<SourceSet, T> compile, Package? package = null, Library? library = null, string? root = null)
     {
         var sources = new SourceSet(
-            [.. paths.Select(path => new SourceText(path, File.ReadAllText(path)) { Package = package ?? Package.Program })], library);
+            [.. paths.Select(path => new SourceText(path, File.ReadAllText(path))
+            {
+                Package = package ?? Package.Program,
+                RecordedName = root is null ? path : Path.GetRelativePath(root, path),
+            })], library);
         try
         {
             return compile(sources);
@@ -22,6 +27,18 @@ internal static class Toolchain
             var (file, line, column) = sources.Locate(exception.Offset);
             throw new CommandException($"{sources.AllFiles[file].Name}:{line}:{column}: error: {exception.Message}");
         }
+    }
+
+    /// <summary>Compiles a program without a project.</summary>
+    public static string Compile(IReadOnlyList<string> paths) => Compile(paths, AvaCompiler.CompileToAssembly, root: FindSharedFolder(paths));
+
+    /// <summary>The innermost folder that contains all files.</summary>
+    private static string FindSharedFolder(IReadOnlyList<string> paths)
+    {
+        var shared = Path.GetDirectoryName(Path.GetFullPath(paths[0]))!;
+        while (paths.Any(path => Path.GetRelativePath(shared, path).StartsWith("../", StringComparison.Ordinal)))
+            shared = Path.GetDirectoryName(shared)!;
+        return shared;
     }
 
     public static async Task Link(string assembly, IEnumerable<string> linkInputs, string outputPath)

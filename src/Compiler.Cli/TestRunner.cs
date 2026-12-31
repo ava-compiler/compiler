@@ -78,10 +78,9 @@ internal static class TestRunner
 
         // Calls that were replaced by the code of the function have no return address, but -i knows them.
         var (_, output, _) = await Toolchain.Capture("addr2line", ["-i", "-e", program, .. addresses]);
-        var library = Path.Combine(AppContext.BaseDirectory, "library");
         var places = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(place => place.IndexOf(" (discriminator ", StringComparison.Ordinal) is var end and >= 0 ? place[..end] : place)
-            .Where(place => !place.StartsWith(library, StringComparison.Ordinal) && !place.StartsWith('?'))
+            .Where(place => !place.StartsWith(Package.StandardPrefix, StringComparison.Ordinal) && !place.StartsWith('?'))
             .Select(place => $"  at {place}")
             .ToArray();
 

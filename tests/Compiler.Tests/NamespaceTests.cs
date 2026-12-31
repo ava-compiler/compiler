@@ -163,7 +163,7 @@ internal static class NamespaceTests
             Assert.Equal(0, CliProgram.Main(["build", first, second, first, "-o", program]).GetAwaiter().GetResult(), "Native build failed.");
             Assert.Equal(42, Program.Run(program).ExitCode);
             var lines = Execute("objdump", "-d", "-l", "--disassemble=Ava_A_F", program);
-            Assert.Contains($"{second}:5", lines);
+            Assert.Contains("./second.ava:5", lines);
 
             File.WriteAllText(second, "class A\n{\n    int x = y;\n    public static int F(int x) => x;\n}\n");
             var cli = Path.Combine(AppContext.BaseDirectory, "ava.dll");
