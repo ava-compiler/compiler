@@ -28,6 +28,7 @@ Ava is a compiled, garbage-collected language with C#-like syntax. This document
 - [Patterns and switch](#patterns-and-switch)
 - [Function types and lambdas](#function-types-and-lambdas)
 - [Cleanup with using](#cleanup-with-using)
+- [Garbage collection](#garbage-collection)
 - [Unsafe code](#unsafe-code)
 - [Library packages](#library-packages)
 - [Calling C](#calling-c)
@@ -1387,6 +1388,14 @@ class Program
 - Cleanup runs however the block is left: at its end, or by `return`, `break`, `continue`, or `?`. The last resource is cleaned up first. A returned value is evaluated before that.
 - The variable cannot be assigned, and neither can the fields of a struct in it.
 - A panic runs no cleanup. There are no destructors either, so nothing else calls `Dispose()`.
+
+## Garbage collection
+
+Nothing has to free objects and arrays. The garbage collector does that once the program can no longer reach them. It may move objects, which only [unsafe code](#unsafe-code) can notice.
+
+The program pauses while it collects. Most pauses are for new objects only. From time to time, the collector goes through all objects, and that pause grows with how many are alive: about 1 ms for each MiB of small objects. Large arrays of numbers take far less. `AVA_GC_STATS=1` prints how long the pauses of a program were.
+
+A program that must not pause for long can keep fewer objects, use structs in arrays instead of classes, or use [arenas](#memory-and-arenas).
 
 ## Unsafe code
 

@@ -14,8 +14,9 @@ internal static class Program
 {
     private const string FileName = "Compiler.Benchmarks.dll";
     private const string Usage = """
-        usage: dotnet benchmarks/compiler/bin/Release/net10.0/Compiler.Benchmarks.dll [--save <folder> | --compare <folder>]
+        usage: dotnet benchmarks/compiler/bin/Release/net10.0/Compiler.Benchmarks.dll [--check | --save <folder> | --compare <folder>]
 
+        --check      Fail if programs or the compiler exceed the limits in Budgets.cs
         --save       Copy this build of the compiler to a folder, without measuring
         --compare    Measure the build in a folder too, and show the difference
         """;
@@ -35,9 +36,12 @@ internal static class Program
         {
             switch (args)
             {
-                case ["measure", var root]:
-                    await Measurement.Print(root);
+                case ["measure", var programs]:
+                    await Measurement.Print(programs);
                     return 0;
+                case ["--check"]:
+                    var root = Measurement.FindRoot();
+                    return await Budgets.Check(root, () => Measure(AppContext.BaseDirectory, root)) ? 0 : 1;
                 case ["--save", var folder]:
                     Copy(AppContext.BaseDirectory, folder);
                     return 0;
@@ -61,7 +65,7 @@ internal static class Program
 
     private static async Task Run(string? savedFolder)
     {
-        var root = FindRoot();
+        var root = Measurement.FindRoot();
         var (runs, savedRuns) = (new List<Measurement>(), new List<Measurement>());
         for (var round = 0; round < Rounds; round++)
         {
@@ -154,16 +158,6 @@ internal static class Program
     {
         var (exitCode, output, error) = await Toolchain.Capture("dotnet", arguments, environment, onFastCores: true);
         return exitCode == 0 ? output : throw new CommandException($"error: 'dotnet {string.Join(' ', arguments)}' failed\n{output}{error}");
-    }
-
-    private static string FindRoot()
-    {
-        for (var directory = AppContext.BaseDirectory; directory is not null; directory = Path.GetDirectoryName(directory))
-        {
-            if (File.Exists(Path.Combine(directory, "Ava.sln")))
-                return directory;
-        }
-        throw new CommandException("error: Run this from where it was built, because it needs the programs of the repository.");
     }
 
     private static void Copy(string from, string to)

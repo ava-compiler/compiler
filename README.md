@@ -90,7 +90,7 @@ Environment variables of the compiled program control it. `AVA_THREADS` sets the
 |---|---|
 | `AVA_GC_HEAP_LIMIT` | Largest old generation, in MiB. The default is the machine's memory. |
 | `AVA_GC_NURSERY` | Nursery size, in MiB. The default is 8 for each thread, up to 64. |
-| `AVA_GC_STATS=1` | Prints collection counts and pause times at exit. |
+| `AVA_GC_STATS=1` | Prints collection counts, pause times, and the most memory used at exit. |
 | `AVA_GC_STRESS=1` | Collects at every opportunity, to find bugs in the compiler or in C code. |
 
 C code that hosts Ava code uses `runtime/ava_runtime.h` to register threads and to hold objects through handles, which can also pin them. To run the benchmarks:
@@ -99,6 +99,8 @@ C code that hosts Ava code uses `runtime/ava_runtime.h` to register threads and 
 dotnet build -c Release Ava.sln
 benchmarks/run.sh
 ```
+
+`benchmarks/check.sh` fails if the benchmarks or the compiler need more time, memory, or space than they may, or if collections pause programs for too long. Run it before a release, and after changes to the optimizer or the collector. The limits are in `benchmarks/compiler/Budgets.cs`, and those for times are for an Intel Core Ultra 5 125H.
 
 ## Current slice
 

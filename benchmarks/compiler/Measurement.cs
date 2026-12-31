@@ -82,11 +82,47 @@ internal sealed record Measurement(
         return result;
     }
 
+    public static string FindRoot()
+    {
+        for (var directory = AppContext.BaseDirectory; directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            if (File.Exists(Path.Combine(directory, "Ava.sln")))
+                return directory;
+        }
+        throw new CommandException("error: Run this from where it was built, because it needs the programs of the repository.");
+    }
+
     public static double Median(IEnumerable<double> values)
     {
         var sorted = values.Order().ToArray();
         return sorted[sorted.Length / 2];
     }
+
+    /// <summary>The machine code of all programs, in bytes, without the runtime. It only depends on the compiler and the library.</summary>
+    public static async Task<long> MeasureCode(string root)
+    {
+        var directory = Directory.CreateTempSubdirectory("ava-").FullName;
+        try
+        {
+            var size = 0L;
+            foreach (var program in FindPrograms(root))
+            {
+                var (assemblyPath, objectPath) = (Path.Combine(directory, "program.s"), Path.Combine(directory, "program.o"));
+                File.WriteAllText(assemblyPath, program.Compile());
+                await Toolchain.Assemble(assemblyPath, objectPath);
+                size += SizeOfCode(await ReadSymbols(objectPath));
+            }
+            return size;
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static Task<Dictionary<string, long>> ReadSymbols(string objectPath) => Read("nm", ["--radix=d", objectPath], name: 2, number: 0);
+
+    private static long SizeOfCode(Dictionary<string, long> symbols) => symbols["ava_code_end"] - symbols["ava_code_start"];
 
     private static void Write(string kind, string program, string name, double value) =>
         Console.WriteLine($"{kind}\t{program}\t{name}\t{value.ToString("R", CultureInfo.InvariantCulture)}");
@@ -155,11 +191,11 @@ internal sealed record Measurement(
         Write("time", program.Name, "cc", time.Elapsed.TotalMilliseconds);
 
         // The runtime is only part of the size of the file, and is always the same.
-        var symbols = await Read("nm", ["--radix=d", objectPath], name: 2, number: 0);
+        var symbols = await ReadSymbols(objectPath);
         var sections = await Read("size", ["-A", objectPath], name: 0, number: 1);
         var stackMaps = symbols["ava_type_count"] - symbols["ava_safepoint_count"];
         var dispatch = symbols["ava_static_roots"] - symbols["ava_dispatch"];
-        WriteSize("code", symbols["ava_code_end"] - symbols["ava_code_start"]);
+        WriteSize("code", SizeOfCode(symbols));
         WriteSize("stack maps", stackMaps);
         WriteSize("dispatch", dispatch);
         WriteSize("other data", SizeOf(".rodata") + SizeOf(".data") - stackMaps - dispatch);

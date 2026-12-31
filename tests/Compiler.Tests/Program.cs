@@ -812,6 +812,7 @@ internal static partial class Program
         .. NetworkTests.All,
         .. SystemTests.All,
         .. BenchmarkTests.All,
+        .. BudgetTests.All,
         .. OptimizerTests.All,
         .. CopyPropagationTests.All,
         .. DeadCodeTests.All,

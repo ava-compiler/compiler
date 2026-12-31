@@ -1107,6 +1107,19 @@ static int compare_pauses(const void *left, const void *right) {
     return (first > second) - (first < second);
 }
 
+/* The most memory that the program ever had, in MiB. getrusage could give that of the program that started it. */
+static double read_peak_memory(void) {
+    char line[256];
+    size_t kibibytes = 0;
+    FILE *status = fopen("/proc/self/status", "r");
+    if (status == NULL)
+        return 0;
+    while (fgets(line, sizeof line, status) != NULL && sscanf(line, "VmHWM: %zu", &kibibytes) != 1) {
+    }
+    fclose(status);
+    return (double)kibibytes / 1024;
+}
+
 static void print_statistics(void) {
     size_t count = statistics.pause_count;
     double total = 0;
@@ -1121,6 +1134,7 @@ static void print_statistics(void) {
         fprintf(stderr, "gc: pauses %.2f ms total, %.3f median, %.3f p99, %.3f longest\n",
             total, statistics.pauses[count / 2], statistics.pauses[count * 99 / 100], statistics.pauses[count - 1]);
     }
+    fprintf(stderr, "gc: %.1f MiB most memory of the program\n", read_peak_memory());
 }
 
 static size_t size_setting(const char *name, size_t fallback) {

@@ -1,5 +1,7 @@
 # Proposal: Budgets (step 13, part 6)
 
+All recommendations were approved on 2026-12-31 and are recorded in `DESIGN.md` as D270–D272.
+
 Limits for speed, size, and pauses, so that a change that makes Ava much worse fails a check instead of going unnoticed.
 
 ## Measurements
@@ -8,7 +10,7 @@ From 2026-12-31, on an Intel Core Ultra 5 125H, with a Release build of the comp
 
 | Program | Time | Longest pause | Most memory | Largest old generation |
 |---|---|---|---|---|
-| Allocation | 775 / 873 ms | under 0.01 ms | 13 MB | none |
+| Allocation | 775 / 873 ms | under 0.01 ms | 10 MB | none |
 | BinaryTrees | 476 / 486 ms | 134 / 136 ms | 145 MB | 134 MiB |
 | Collections | 1287 / 1258 ms | 2.2 / 2.4 ms | 91 MB | 86 MiB |
 | Compaction | 3388 / 3506 ms | 177 / 186 ms | 245 MB | 226 MiB |

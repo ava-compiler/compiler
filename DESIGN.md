@@ -1,6 +1,6 @@
 # Ava — Language Design
 
-> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (269 decisions). Remaining work is detailed specification, repository layout, and release planning.
+> **Status:** Draft 0.45 — high-level design, project identity, and cross-cutting semantics settled (272 decisions). Remaining work is detailed specification, repository layout, and release planning.
 > **Project:** Ava
 > **License:** Apache License 2.0 (`Apache-2.0`), copyright 2026 The Ava Project Authors; full text in `LICENSE`.
 > **Last updated:** 2026-12-28
@@ -293,6 +293,9 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 | D267 | Variables in debuggers | **`--debug`** for `ava build` and `ava run`. It turns off all optimization of the program and gives every variable **memory in the stack frame that always has its value**. Optimized programs only have functions, lines, and callers. | 2026-12-31 |
 | D268 | Values in debuggers | A **script for GDB comes with Ava** and shows strings, collections, unions, and objects as they are written in Ava. `ava build --debug` prints the command that uses it. | 2026-12-31 |
 | D269 | Tests of debugging | The tests **run programs in GDB**, which is part of the development container. Where it is missing, they are skipped and say so. | 2026-12-31 |
+| D270 | Where budgets are checked | The **size of the machine code in the normal tests**, since it is always the same. **Time, pauses, and memory with `benchmarks/check.sh`**, before releases and after changes to the optimizer or the collector. The best of up to 5 runs counts. | 2026-12-31 |
+| D271 | Budgets | About **1.5 times the first measurements for times and pauses, 1.25 times for memory, and 1.1 times for size**. The limits are in `benchmarks/compiler/Budgets.cs`; those for times hold for one named processor. | 2026-12-31 |
+| D272 | Long pauses in v1 | **Accepted and documented:** a full collection pauses the program for about 1 ms for each MiB of small live objects. Shorter pauses are the first goal after v1. | 2026-12-31 |
 
 ### 3.1 Accepted outline by area
 
@@ -312,7 +315,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Safe integer arithmetic and checked conversions trap on overflow; division/remainder/shift edge cases follow D79 and D87. Explicit helpers express wrapping, truncation, or saturation.
 - Cleanup is explicit: no destructors or finalizers; `using` guarantees cleanup on normal and cooperative-cancellation exits, but never after an aborting panic.
 - Struct layout is deterministic C-like (declaration order, natural alignment/padding); class layout is opaque; attributes allow explicit interop layout in `unsafe`.
-- Still open: numeric GC release budgets, and the API for GC handles in Ava code.
+- Still open: the API for GC handles in Ava code.
 
 **Errors, nullability, and entry point (D9, D10, D28, D40, D42, D64, D70, D72, D74, D89).**
 
@@ -414,7 +417,7 @@ Proposals are recommendations only. Nothing marked open or proposed is a commitm
 - Before GC is enabled, the IR must distinguish managed base references, managed interior references, and non-GC raw pointers. Every safepoint needs enough stack/register metadata to update live managed references. Optimizations must preserve this classification and required write barriers.
 - Managed slices/interior references retain a trackable base-plus-offset relationship. Only a lexically pinned object may be exposed as an unmanaged interior/raw pointer.
 - Safepoints cover allocation, blocking/runtime transitions, and loop/backedge polling as required for suspension. Blocking FFI transitions permit other managed threads to collect while the foreign call is active. Foreign threads entering Ava must register with the runtime before executing managed code and unregister only after leaving all Ava frames.
-- Runtime benchmarks cover allocation throughput, collection pause distribution, compaction, pinning, and async/task workloads. Compiler/backend benchmarks cover indexing and arithmetic checks, generic specialization/code size, optimization time, and total build time. Numeric release budgets remain a release-planning topic; Ava makes no hard-real-time guarantee.
+- Runtime benchmarks cover allocation throughput, collection pause distribution, compaction, pinning, and async/task workloads. Compiler/backend benchmarks cover indexing and arithmetic checks, generic specialization/code size, optimization time, and total build time. D270–D272 set the budgets; Ava makes no hard-real-time guarantee.
 - DWARF source files, line tables, and function locations are part of the initial native debugging path. Optimizations must not silently invalidate the emitted mapping.
 - No language-level unwinding crosses FFI in either direction. A panic in an Ava callback aborts rather than unwinding through foreign frames; foreign code must arrange its own error boundary before entering Ava.
 - The default test runner isolates each test in a subprocess, reports panic/abort diagnostics as test failures, and continues unrelated tests. An explicitly selected batched mode may be added later without changing the default safety behavior.
@@ -476,10 +479,10 @@ The high-level shape and cross-cutting semantics are settled. The following need
 |----|-------|-------------------------|
 | Q60 | Compiler internals | Exact pass list and ordering; capability/definite-assignment analysis boundaries; split between machine IR, instruction selection, and register allocation; optimization priorities; repo/directory layout. |
 | Q61 | Concrete type/declaration specification | Panic/cancellation message and exit behavior; exhaustive capability and initialization examples. |
-| Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling and numeric pause targets. |
+| Q62 | Runtime and concurrency specification | Async state-machine shape; runtime/stdlib boundary; execution-context/marshaling API; GC scheduling. |
 | Q63 | Tooling specification | Exact `ava` CLI flags; project/workspace manifest and lockfile schemas; import/namespace mapping; canonical URL/range grammar; physical git cache layout and verification diagnostics; stdlib package list; subprocess test protocol. |
 | Q65 | Library types | What `await`, `?`, and `using` require of a type; building without the standard library (D179). |
-| Q64 | Repository layout and first public release | Directory layout for compiler, runtime, stdlib, and tests; conformance-suite organization; first public milestone; quantitative performance/release budgets. (Name and license settled by D66–D67.) |
+| Q64 | Repository layout and first public release | Directory layout for compiler, runtime, stdlib, and tests; conformance-suite organization; first public milestone. (Budgets settled by D270–D272. Name and license settled by D66–D67.) |
 
 ## 6. Compiler shape (D41/D51 accepted; details open)
 

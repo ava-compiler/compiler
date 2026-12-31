@@ -8,6 +8,7 @@
     <ProjectReference Include="../../src/Compiler.Cli/Compiler.Cli.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../benchmarks/compiler/Measurement.cs;../../benchmarks/compiler/Budgets.cs" LinkBase="benchmarks" />
     <None Include="unwind.c" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../LANGUAGE.md" Link="LANGUAGE.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../conformance/**/*.ava" LinkBase="conformance" CopyToOutputDirectory="PreserveNewest" />
