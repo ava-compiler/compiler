@@ -27,8 +27,9 @@ internal sealed class VariableUses
 internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, CallableSymbol callable, VariableUses known)
 {
     /// <summary>A lambda whose body is being bound.</summary>
-    private sealed class LambdaScope
+    private sealed class LambdaScope(IReadOnlyList<AvaType> parameterTypes)
     {
+        public IReadOnlyList<AvaType> ParameterTypes { get; } = parameterTypes;
         public List<VariableSymbol> Captures { get; } = new();
     }
 
@@ -36,6 +37,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     private readonly List<LambdaScope> lambdas = new();
     private readonly Dictionary<int, int> variableDepths = new();
     private readonly Dictionary<int, VariableSymbol> variables = new();
+
+    // What lambdas return, by the types of their parameters and of those of the lambdas around them. Each lambda is bound
+    // to find this out and then again, so without this, the time would double with every lambda that is in another.
+    private readonly Dictionary<LambdaExpression, List<(AvaType[] ParameterTypes, AvaType ReturnType)>> lambdaReturns = new(ReferenceEqualityComparer.Instance);
+
+    // How many statements, expressions, and patterns are around what is being bound.
+    private int depth;
 
     // What the lambda being bound returns, while that is still to be found out.
     private List<HirExpression>? inferredReturns;
@@ -643,7 +651,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         {
             if (!flow.CanContinue)
                 break;
-            var saved = (scopes, scopes.Count, lambdas.Count, loops, loops.Count, returnType, isConstructor, inferredReturns, (isUnsafe, isUnchecked, isAsync, isFixed));
+            var saved = (scopes, scopes.Count, lambdas.Count, loops, loops.Count, returnType, isConstructor, inferredReturns, (isUnsafe, isUnchecked, isAsync, isFixed), depth);
             try
             {
                 BindStatement(statement, flow, result);
@@ -651,7 +659,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             catch (CompilationException exception)
             {
                 Error ??= exception;
-                (scopes, var scopeCount, var lambdaCount, loops, var loopCount, returnType, isConstructor, inferredReturns, (isUnsafe, isUnchecked, isAsync, isFixed)) = saved;
+                (scopes, var scopeCount, var lambdaCount, loops, var loopCount, returnType, isConstructor, inferredReturns, (isUnsafe, isUnchecked, isAsync, isFixed), depth) = saved;
                 scopes.RemoveRange(scopeCount, scopes.Count - scopeCount);
                 lambdas.RemoveRange(lambdaCount, lambdas.Count - lambdaCount);
                 while (loops.Count > loopCount)
@@ -662,6 +670,13 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     }
 
     private void BindStatement(StatementSyntax statement, FlowState flow, List<HirStatement> output)
+    {
+        Nesting.Check(++depth, statement.Position);
+        BindStatementInside(statement, flow, output);
+        depth--;
+    }
+
+    private void BindStatementInside(StatementSyntax statement, FlowState flow, List<HirStatement> output)
     {
         switch (statement)
         {
@@ -1313,6 +1328,14 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
     /// <summary>Binds an expression that might need unsafe code because of its type.</summary>
     private HirExpression BindAnyExpression(ExpressionSyntax expression, FlowState flow)
     {
+        Nesting.Check(++depth, expression.Position);
+        var bound = BindAnyExpressionInside(expression, flow);
+        depth--;
+        return bound;
+    }
+
+    private HirExpression BindAnyExpressionInside(ExpressionSyntax expression, FlowState flow)
+    {
         switch (expression)
         {
             case PanicExpression:
@@ -1907,6 +1930,18 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             plain, BuiltIn.Invoke, [ConvertTo(target, plain, position), .. arguments], [plain, .. function.Parameters], function.ReturnType);
     }
 
+    private AvaType FindLambdaReturn(HirUnboundLambda lambda, IReadOnlyList<AvaType> parameterTypes)
+    {
+        AvaType[] types = [.. lambdas.SelectMany(scope => scope.ParameterTypes), .. parameterTypes];
+        if (!lambdaReturns.TryGetValue(lambda.Syntax, out var known))
+            lambdaReturns.Add(lambda.Syntax, known = []);
+        if (known.Find(entry => entry.ParameterTypes.SequenceEqual(types)).ReturnType is { } found)
+            return found;
+        var type = BindLambda(lambda, parameterTypes, null).ReturnType;
+        known.Add((types, type));
+        return type;
+    }
+
     /// <summary>Binds the body of a lambda for certain parameter types.</summary>
     /// <param name="wantedReturn">What it must return, or null to find that out, which returns only the type.</param>
     private (HirLambda? Lambda, AvaType ReturnType) BindLambda(
@@ -1930,7 +1965,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
         isConstructor = false;
         loops = new Stack<LoopState>();
         inferredReturns = wantedReturn is null ? [] : null;
-        var scope = new LambdaScope();
+        var scope = new LambdaScope(parameterTypes);
         lambdas.Add(scope);
         scopes = [.. lambda.Scopes, new Dictionary<string, VariableSymbol>(StringComparer.Ordinal)];
 
@@ -2685,7 +2720,7 @@ internal sealed class FunctionBinder(ProgramSymbols symbols, TypeMembers owner, 
             var parameterTypes = wanted.Parameters.Select(Infer).ToArray();
             if (IsInferred(wanted.ReturnType) || !wanted.Parameters.All(IsInferred))
                 continue;
-            MatchTypes(wanted.ReturnType, BindLambda(lambda, parameterTypes, null).ReturnType, inferred);
+            MatchTypes(wanted.ReturnType, FindLambdaReturn(lambda, parameterTypes), inferred);
         }
         return function.OwnParameters
             .Select(parameter => inferred.GetValueOrDefault(parameter) ?? throw new CompilationException(

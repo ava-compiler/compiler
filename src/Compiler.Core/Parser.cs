@@ -4,6 +4,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 {
     private int position;
 
+    // How many statements, expressions, types, and patterns are around the current token. It is wrong after an error, which ends parsing.
+    private int depth;
+
     private Token Current => tokens[position];
     private Token Next => tokens[Math.Min(position + 1, tokens.Count - 1)];
     private Token Second => tokens[Math.Min(position + 2, tokens.Count - 1)];
@@ -722,6 +725,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 
     private StatementSyntax ParseStatement()
     {
+        Nesting.Check(++depth, Current.Position);
+        var result = ParseStatementInside();
+        depth--;
+        return result;
+    }
+
+    private StatementSyntax ParseStatementInside()
+    {
         if (TryParseDeclaration() is { } declaration)
             return declaration;
 
@@ -943,7 +954,7 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         var thenBody = ParseBlock();
         IReadOnlyList<StatementSyntax>? elseBody = null;
         if (Match(TokenKind.Else))
-            elseBody = Current.Kind == TokenKind.If ? [ParseIf()] : ParseBlock();
+            elseBody = Current.Kind == TokenKind.If ? [ParseStatement()] : ParseBlock();
         return new IfStatement(condition, thenBody, elseBody, keyword.Position);
     }
 
@@ -995,6 +1006,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
     /// <summary>The parenthesized names after 'var', such as <c>(a, (b, _))</c>.</summary>
     private TuplePatternSyntax ParseVarPattern()
     {
+        Nesting.Check(++depth, Current.Position);
+        var result = ParseVarPatternInside();
+        depth--;
+        return result;
+    }
+
+    private TuplePatternSyntax ParseVarPatternInside()
+    {
         var start = Expect(TokenKind.LeftParen, "Expected '('.");
         var elements = new List<PatternSyntax>();
         do
@@ -1015,6 +1034,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 
     /// <summary>A pattern that names its types, such as <c>(int a, (bool b, long c))</c>, or null.</summary>
     private TuplePatternSyntax? TryParseTypedPattern()
+    {
+        Nesting.Check(++depth, Current.Position);
+        var result = TryParseTypedPatternInside();
+        depth--;
+        return result;
+    }
+
+    private TuplePatternSyntax? TryParseTypedPatternInside()
     {
         var start = tokens[position++];
         var elements = new List<PatternSyntax>();
@@ -1056,8 +1083,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
     private TypeSyntax? TryParseType()
     {
         var type = TryParseNonArrayType();
-        while (type is not null)
+        for (var levels = depth + 1; type is not null; levels++)
         {
+            Nesting.Check(levels, Current.Position);
             if (Match(TokenKind.Question))
             {
                 type = new NullableTypeSyntax(type, type.Position);
@@ -1080,6 +1108,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
     }
 
     private TypeSyntax? TryParseNonArrayType()
+    {
+        Nesting.Check(++depth, Current.Position);
+        var result = TryParseNonArrayTypeInside();
+        depth--;
+        return result;
+    }
+
+    private TypeSyntax? TryParseNonArrayTypeInside()
     {
         var token = Current;
         var isVoidPointer = token.Kind == TokenKind.Void && !IsVoid;
@@ -1140,6 +1176,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 
     /// <summary>Parses what may follow 'is', or appear inside the case of a union.</summary>
     private PatternSyntax ParsePattern()
+    {
+        Nesting.Check(++depth, Current.Position);
+        var result = ParsePatternInside();
+        depth--;
+        return result;
+    }
+
+    private PatternSyntax ParsePatternInside()
     {
         var token = Current;
         if (TryParseComparePattern() is { } comparison)
@@ -1307,7 +1351,13 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
         _ => null,
     };
 
-    private ExpressionSyntax ParseExpression() => IsLambda() ? ParseLambda() : ParseOr();
+    private ExpressionSyntax ParseExpression()
+    {
+        Nesting.Check(++depth, Current.Position);
+        var result = IsLambda() ? ParseLambda() : ParseOr();
+        depth--;
+        return result;
+    }
 
     /// <summary>Whether a name or a parenthesized list comes next that '=>' follows.</summary>
     private bool IsLambda()
@@ -1516,6 +1566,14 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
 
     private ExpressionSyntax ParseUnary()
     {
+        Nesting.Check(++depth, Current.Position);
+        var result = ParseUnaryInside();
+        depth--;
+        return result;
+    }
+
+    private ExpressionSyntax ParseUnaryInside()
+    {
         if (Current.Kind == TokenKind.LeftParen)
         {
             var start = Current.Position;
@@ -1571,8 +1629,9 @@ internal sealed class Parser(IReadOnlyList<Token> tokens, Package package)
     private ExpressionSyntax ParsePostfix()
     {
         var expression = ParsePrimary();
-        while (true)
+        for (var levels = depth; ; levels++)
         {
+            Nesting.Check(levels, Current.Position);
             var token = Current;
             if (Match(TokenKind.Dot) || Match(TokenKind.ThinArrow))
             {

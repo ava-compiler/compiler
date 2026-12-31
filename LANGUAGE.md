@@ -465,6 +465,8 @@ later = count + 1;
 
 `var` takes the type of the value. A variable must be assigned on every path before it is read. A name cannot be declared again in the same function while an earlier declaration is in scope. `_` discards a value, also on its own: `_ = F();`.
 
+Statements, expressions, types, and patterns can be nested up to 500 levels deep. Each operator in `a + b + c` counts as a level.
+
 Assignment is a statement, not an expression. `x += 2` is short for `x = x + 2`, except that everything in `x` is evaluated only once, and that the result is converted back to the type of `x`, which panics if it does not fit. The other operators for this are `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and `>>=`. `x++` and `x--` add and subtract 1. They are statements too, and there is no `++x`.
 
 ```csharp
