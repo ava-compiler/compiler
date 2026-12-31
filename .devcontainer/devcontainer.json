@@ -1,9 +1,12 @@
 // For format details, see https://aka.ms/devcontainer.json.
 // Java 25 + Maven are installed INSIDE the container.
 {
-	"name": "Jotter — Java 25 / Spring Boot",
+	"name": "MyDevContainer",
 	// The image ghcr.io/chris-briddock/devcontainer with GDB.
 	"build": { "dockerfile": "Dockerfile" },
+
+	// Stage the host X11/Xwayland auth cookie at a stable path so container restarts survive Wayland session changes/reboots.
+	"initializeCommand": "mkdir -p \"$HOME/.cache\"; if [ -d \"$HOME/.cache/devcontainer-xauthority\" ]; then rm -rf \"$HOME/.cache/devcontainer-xauthority\"; fi; touch \"$HOME/.cache/devcontainer-xauthority\" && chmod 600 \"$HOME/.cache/devcontainer-xauthority\"; if [ -n \"$XAUTHORITY\" ] && [ -f \"$XAUTHORITY\" ]; then cat \"$XAUTHORITY\" > \"$HOME/.cache/devcontainer-xauthority\"; fi",
 
 	// Runtime arguments for the container
 	"runArgs": [
@@ -12,7 +15,7 @@
 		"--env", "DISPLAY=${localEnv:DISPLAY}",
 		"--env", "XAUTHORITY=/home/chris/.Xauthority",
 		"-v", "/tmp/.X11-unix:/tmp/.X11-unix:ro",
-		"-v", "${localEnv:XAUTHORITY}:/home/chris/.Xauthority:ro",
+		"--mount", "type=bind,source=${localEnv:HOME}/.cache/devcontainer-xauthority,target=/home/chris/.Xauthority,readonly",
 		// Mount the host Docker socket so the Docker CLI talks to the host daemon
 		"-v", "/var/run/docker.sock:/var/run/docker.sock"
 	],
