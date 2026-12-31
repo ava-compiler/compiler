@@ -281,8 +281,9 @@ internal sealed class InstructionSelector
         var type = function.ReturnType;
         if (returnAddress is not null)
         {
-            StoreLeaves(new MachineAddress(returnAddress, null, 1, 0), type, returnStatement.Values);
+            // The caller gets the address back in rax. Having it there first saves loading it for every store if it was spilled.
             Emit(new MachineMove(Rax, returnAddress, Is64Bit: true));
+            StoreLeaves(new MachineAddress(Rax, null, 1, 0), type, returnStatement.Values);
         }
         else
         {

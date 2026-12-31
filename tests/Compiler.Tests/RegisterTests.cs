@@ -47,6 +47,17 @@ internal static class RegisterTests
             Assert.True(code.IndexOf("push rbp", StringComparison.Ordinal) > code.IndexOf("ret", StringComparison.Ordinal), code);
             Program.AssertProgram("", Members, 42);
         }),
+        ("registers: the address of a result is loaded once", () =>
+        {
+            const string Types = "struct Triple(long a, long b, long c) { public long A = a; public long B = b; public long C = c; } ";
+            const string Members =
+                "static Triple Make(int depth) { if (depth == 0) { return new Triple(5000000000L, 2L, 3L); } var a = Make(depth - 1); var b = Make(depth - 1); " +
+                "return new Triple(a.A - b.A + 20L, a.B + b.B, a.C + b.C); } " +
+                "static int Main() { var t = Make(2); return (int)(t.A + t.B + t.C) + 2; }";
+            var code = AvaCompiler.CompileToAssembly(Types + Program.WrapClass(Members));
+            Assert.True(Regex.IsMatch(code, @"mov QWORD PTR \[rax\], \w+\s+mov QWORD PTR \[rax \+ 8\], \w+\s+mov QWORD PTR \[rax \+ 16\], \w+"), code);
+            Program.AssertProgram(Types, Members, 42);
+        }),
         ("registers: the check of an allocation", () =>
         {
             VirtualRegister[] registers = [new(0), new(1)];
